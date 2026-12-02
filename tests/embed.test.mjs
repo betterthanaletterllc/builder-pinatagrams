@@ -9,6 +9,7 @@ import {
   embedFrameAncestors,
   embedMessage,
   embedParentOrigins,
+  embedParentWords,
   embedToolFor,
   isEmbedPath,
   isEmbedRequest,
@@ -53,13 +54,12 @@ test("each page names its tool; the inside card is a tool of its own", () => {
 });
 
 test("an app frames only the tools it was granted", () => {
-  // both apps: the front label and the inside card
-  for (const tool of ["front", "inside"]) {
+  // both apps: the front label, the inside card, and step one of the
+  // journey (Paper's samples; the portal's first order step)
+  for (const tool of ["front", "inside", "sample"]) {
     assert.deepEqual(embedParentOrigins(true, tool), [PAPER, PORTAL], tool);
   }
-  // step one of the journey (samples) is Paper's alone
-  assert.deepEqual(embedParentOrigins(true, "sample"), [PAPER]);
-  assert.equal(embedFrameAncestors(true, "sample"), `frame-ancestors ${PAPER}`);
+  assert.equal(embedFrameAncestors(true, "sample"), `frame-ancestors ${PAPER} ${PORTAL}`);
   // a page that is no tool can't be framed at all
   assert.equal(embedFrameAncestors(true, null), "frame-ancestors 'none'");
 });
@@ -447,4 +447,12 @@ test("the inside card's editor previews in the open box, never on the front's bo
   const page = readFileSync(new URL("../src/app/embed/design/page.tsx", import.meta.url), "utf8");
   assert.ok(page.includes("embedEditorStyle(style, side, interior)"), "the page hands the inside card its open box");
   assert.ok(page.includes("embedParentOrigins(!previewOverridesAllowed(), side)"), "the page talks only to apps granted its side");
+});
+
+test("the pick page names the app that framed it", () => {
+  assert.equal(embedParentWords(PAPER).sent, "Sent to Paper ✓");
+  assert.equal(embedParentWords(PORTAL).sent, "Added to your order ✓");
+  assert.equal(embedParentWords("http://localhost:3007").app, "your order");
+  // before the framing page has spoken: Paper's words, as always
+  assert.equal(embedParentWords(null).app, "Paper");
 });

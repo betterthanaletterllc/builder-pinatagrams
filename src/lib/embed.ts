@@ -104,6 +104,9 @@ export type EmbedParent = {
   /** Its dev server, allowed off production only (localhost + Vercel previews). */
   devOrigin?: string;
   tools: readonly EmbedTool[];
+  /** How the pick page names this app to the person using it: the button
+   *  once a pick is sent ("Sent to Paper ✓"), and the app in a sentence. */
+  words: { sent: string; sentShort: string; app: string };
 };
 
 export const EMBED_PARENT_APPS: readonly EmbedParent[] = [
@@ -113,16 +116,28 @@ export const EMBED_PARENT_APPS: readonly EmbedParent[] = [
     origin: "https://paper.betterthanaletter.com",
     devOrigin: "http://localhost:3000",
     tools: ["front", "inside", "sample"],
+    words: { sent: "Sent to Paper ✓", sentShort: "Sent ✓", app: "Paper" },
   },
   {
-    // my.betterthanaletter.com: the corporate portal's logo art step, and
-    // its custom message graphic (corporate orders only).
+    // my.betterthanaletter.com: the corporate portal's first order step
+    // (body + design: the pick page), and its custom message graphic
+    // (corporate orders only).
     name: "portal",
     origin: "https://my.betterthanaletter.com",
     devOrigin: "http://localhost:3007",
-    tools: ["front", "inside"],
+    tools: ["front", "inside", "sample"],
+    words: { sent: "Added to your order ✓", sentShort: "Added ✓", app: "your order" },
   },
 ];
+
+/** How the pick page names the app that framed it (Paper's words when the
+ *  origin is unknown, as before there was more than one). */
+export function embedParentWords(origin: string | null): EmbedParent["words"] {
+  const app =
+    EMBED_PARENT_APPS.find((a) => a.origin === origin || a.devOrigin === origin) ??
+    EMBED_PARENT_APPS[0];
+  return app.words;
+}
 
 /** The pages that may frame the embed, everywhere (any tool). */
 export const EMBED_PARENTS = EMBED_PARENT_APPS.map((a) => a.origin);

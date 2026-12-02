@@ -42,7 +42,8 @@ export const metadata: Metadata = {
  * are no prices. (A style the builder does not offer at all — the Chonky,
  * say — is not here either: lib/hub styleOffered.)
  *
- * ?style= names the body to start on (a hub id). Without the hub there is no
+ * ?style= names the body to start on (a hub id). ?stock=in leaves out the
+ * styles that are sold out, for a page that orders from here. Without the hub there is no
  * box and no library to show, so the page says so instead.
  */
 export default async function EmbedSamplePage({
@@ -59,7 +60,10 @@ export default async function EmbedSamplePage({
   } catch {
     catalog = null;
   }
-  const styles = catalog?.bodyStyles ?? [];
+  // ?stock=in: only what can be ordered now (the corporate portal orders
+  // from this page; Paper's samples may be of a sold-out style).
+  const inStockOnly = param(sp, "stock") === "in";
+  const styles = (catalog?.bodyStyles ?? []).filter((s) => !inStockOnly || s.inStock);
   if (!catalog || styles.length === 0) {
     return (
       <main style={{ maxWidth: 560, margin: "0 auto", padding: 24 }}>

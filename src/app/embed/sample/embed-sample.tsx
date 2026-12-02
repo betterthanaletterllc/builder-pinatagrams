@@ -21,6 +21,7 @@ import {
   embedChoiceMessage,
   embedGraphicFor,
   embedMessage,
+  embedParentWords,
   embedPickKey,
   embedPickState,
   embedPickStateMessage,
@@ -81,6 +82,8 @@ import { Callout } from "@/v2/ui/feedback";
  * pick just isn't sent anywhere.
  */
 
+const cap = (t: string) => t.charAt(0).toUpperCase() + t.slice(1);
+
 type SheetState =
   | { kind: "body" }
   | { kind: "zoom" }
@@ -134,6 +137,8 @@ export default function EmbedSample({
   const seq = useRef(0);
   const [framed, setFramed] = useState(true);
   const parentOrigin = useRef<string | null>(null);
+  // Who framed this page (Paper, the corporate portal), in its own words.
+  const [words, setWords] = useState(() => embedParentWords(null));
   const libraryScroll = useRef(0);
   // Re-render when a print upload changes state (saving / failed / saved).
   useSyncExternalStore(subscribeDesignSaves, designSavesVersion, () => 0);
@@ -162,11 +167,15 @@ export default function EmbedSample({
     const onMessage = (ev: MessageEvent) => {
       if (ev.source !== window.parent) return;
       // The framing page's answer to "ready" says which origin it is.
-      if (readInit(ev.origin, ev.data, parents)) parentOrigin.current = ev.origin;
+      if (readInit(ev.origin, ev.data, parents)) {
+        parentOrigin.current = ev.origin;
+        setWords(embedParentWords(ev.origin));
+      }
       // What it did with a pick: only the answer about the latest one counts.
       const held = readHeld(ev.origin, ev.data, parents);
       if (held) {
         parentOrigin.current = ev.origin;
+        setWords(embedParentWords(ev.origin));
         setSent((s) => embedSentAfterHeld(s, held));
       }
     };
@@ -388,8 +397,8 @@ export default function EmbedSample({
               cta={{
                 // Opened on its own nothing is sent, so the button does not say so.
                 label:
-                  isSent && !refused ? (framed ? "Sent to Paper ✓" : "Picked ✓") : "Use this piñata",
-                short: isSent && !refused ? (framed ? "Sent ✓" : "Picked ✓") : "Use this",
+                  isSent && !refused ? (framed ? words.sent : "Picked ✓") : "Use this piñata",
+                short: isSent && !refused ? (framed ? words.sentShort : "Picked ✓") : "Use this",
                 onClick: use,
                 busy: wanted && saving,
                 notReady: failed,
@@ -413,18 +422,18 @@ export default function EmbedSample({
                   </Callout>
                 ) : refused ? (
                   <Callout tone="error" role="alert">
-                    Paper could not take this pick — Paper&apos;s own page says why. Press
+                    {cap(words.app)} could not take this pick — the page around this one says why. Press
                     &ldquo;Use this piñata&rdquo; to send it again.
                   </Callout>
                 ) : isSent ? (
                   <Callout tone="success" role="status">
                     {framed
-                      ? `Sent to Paper: ${style.name} · ${designName(graphic)}. To change it, pick another piñata or design here and press the button again.`
+                      ? `Sent to ${words.app}: ${style.name} · ${designName(graphic)}. To change it, pick another piñata or design here and press the button again.`
                       : `Picked: ${style.name} · ${designName(graphic)}. Nothing was sent anywhere, because this page isn't open inside Paper.`}
                   </Callout>
                 ) : changedSinceSent && framed ? (
                   <Callout tone="warning" role="status">
-                    This is not what was sent to Paper. Press &ldquo;Use this piñata&rdquo; to send this
+                    This is not what was sent to {words.app}. Press &ldquo;Use this piñata&rdquo; to send this
                     one instead.
                   </Callout>
                 ) : null
