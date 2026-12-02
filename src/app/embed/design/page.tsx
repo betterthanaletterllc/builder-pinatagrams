@@ -25,7 +25,9 @@ export const metadata: Metadata = {
  * With the hub unreachable the editor still opens, flat only.
  *
  * ?side=inside makes the card inside the box (the one the message prints
- * on) instead of the front label — the same editor, flat only (lib/embed).
+ * on) instead of the front label — the same editor, previewed in the open
+ * box, with the area the message prints on marked (lib/embed). Which apps
+ * may open which side: lib/embed EMBED_PARENT_APPS.
  */
 export default async function EmbedDesignPage({
   searchParams,
@@ -38,9 +40,13 @@ export default async function EmbedDesignPage({
   const { host, previewVariant } = await requestContext(undefined);
 
   let style: HubBodyStyle | null = null;
+  let interior: { interiorUrl: string | null; messageZone: unknown } | null = null;
+  let messagePadding: { x: number; y: number } | null = null;
   try {
     const catalog = await getCatalog({ host, previewVariant });
     style = pickEmbedStyle(catalog.bodyStyles, wanted);
+    interior = catalog.box ?? null;
+    messagePadding = catalog.box?.messageCardPadding ?? null;
   } catch {
     // Hub unreachable: no box photo to show, but a label can still be made.
   }
@@ -56,15 +62,17 @@ export default async function EmbedDesignPage({
     };
   }
 
-  const editorStyle = embedEditorStyle(style, side);
-  // Asked for a body the builder does not offer: no box to show it on.
-  const noBox = !!wanted && !styleOffered({ id: wanted, name: wanted });
+  const editorStyle = embedEditorStyle(style, side, interior);
+  // Asked for a body the builder does not offer: no box to show it on (the
+  // inside card's open box is the same for every body, so it keeps it).
+  const noBox = side === "front" && !!wanted && !styleOffered({ id: wanted, name: wanted });
 
   return (
     <EmbedDesign
       style={noBox ? { ...editorStyle, boxImageUrl: null, logoZone: null } : editorStyle}
       side={side}
-      parents={embedParentOrigins(!previewOverridesAllowed())}
+      messagePadding={messagePadding}
+      parents={embedParentOrigins(!previewOverridesAllowed(), side)}
     />
   );
 }

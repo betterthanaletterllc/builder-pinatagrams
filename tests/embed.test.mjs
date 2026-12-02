@@ -9,6 +9,7 @@ import {
   embedFrameAncestors,
   embedMessage,
   embedParentOrigins,
+  embedToolFor,
   isEmbedPath,
   isEmbedRequest,
   pickEmbedStyle,
@@ -16,6 +17,7 @@ import {
 } from "../src/lib/embed.ts";
 
 const PAPER = "https://paper.betterthanaletter.com";
+const PORTAL = "https://my.betterthanaletter.com";
 
 test("only /embed and what is under it is the embed", () => {
   for (const p of ["/embed", "/embed/design", "/embed/design/"]) assert.equal(isEmbedPath(p), true, p);
@@ -24,16 +26,42 @@ test("only /embed and what is under it is the embed", () => {
   }
 });
 
-test("in production only Paper may frame it", () => {
-  assert.deepEqual(embedParentOrigins(true), [PAPER]);
-  assert.equal(embedFrameAncestors(true), `frame-ancestors ${PAPER}`);
+test("in production only Paper and the corporate portal may frame it", () => {
+  assert.deepEqual(embedParentOrigins(true), [PAPER, PORTAL]);
+  assert.equal(embedFrameAncestors(true), `frame-ancestors ${PAPER} ${PORTAL}`);
 });
 
-test("off production Paper's dev server may too, and nothing wider", () => {
-  assert.deepEqual(embedParentOrigins(false), [PAPER, "http://localhost:3000"]);
+test("off production their dev servers may too, and nothing wider", () => {
+  assert.deepEqual(embedParentOrigins(false), [
+    PAPER,
+    PORTAL,
+    "http://localhost:3000",
+    "http://localhost:3007",
+  ]);
   const policy = embedFrameAncestors(false);
   assert.equal(policy.includes("*"), false);
   assert.equal(policy.includes("'self'"), false);
+});
+
+test("each page names its tool; the inside card is a tool of its own", () => {
+  assert.equal(embedToolFor("/embed/design", null), "front");
+  assert.equal(embedToolFor("/embed/design", "front"), "front");
+  assert.equal(embedToolFor("/embed/design", "inside"), "inside");
+  assert.equal(embedToolFor("/embed/sample", "inside"), "sample");
+  assert.equal(embedToolFor("/embed", null), null);
+  assert.equal(embedToolFor("/embed/other", null), null);
+});
+
+test("an app frames only the tools it was granted", () => {
+  // both apps: the front label and the inside card
+  for (const tool of ["front", "inside"]) {
+    assert.deepEqual(embedParentOrigins(true, tool), [PAPER, PORTAL], tool);
+  }
+  // step one of the journey (samples) is Paper's alone
+  assert.deepEqual(embedParentOrigins(true, "sample"), [PAPER]);
+  assert.equal(embedFrameAncestors(true, "sample"), `frame-ancestors ${PAPER}`);
+  // a page that is no tool can't be framed at all
+  assert.equal(embedFrameAncestors(true, null), "frame-ancestors 'none'");
 });
 
 test("the layout reads the middleware's header, and only the value 1 counts", () => {
@@ -397,13 +425,26 @@ test("only ?side=inside makes the inside card; anything else is the front label"
   }
 });
 
-test("the inside card's editor is given no box photo, so it works flat", () => {
+test("the inside card's editor previews in the open box, never on the front's box photo", () => {
   const style = { id: "googly", name: "Googly", boxImageUrl: "https://x/box.png", logoZone: { x: 0.2 }, inStock: true };
-  assert.deepEqual(embedEditorStyle(style, "inside"), { ...style, boxImageUrl: null, logoZone: null });
+  const zone = { x: 0.3, y: 0.7, w: 0.4, h: 0.2 };
+  // the hub's open-box photo and where the card sits in it
+  assert.deepEqual(embedEditorStyle(style, "inside", { interiorUrl: "https://x/open.jpg", messageZone: zone }), {
+    ...style,
+    boxImageUrl: "https://x/open.jpg",
+    logoZone: zone,
+  });
+  // no hub interior (or half of one): the builder's own open-box photo
+  for (const interior of [null, undefined, { interiorUrl: null, messageZone: zone }, { interiorUrl: "https://x/o.jpg", messageZone: null }]) {
+    const got = embedEditorStyle(style, "inside", interior);
+    assert.equal(got.boxImageUrl, "/box-open.jpg");
+    assert.deepEqual(got.logoZone, { x: 0.25, y: 0.795, w: 0.5, h: 0.145 });
+  }
   // the front label's editor gets the style untouched, and nothing is changed in place
   assert.equal(embedEditorStyle(style, "front"), style);
   assert.equal(style.boxImageUrl, "https://x/box.png");
 
   const page = readFileSync(new URL("../src/app/embed/design/page.tsx", import.meta.url), "utf8");
-  assert.ok(page.includes("embedEditorStyle(style, side)"), "the page no longer strips the box photo for the inside card");
+  assert.ok(page.includes("embedEditorStyle(style, side, interior)"), "the page hands the inside card its open box");
+  assert.ok(page.includes("embedParentOrigins(!previewOverridesAllowed(), side)"), "the page talks only to apps granted its side");
 });

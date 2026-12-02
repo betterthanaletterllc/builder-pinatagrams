@@ -13,6 +13,8 @@ const Editor = dynamic(() => import("./editor"), {
 
 export default function EditorShell({
   bodyStyleId,
+  side,
+  messagePadding,
   boxImageUrl,
   logoZone,
   onSave,
@@ -23,6 +25,8 @@ export default function EditorShell({
   startText,
 }: {
   bodyStyleId: string;
+  side?: "front" | "inside";
+  messagePadding?: { x: number; y: number } | null;
   boxImageUrl: string | null;
   logoZone: LogoZone | null;
   onSave?: (
@@ -42,6 +46,8 @@ export default function EditorShell({
   return (
     <Editor
       bodyStyleId={bodyStyleId}
+      side={side}
+      messagePadding={messagePadding}
       boxImageUrl={boxImageUrl}
       logoZone={logoZone}
       onSave={onSave}

@@ -217,7 +217,8 @@ test("source guard: code that fetches the hub's catalog itself filters the style
 
 test("source guard: the staff editor gives a body that is not offered no box", () => {
   const page = source("app/embed/design/page.tsx");
-  assert.match(page, /const noBox = !!wanted && !styleOffered\(\{ id: wanted, name: wanted \}\);/);
+  // the front label's box only: the inside card's open box is every body's
+  assert.match(page, /const noBox = side === "front" && !!wanted && !styleOffered\(\{ id: wanted, name: wanted \}\);/);
   assert.match(page, /style=\{noBox \? \{ \.\.\.editorStyle, boxImageUrl: null, logoZone: null \} : editorStyle\}/);
 });
 

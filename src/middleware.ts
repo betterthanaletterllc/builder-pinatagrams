@@ -9,7 +9,7 @@ import {
   previewOverridesAllowed,
   type FlowVersion,
 } from "@/lib/flow-version";
-import { EMBED_HEADER, embedFrameAncestors, isEmbedPath } from "@/lib/embed";
+import { EMBED_HEADER, embedFrameAncestors, embedToolFor, isEmbedPath } from "@/lib/embed";
 
 /**
  * Variant hosts must never be indexed: a search engine finding an A/B arm
@@ -75,12 +75,16 @@ export function middleware(req: NextRequest) {
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
   if (embed) {
-    // Only Paper may frame the embed (plus its dev server off production),
-    // and it is never a search result. No other page gets this header:
-    // framing of the rest of the site is exactly as it was.
+    // Only the apps granted THIS tool (lib/embed EMBED_PARENT_APPS) may
+    // frame it (plus their dev servers off production), and it is never a
+    // search result. No other page gets this header: framing of the rest of
+    // the site is exactly as it was.
     res.headers.set(
       "Content-Security-Policy",
-      embedFrameAncestors(!previewOverridesAllowed()),
+      embedFrameAncestors(
+        !previewOverridesAllowed(),
+        embedToolFor(req.nextUrl.pathname, req.nextUrl.searchParams.get("side")),
+      ),
     );
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
   }

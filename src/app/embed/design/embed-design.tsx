@@ -78,11 +78,14 @@ function customGraphic(
 export default function EmbedDesign({
   style,
   side = "front",
+  messagePadding = null,
   parents,
 }: {
   style: HubBodyStyle;
   /** The front label (the default), or the card inside the box. */
   side?: EmbedSide;
+  /** The hub's padding keeping the message inside the card's border art. */
+  messagePadding?: { x: number; y: number } | null;
   /** The origins allowed to frame this page and to talk to it. */
   parents: string[];
 }) {
@@ -221,14 +224,16 @@ export default function EmbedDesign({
         {inside && (
           <div className={e.panel}>
             <Callout tone="info">
-              This is the <strong>message graphic</strong> — the card inside the box, which the
-              message prints on. It is the same size as the front label. If a message is typed in
-              Paper as well, it prints over the middle of it.
+              This is the <strong>message graphic</strong> — the card inside the box that the
+              message prints on. It is the same size as the front label. The gift message prints
+              in the dashed area, so put logos and art around the edges.
             </Callout>
           </div>
         )}
         <EditorView
           style={style}
+          side={side}
+          messagePadding={messagePadding}
           graphic={phase.graphic}
           retry={phase.retry}
           onClose={onClose}

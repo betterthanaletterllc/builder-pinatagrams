@@ -116,6 +116,38 @@
   display: none;
 }
 
+/* desktop: Back, then the logo */
+.hStart {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.backBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 40px;
+  padding: 0 14px 0 8px;
+  border: 1px solid var(--pg-line, #e4ded8);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--pg-navy);
+  font: 600 14px/1 var(--pg-font);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .backBtn:hover {
+    background: var(--pg-tint);
+  }
+}
+
+.backBtn:focus-visible {
+  outline: 2px solid var(--pg-peri-dark);
+  outline-offset: 2px;
+}
+
 .logoLink {
   display: inline-flex;
   align-items: center;
