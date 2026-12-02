@@ -89,7 +89,7 @@ export default async function EmbedSamplePage({
 
   return (
     <EmbedSample
-      parents={embedParentOrigins(!previewOverridesAllowed())}
+      parents={embedParentOrigins(!previewOverridesAllowed(), "sample")}
       styles={styles}
       box={catalog.box ?? null}
       pricing={resolveBuilderPricing(catalog.pricing)}

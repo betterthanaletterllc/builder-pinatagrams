@@ -75,6 +75,24 @@ import { track } from "@/lib/analytics";
  */
 
 const MAX_STAGE_WIDTH = 760;
+// "On the box": the screen height the rest of the editor takes (site header,
+// title, layouts, the hint and "Use this design" under the stage), and the
+// smallest the box photo gets on a short window.
+const BOX_CHROME_PX = 360;
+const MIN_BOX_STAGE_H = 280;
+
+/**
+ * Where the gift message prints on the inside card, as fractions of the card:
+ * the same box the journey's open-box preview fits the words into
+ * (box-preview.tsx) — the card's width and the top 78% of its height (it
+ * stops above the logo strip), less the hub's padding, floored at 16% across
+ * and 14% down.
+ */
+function messageArea(padding: { x: number; y: number } | null | undefined) {
+  const px = Math.max(padding?.x ?? 0, 16) / 100;
+  const py = Math.max(padding?.y ?? 0, 14) / 100;
+  return { x: px, y: py, w: 1 - 2 * px, h: Math.max(0.1, 0.78 - 2 * py) };
+}
 // Spoken names for the text-color swatches (lib/design-document).
 const SWATCH_NAMES: Record<string, string> = {
   "#180D38": "Navy",
@@ -472,6 +490,8 @@ function TmplMini({ id }: { id: TemplateId }) {
 
 export default function Editor({
   bodyStyleId,
+  side = "front",
+  messagePadding,
   boxImageUrl,
   logoZone,
   onSave,
@@ -482,6 +502,15 @@ export default function Editor({
   startText,
 }: {
   bodyStyleId: string;
+  // "inside": the message graphic — the card inside the box the gift
+  // message prints on (staff + corporate only, via /embed/design?side=inside).
+  // Same editor and print size; its preview is IN the open box (boxImageUrl
+  // is the interior photo, logoZone where the card sits), and the area the
+  // message prints on is marked so art stays around it.
+  side?: "front" | "inside";
+  // The hub's padding keeping message text inside the card's border art
+  // (percent of the card) — box-preview's floors apply.
+  messagePadding?: { x: number; y: number } | null;
   boxImageUrl: string | null;
   logoZone: LogoZone | null;
   onSave?: (
@@ -528,7 +557,6 @@ export default function Editor({
   const [adding, setAdding] = useState<{ done: number; total: number } | null>(null);
   const [selectedSlot, setSelectedSlot] = useState<number | null>(null);
   const [editingText, setEditingText] = useState<number | null>(null);
-  const [menuFor, setMenuFor] = useState<number | null>(null);
   // Flat is where editing happens (phones AND desktop); "On the box" is the
   // preview toggle.
   const [viewMode, setViewMode] = useState<"flat" | "boxed">("flat");
@@ -582,6 +610,16 @@ export default function Editor({
     return () => ro.disconnect();
     // re-run when the loading gate lifts and the wrapper first renders
   }, [boxImg, boxFailed]);
+  // The window's height: "On the box" shows the whole box photo, which is
+  // as tall as it is wide — on a desktop the full column width ran it off
+  // the bottom of the screen, under the controls. It is sized to fit.
+  const [viewH, setViewH] = useState(900);
+  useEffect(() => {
+    const update = () => setViewH(window.innerHeight);
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
 
   /* --- autosave -------------------------------------------------------------
    * Debounced while editing, flushed when the tab hides or the editor
@@ -617,11 +655,11 @@ export default function Editor({
     const { doc: d, dirty: isDirty } = latest.current;
     if (isDirty) {
       void saveEditorAutosave(
-        { doc: d, mode, baseKey, savedAt: Date.now() },
+        { doc: d, mode, baseKey, side, savedAt: Date.now() },
         sessionToken.current,
       );
     }
-  }, [mode, baseKey]);
+  }, [mode, baseKey, side]);
 
   useEffect(() => {
     sessionToken.current = beginEditorSession();
@@ -631,6 +669,8 @@ export default function Editor({
     let live = true;
     void loadEditorAutosave().then((a) => {
       if (!live || !a) return;
+      // the other card's unsaved design isn't this one's to resume
+      if ((a.side ?? "front") !== side) return;
       // (a label that starts with their search words is a fresh start —
       // an older unsaved design isn't offered over it)
       if (a.mode === "new" && !editable && !seedText && a.doc.slots.some(Boolean)) {
@@ -661,7 +701,7 @@ export default function Editor({
       if (finished.current) return;
       if (dirty) {
         void saveEditorAutosave(
-          { doc, mode, baseKey, savedAt: Date.now() },
+          { doc, mode, baseKey, side, savedAt: Date.now() },
           sessionToken.current,
         );
       } else if (!editable && hadContent.current) {
@@ -690,16 +730,25 @@ export default function Editor({
 
   const geo = useMemo(() => {
     if (boxed && boxImg && logoZone) {
-      const stageH = Math.round((stageW * boxImg.height) / boxImg.width);
+      // The photo fits the column's width AND the room left on screen once
+      // the page header, layouts and the buttons under the stage are
+      // counted (BOX_CHROME_PX); the stage shrinks to it, centred.
+      const maxH = Math.max(MIN_BOX_STAGE_H, viewH - BOX_CHROME_PX);
+      const boxW = Math.min(stageW, Math.round((maxH * boxImg.width) / boxImg.height));
+      const stageH = Math.round((boxW * boxImg.height) / boxImg.width);
+      const ox = 0;
       const zone = {
-        x: logoZone.x * stageW,
+        x: ox + logoZone.x * boxW,
         y: logoZone.y * stageH,
-        w: logoZone.w * stageW,
+        w: logoZone.w * boxW,
         h: logoZone.h * stageH,
       };
       const s = Math.min(zone.w / px.width, zone.h / px.height);
       return {
         stageH,
+        stageWidth: boxW,
+        boxX: ox,
+        boxW,
         scale: s,
         gx: zone.x + (zone.w - px.width * s) / 2,
         gy: zone.y + (zone.h - px.height * s) / 2,
@@ -708,11 +757,14 @@ export default function Editor({
     const s = stageW / px.width;
     return {
       stageH: Math.round(px.height * s),
+      stageWidth: stageW,
+      boxX: 0,
+      boxW: stageW,
       scale: s,
       gx: 0,
       gy: 0,
     };
-  }, [boxed, boxImg, logoZone, px.width, px.height, stageW]);
+  }, [boxed, boxImg, logoZone, px.width, px.height, stageW, viewH]);
 
   // Text auto-fit measures against whatever font is loaded NOW; if a face
   // isn't ready yet it measures the fallback and the size (baked into the
@@ -840,7 +892,6 @@ export default function Editor({
     setDoc(newDesign(bodyStyleId, id));
     setSelectedSlot(null);
     setEditingText(null);
-    setMenuFor(null);
     setResume(null); // starting fresh answers "Continue your design?"
     track("editor_template_chosen", { template: id });
   };
@@ -855,7 +906,6 @@ export default function Editor({
     setPendingTemplate(null);
     setSelectedSlot(null);
     setEditingText(null);
-    setMenuFor(null);
     setUndo(null);
     track("editor_template_chosen", { template: id, switched: true });
   };
@@ -874,7 +924,6 @@ export default function Editor({
 
   const requestPhoto = (i: number) => {
     uploadTarget.current = i;
-    setMenuFor(null);
     setNotice(null);
     fileRef.current?.click();
   };
@@ -971,7 +1020,6 @@ export default function Editor({
     setDoc({ ...newDesign(bodyStyleId, plan.template), slots });
     setSelectedSlot(null);
     setEditingText(null);
-    setMenuFor(null);
     setResume(null);
     const notes = [
       files.length > MAX_START_PHOTOS
@@ -985,7 +1033,6 @@ export default function Editor({
 
   const addTextTo = (i: number) => {
     setSlot(i, { kind: "text", text: "", fill: TEXT_SWATCHES[0], font: "bold" });
-    setMenuFor(null);
     editText(i); // straight into typing
   };
 
@@ -1080,7 +1127,6 @@ export default function Editor({
     if (!hasContentToUse) return;
     setSelectedSlot(null);
     setEditingText(null);
-    setMenuFor(null);
     // A text box left empty (typing never started, or erased) goes back to
     // being an empty box — the canvas would otherwise export its "Your
     // text" placeholder into the print file.
@@ -1155,7 +1201,6 @@ export default function Editor({
     setDoc({ ...resume.doc, bodyStyleId });
     setSelectedSlot(null);
     setEditingText(null);
-    setMenuFor(null);
     setResume(null);
   };
 
@@ -1221,10 +1266,9 @@ export default function Editor({
   /* --- the editor ---------------------------------------------------------- */
   // A blank single-box label: its box offers photos (several at once) or words.
   const blank = !doc.slots.some(Boolean);
+  const inside = side === "inside";
+  const msgArea = messageArea(messagePadding);
   const startBox = blank && doc.template === "whole";
-  // The big "Add photos / Add words" start buttons belong to the Flat view;
-  // "On the box" shows the same small ＋ photo or text as every other box.
-  const startBig = startBox && !boxed;
   const selected = selectedSlot !== null ? (doc.slots[selectedSlot] ?? null) : null;
   const editingSlot =
     editingText !== null && doc.slots[editingText]?.kind === "text"
@@ -1327,7 +1371,7 @@ export default function Editor({
               aria-pressed={boxed}
               onClick={() => setViewMode("boxed")}
             >
-              On the box
+              {inside ? "In the box" : "On the box"}
             </button>
           </div>
         )}
@@ -1366,9 +1410,12 @@ export default function Editor({
       )}
 
       <div ref={wrapRef} className="editor-canvas-col">
-        <div className="artboard-wrap">
+        <div
+          className="artboard-wrap"
+          style={boxed ? { display: "block", width: "fit-content", marginInline: "auto" } : undefined}
+        >
           <Stage
-            width={stageW}
+            width={geo.stageWidth}
             height={geo.stageH}
             style={framing ? { touchAction: "none" } : undefined}
             onMouseDown={(e) => {
@@ -1392,7 +1439,8 @@ export default function Editor({
               <Layer listening={false}>
                 <KonvaImage
                   image={boxImg ?? undefined}
-                  width={stageW}
+                  x={geo.boxX}
+                  width={geo.boxW}
                   height={geo.stageH}
                 />
               </Layer>
@@ -1455,6 +1503,32 @@ export default function Editor({
                   stroke="#627AE3"
                   strokeWidth={(boxed ? 2 : 1.5) / geo.scale}
                 />
+                {inside && (
+                  <Group
+                    x={msgArea.x * px.width}
+                    y={msgArea.y * px.height}
+                  >
+                    <Rect
+                      width={msgArea.w * px.width}
+                      height={msgArea.h * px.height}
+                      stroke="#E5533D"
+                      strokeWidth={2 / geo.scale}
+                      dash={[8 / geo.scale, 6 / geo.scale]}
+                      fill="rgba(229, 83, 61, 0.06)"
+                    />
+                    {!boxed && (
+                      <Text
+                        width={msgArea.w * px.width}
+                        y={6 / geo.scale}
+                        align="center"
+                        text="Message prints here"
+                        fontSize={13 / geo.scale}
+                        fontStyle="bold"
+                        fill="#C43E2A"
+                      />
+                    )}
+                  </Group>
+                )}
                 {selectedSlot !== null && (
                   <Rect
                     x={rects[selectedSlot].x}
@@ -1470,50 +1544,45 @@ export default function Editor({
           </Stage>
 
           {/* DOM overlays: ＋ on empty boxes, action menu, per-box controls */}
-          {startBig && rects[0] && (
-            <div className="slot-menu slot-start" style={slotCss(rects[0])}>
-              {adding ? (
-                <span className="slot-start-busy" role="status">
-                  <span className="mini-spinner" aria-hidden /> Adding your photos ({adding.done} of{" "}
-                  {adding.total})…
-                </span>
-              ) : (
-                <>
-                  <button className="btn primary" onClick={startPhotos}>
-                    📷 Add photos
-                  </button>
-                  <button className="btn" onClick={() => addTextTo(0)}>
-                    ✏️ Add words
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+          {/* Every empty box: its two buttons right on it — one click, at
+              every size. They scale with the box (container queries in
+              globals.css .slot-menu); a blank one-box label's photo button
+              takes several photos at once and lays them out. */}
           {rects.map((r, i) => {
-            const c = doc.slots[i];
-            if (c || (startBig && i === 0)) return null;
-            return menuFor === i ? (
-              <div key={i} className="slot-menu" style={slotCss(r)}>
-                <button
-                  className="btn"
-                  onClick={() => (startBox && i === 0 ? startPhotos() : requestPhoto(i))}
-                >
-                  📷 A photo
-                </button>
-                <button className="btn" onClick={() => addTextTo(i)}>
-                  ✏️ Some text
-                </button>
-              </div>
-            ) : (
-              <button
+            if (doc.slots[i]) return null;
+            const start = startBox && i === 0;
+            return (
+              <div
                 key={i}
-                className="slot-add"
+                className={"slot-menu" + (start ? " slot-start" : "")}
                 style={slotCss(r)}
-                onClick={() => setMenuFor(i)}
               >
-                <span className="slot-plus">＋</span>
-                <span className="slot-hint">photo or text</span>
-              </button>
+                {start && adding ? (
+                  <span className="slot-start-busy" role="status">
+                    <span className="mini-spinner" aria-hidden /> Adding your photos ({adding.done} of{" "}
+                    {adding.total})…
+                  </span>
+                ) : (
+                  <div className="slot-menu-in">
+                    <button
+                      className={"btn" + (start ? " primary" : "")}
+                      aria-label={start ? "Add photos" : `Add a photo to box ${i + 1}`}
+                      onClick={() => (start ? startPhotos() : requestPhoto(i))}
+                    >
+                      <span aria-hidden>📷</span>
+                      <span className="slot-btn-word">{start ? "Add photos" : "Photo"}</span>
+                    </button>
+                    <button
+                      className="btn"
+                      aria-label={start ? "Add words" : `Add words to box ${i + 1}`}
+                      onClick={() => addTextTo(i)}
+                    >
+                      <span aria-hidden>✏️</span>
+                      <span className="slot-btn-word">{start ? "Add words" : "Words"}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             );
           })}
           {rects.map((r, i) => {
@@ -1670,9 +1739,11 @@ export default function Editor({
                 ? coarsePointer
                   ? "Tap the text to edit it — it sizes itself to fit."
                   : "Double-click the text to edit it — it sizes itself to fit."
-                : boxed && !startBox
-                  ? "This is the printed area on your box — tap a ＋ to fill a box."
-                  : "";
+                : inside
+                  ? "The gift message prints in the dashed area — put logos and art around the edges."
+                  : boxed && !startBox
+                    ? "This is the printed area on your box."
+                    : "";
           return note ? <p className="note">{note}</p> : null;
         })()}
         {notice && (

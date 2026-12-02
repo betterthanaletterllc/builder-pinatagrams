@@ -24,6 +24,9 @@ export type EditorAutosave = {
   mode: "new" | "edit";
   baseKey: string | null;
   savedAt: number;
+  // Which card: absent = the front label (every save before the inside
+  // card's editor existed). A design is only offered back to its own card.
+  side?: "front" | "inside";
 };
 
 const DB_NAME = "pinatagrams-builder";

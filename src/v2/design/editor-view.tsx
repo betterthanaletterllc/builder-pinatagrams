@@ -32,6 +32,9 @@ const EditorView = forwardRef<
   {
     style: HubBodyStyle;
     graphic: GraphicChoice | null;
+    /** The front label (default), or the message graphic inside the box. */
+    side?: "front" | "inside";
+    messagePadding?: { x: number; y: number } | null;
     retry: boolean;
     /** Words to start a NEW label with (a search that found nothing). */
     startText?: string | null;
@@ -39,7 +42,10 @@ const EditorView = forwardRef<
     onSave: (design: DesignDocument, preview: string, assets: DesignAssets) => void;
     onAssets: (assets: DesignAssets, docJson: string) => void;
   }
->(function EditorView({ style, graphic, retry, startText, onClose, onSave, onAssets }, h1Ref) {
+>(function EditorView(
+  { style, graphic, side = "front", messagePadding, retry, startText, onClose, onSave, onAssets },
+  h1Ref,
+) {
   const existing =
     graphic?.type === "custom" && isCurrentDesign(graphic.design) ? graphic : null;
   return (
@@ -49,7 +55,13 @@ const EditorView = forwardRef<
           <Close size={24} />
         </button>
         <h1 ref={h1Ref} tabIndex={-1} className={f.editorTitle}>
-          {existing ? "Edit your design" : "Make your own"}
+          {side === "inside"
+            ? existing
+              ? "Edit your message graphic"
+              : "Make your message graphic"
+            : existing
+              ? "Edit your design"
+              : "Make your own"}
         </h1>
       </div>
       {retry && (
@@ -63,6 +75,8 @@ const EditorView = forwardRef<
       <EditorShell
         key={existing ? "edit" : `new:${startText ?? ""}`}
         bodyStyleId={style.id}
+        side={side}
+        messagePadding={messagePadding ?? null}
         boxImageUrl={style.boxImageUrl}
         logoZone={style.logoZone}
         initialDesign={existing ? existing.design : null}

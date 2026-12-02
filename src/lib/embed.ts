@@ -72,25 +72,93 @@ export const EMBED_VERSION = 1;
  *  site chrome (always set, never appended — a client can't smuggle it). */
 export const EMBED_HEADER = "x-pg-embed";
 
-/** The pages that may frame the embed, everywhere. */
-export const EMBED_PARENTS = ["https://paper.betterthanaletter.com"] as const;
+/* --- who may frame what: ONE table of apps and the tools each gets ---------
+ *
+ * Every app that uses the builder frames it (no copies of the editor live
+ * anywhere else), and this table says which of the builder's tools each one
+ * may open. It is enforced by the browser: the middleware sends each /embed
+ * page a frame-ancestors list built from it, so an app that isn't granted a
+ * tool can't even show it — and the page only talks (postMessage) to the
+ * same list.
+ *
+ * Consumers never get any of this: the storefront journey has no inside
+ * editor at all, and /embed/* is framed only by the apps below.
+ *
+ * To give an app a tool: add it to `tools` here. To add an app: add a row
+ * (its production origin, and its dev server for previews).
+ */
 
-/** …plus, off production only (localhost and Vercel previews), Paper's own
- *  dev server — so the two can be tried together before a release. */
-export const EMBED_PARENTS_DEV = ["http://localhost:3000"] as const;
+/** The builder's framable tools. */
+export type EmbedTool =
+  /** /embed/design — the front label editor */
+  | "front"
+  /** /embed/design?side=inside — the message graphic (the card inside the box) */
+  | "inside"
+  /** /embed/sample — step one of the journey (body, library, make your own) */
+  | "sample";
+
+export type EmbedParent = {
+  /** A short name, for logs and docs. */
+  name: string;
+  origin: string;
+  /** Its dev server, allowed off production only (localhost + Vercel previews). */
+  devOrigin?: string;
+  tools: readonly EmbedTool[];
+};
+
+export const EMBED_PARENT_APPS: readonly EmbedParent[] = [
+  {
+    // Paper: staff samples and per-unit label changes.
+    name: "paper",
+    origin: "https://paper.betterthanaletter.com",
+    devOrigin: "http://localhost:3000",
+    tools: ["front", "inside", "sample"],
+  },
+  {
+    // my.betterthanaletter.com: the corporate portal's logo art step, and
+    // its custom message graphic (corporate orders only).
+    name: "portal",
+    origin: "https://my.betterthanaletter.com",
+    devOrigin: "http://localhost:3007",
+    tools: ["front", "inside"],
+  },
+];
+
+/** The pages that may frame the embed, everywhere (any tool). */
+export const EMBED_PARENTS = EMBED_PARENT_APPS.map((a) => a.origin);
+
+/** …plus, off production only, the apps' own dev servers — so they can be
+ *  tried together before a release. */
+export const EMBED_PARENTS_DEV = EMBED_PARENT_APPS.flatMap((a) => (a.devOrigin ? [a.devOrigin] : []));
 
 export function isEmbedPath(pathname: string): boolean {
   return pathname === "/embed" || pathname.startsWith("/embed/");
 }
 
-/** The origins allowed to frame the embed and to talk to it. */
-export function embedParentOrigins(production: boolean): string[] {
-  return production ? [...EMBED_PARENTS] : [...EMBED_PARENTS, ...EMBED_PARENTS_DEV];
+/** The tool an /embed request opens (null: no tool — nobody may frame it). */
+export function embedToolFor(pathname: string, side?: string | null): EmbedTool | null {
+  if (pathname === "/embed/sample" || pathname.startsWith("/embed/sample/")) return "sample";
+  if (pathname === "/embed/design" || pathname.startsWith("/embed/design/")) {
+    return embedSide(side) === "inside" ? "inside" : "front";
+  }
+  return null;
 }
 
-/** The Content-Security-Policy value that enforces it. */
-export function embedFrameAncestors(production: boolean): string {
-  return `frame-ancestors ${embedParentOrigins(production).join(" ")}`;
+/** The origins allowed to frame a tool and to talk to it (every tool when
+ *  none is named). */
+export function embedParentOrigins(production: boolean, tool?: EmbedTool | null): string[] {
+  const apps = EMBED_PARENT_APPS.filter((a) => tool === undefined || (tool !== null && a.tools.includes(tool)));
+  return [
+    ...apps.map((a) => a.origin),
+    ...(production ? [] : apps.flatMap((a) => (a.devOrigin ? [a.devOrigin] : []))),
+  ];
+}
+
+/** The Content-Security-Policy value that enforces it. No app at all →
+ *  'none' (the page can't be framed). */
+export function embedFrameAncestors(production: boolean, tool?: EmbedTool | null): string {
+  const origins = embedParentOrigins(production, tool);
+  return `frame-ancestors ${origins.length ? origins.join(" ") : "'none'"}`;
 }
 
 export function isEmbedRequest(h: { get(name: string): string | null }): boolean {
@@ -213,16 +281,34 @@ export function embedSide(value: string | null | undefined): EmbedSide {
   return (value ?? "").trim().toLowerCase() === "inside" ? "inside" : "front";
 }
 
+/** Where the message card sits in the builder's own open-box photo
+ *  (/box-open.jpg) — the same spot the journey's open box uses
+ *  (box-preview PHOTO_MESSAGE_ZONE). */
+export const DEFAULT_INTERIOR = {
+  interiorUrl: "/box-open.jpg",
+  messageZone: { x: 0.25, y: 0.795, w: 0.5, h: 0.145 },
+} as const;
+
 /**
- * The body style as the editor is given it for that card. The inside card is
- * never on the box photo (the photo shows the front label), so its editor is
- * handed no photo and works flat — which is where editing happens anyway.
+ * The body style as the editor is given it for that card. The front label
+ * previews on the box photo. The inside card previews IN the box: its editor
+ * is handed the open-box photo and where the card sits in it (the hub's
+ * box-interior settings, else the builder's own photo).
  */
-export function embedEditorStyle<T extends { boxImageUrl: string | null; logoZone: unknown }>(
+export function embedEditorStyle<
+  T extends { boxImageUrl: string | null; logoZone: unknown },
+>(
   style: T,
   side: EmbedSide,
+  interior?: { interiorUrl: string | null; messageZone: unknown } | null,
 ): T {
-  return side === "inside" ? { ...style, boxImageUrl: null, logoZone: null } : style;
+  if (side !== "inside") return style;
+  const own = interior?.interiorUrl && interior.messageZone ? interior : null;
+  return {
+    ...style,
+    boxImageUrl: own ? own.interiorUrl : DEFAULT_INTERIOR.interiorUrl,
+    logoZone: own ? own.messageZone : { ...DEFAULT_INTERIOR.messageZone },
+  };
 }
 
 /* --- /embed/sample: "this piñata" ------------------------------------------ */

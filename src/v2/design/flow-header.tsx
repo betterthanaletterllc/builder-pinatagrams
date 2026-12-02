@@ -11,8 +11,8 @@ import f from "./flow.module.css";
 
 /**
  * The journey's own header. Phones: back chevron · "Step N of 4 · Name" ·
- * cart, with a 4-segment progress bar. Desktop: logo · a labelled stepper
- * (reachable steps are buttons) · cart. The site header steps aside on
+ * cart, with a 4-segment progress bar. Desktop: Back · logo · a labelled
+ * stepper (reachable steps are buttons) · cart. The site header steps aside on
  * /design, so there's never a double header.
  */
 export default function FlowHeader({
@@ -59,9 +59,21 @@ export default function FlowHeader({
       </div>
 
       <div className={f.hDesktop}>
-        <Link href="/" className={f.logoLink}>
-          <Image src={logo} alt="Piñatagrams home" className={f.logo} sizes="90px" />
-        </Link>
+        <div className={f.hStart}>
+          <button
+            type="button"
+            className={f.backBtn}
+            onClick={onBack}
+            aria-label={backLabel}
+            title={backLabel}
+          >
+            <ChevronLeft size={18} />
+            <span aria-hidden="true">Back</span>
+          </button>
+          <Link href="/" className={f.logoLink}>
+            <Image src={logo} alt="Piñatagrams home" className={f.logo} sizes="90px" />
+          </Link>
+        </div>
         <nav className={f.stepper} aria-label="Steps">
           <ol>
             {STEP_IDS.map((id, i) => {
