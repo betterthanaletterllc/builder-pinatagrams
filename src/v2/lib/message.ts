@@ -80,10 +80,10 @@ export function fitUnits(s: string, max: number): string {
  *  out and the piñata gets kept: no smashing), written by people. */
 export const STARTERS: Record<OccasionId | "default", string[]> = {
   birthday: [
-    "Happy birthday! Here's a little party in a box.",
+    "Happy birthday! A little party, delivered.",
     "Another trip around the sun deserves something sweet.",
     "Sweets for the sweetest person I know.",
-    "Wishing you a year as fun as this box.",
+    "Wishing you a year as sweet as this piñata.",
   ],
   halloween: [
     "Happy Halloween! No tricks, just treats.",
@@ -101,7 +101,7 @@ export const STARTERS: Record<OccasionId | "default", string[]> = {
     "Cheers to you and this big moment.",
   ],
   love: [
-    "Sending you a box full of love.",
+    "Sending you a piñata full of love.",
     "You make every day sweeter.",
     "Just a little something to say I love you.",
   ],
@@ -117,7 +117,7 @@ export const STARTERS: Record<OccasionId | "default", string[]> = {
   ],
   school: [
     "Congrats, grad! The future looks sweet.",
-    "So proud of you — here's to what's next.",
+    "You did it! Here's to what's next.",
     "Thank you for everything you teach.",
   ],
   "just-because": [
@@ -126,8 +126,8 @@ export const STARTERS: Record<OccasionId | "default", string[]> = {
     "No reason needed. You deserve this.",
   ],
   default: [
-    "A little party in a box, just for you.",
-    "Thinking of you — enjoy a little treat!",
+    "A little party, just for you.",
+    "A little sweetness to brighten your day.",
     "You deserve something sweet today.",
   ],
 };

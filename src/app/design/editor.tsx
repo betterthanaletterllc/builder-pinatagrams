@@ -1222,6 +1222,9 @@ export default function Editor({
   // A blank single-box label: its box offers photos (several at once) or words.
   const blank = !doc.slots.some(Boolean);
   const startBox = blank && doc.template === "whole";
+  // The big "Add photos / Add words" start buttons belong to the Flat view;
+  // "On the box" shows the same small ＋ photo or text as every other box.
+  const startBig = startBox && !boxed;
   const selected = selectedSlot !== null ? (doc.slots[selectedSlot] ?? null) : null;
   const editingSlot =
     editingText !== null && doc.slots[editingText]?.kind === "text"
@@ -1467,7 +1470,7 @@ export default function Editor({
           </Stage>
 
           {/* DOM overlays: ＋ on empty boxes, action menu, per-box controls */}
-          {startBox && rects[0] && (
+          {startBig && rects[0] && (
             <div className="slot-menu slot-start" style={slotCss(rects[0])}>
               {adding ? (
                 <span className="slot-start-busy" role="status">
@@ -1482,17 +1485,19 @@ export default function Editor({
                   <button className="btn" onClick={() => addTextTo(0)}>
                     ✏️ Add words
                   </button>
-                  <span className="slot-hint">Up to {MAX_START_PHOTOS} photos — we&apos;ll lay them out</span>
                 </>
               )}
             </div>
           )}
           {rects.map((r, i) => {
             const c = doc.slots[i];
-            if (c || (startBox && i === 0)) return null;
+            if (c || (startBig && i === 0)) return null;
             return menuFor === i ? (
               <div key={i} className="slot-menu" style={slotCss(r)}>
-                <button className="btn" onClick={() => requestPhoto(i)}>
+                <button
+                  className="btn"
+                  onClick={() => (startBox && i === 0 ? startPhotos() : requestPhoto(i))}
+                >
                   📷 A photo
                 </button>
                 <button className="btn" onClick={() => addTextTo(i)}>
@@ -1654,23 +1659,22 @@ export default function Editor({
           </div>
         )}
 
-        <p className="note">
-          {canDrag
+        {(() => {
+          const note = canDrag
             ? coarsePointer
-              ? "Drag your photo to frame it — pinch or use the zoom below to crop closer or shrink it."
-              : "Drag your photo to frame it — use the zoom below to crop closer or shrink it."
+              ? "Drag your photo to frame it — pinch or use Scale below to crop closer or shrink it."
+              : "Drag your photo to frame it — use Scale below to crop closer or shrink it."
             : framing
-              ? "Zoom in below to crop closer, or turn the photo."
+              ? "Scale up below to crop closer, or turn the photo."
               : selected?.kind === "text"
                 ? coarsePointer
                   ? "Tap the text to edit it — it sizes itself to fit."
                   : "Double-click the text to edit it — it sizes itself to fit."
-                : startBox
-                  ? "Start with one photo across the whole label — or pick a layout above for more boxes."
-                  : boxed
+                : boxed && !startBox
                   ? "This is the printed area on your box — tap a ＋ to fill a box."
-                  : "Your label, edge to edge — tap a ＋ to fill a box."}
-        </p>
+                  : "";
+          return note ? <p className="note">{note}</p> : null;
+        })()}
         {notice && (
           <div className="notice warn editor-notice" role="alert">
             <span>{notice}</span>
@@ -1682,7 +1686,7 @@ export default function Editor({
         {anyLowRes && (
           <p className="note dpi-warn">
             ⚠ A photo you added is lower-resolution than ideal for this size and
-            may look a little soft in print. You can still use it — zoom out, or
+            may look a little soft in print. You can still use it — scale it down, or
             tap ↺ to swap in a sharper one.
           </p>
         )}
@@ -1751,14 +1755,14 @@ export default function Editor({
               {/* Zoom = crop: scale past "just covers the box", then drag
                   (or the sliders) to choose the part that shows. */}
               <label className="frame-slider">
-                <span aria-hidden>Zoom</span>
+                <span aria-hidden>Scale</span>
                 <input
                   type="range"
                   min={MIN_PHOTO_ZOOM * 100}
                   max={MAX_PHOTO_ZOOM * 100}
                   step={5}
                   value={Math.round((selected.zoom ?? 1) * 100)}
-                  aria-label="Zoom the photo"
+                  aria-label="Scale the photo"
                   onChange={(e) => zoomPhoto(selectedSlot, Number(e.target.value) / 100)}
                 />
               </label>
@@ -1837,16 +1841,10 @@ export default function Editor({
             <button
               className="btn primary block"
               disabled={!hasContentToUse}
-              aria-describedby={!hasContentToUse ? "editor-cta-why" : undefined}
               onClick={useThisDesign}
             >
               Use this design →
             </button>
-            {!hasContentToUse && (
-              <p id="editor-cta-why" className="note editor-cta-why">
-                Add a photo or some words to use your design.
-              </p>
-            )}
           </>
         )}
       </div>

@@ -232,14 +232,16 @@ const StepCard = forwardRef<
   );
 });
 
-/** The overlay's starters: the piñata's occasion first, then the other
- *  occasions in season today (each line once). */
+/** The overlay's starters: Birthday first (the #1 occasion), then the
+ *  piñata's occasion, then the other occasions in season today (each line
+ *  once). */
 function starterGroups(occasion: OccasionId | null): { id: string; label: string; lines: string[] }[] {
   const inSeason = new Set(activeOccasions(new Date()).map((d) => d.id));
   const ids = (Object.keys(STARTERS) as (OccasionId | "default")[]).filter(
     (k): k is OccasionId => k !== "default" && inSeason.has(k),
   );
-  const order = occasion ? [occasion, ...ids.filter((id) => id !== occasion)] : ids;
+  const lead: OccasionId[] = ["birthday", ...(occasion && occasion !== "birthday" ? [occasion] : [])];
+  const order = [...lead, ...ids.filter((id) => !lead.includes(id))];
   const seen = new Set<string>();
   const groups: { id: string; label: string; lines: string[] }[] = order.map((id) => ({
     id,
