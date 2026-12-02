@@ -224,9 +224,9 @@ const StepDeliver = forwardRef<
                   </div>
                   {guaranteeHelp && (
                     <p id={`${guaranteeId}-help`} className={s.guaranteeHelp}>
-                      With the guarantee, your piñata arrives on the date you picked. If it
-                      doesn&apos;t, you get a 50% refund, and a full refund if it&apos;s more than
-                      one business day off.
+                      Your piñata arrives on the date you picked. In the rare event it
+                      doesn&apos;t, you get a 50% refund — and if it&apos;s more than one
+                      business day off, a 100% refund.
                     </p>
                   )}
                 </div>

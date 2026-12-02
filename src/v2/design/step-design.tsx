@@ -212,7 +212,20 @@ const StepDesign = forwardRef<
       {p.strips.length > 1 && (
         <div className={s.occasions} role="group" aria-label="What are you celebrating?">
           {p.strips.map((o) => (
-            <Chip key={o.id} pressed={o.id === active?.id} onClick={() => p.onOccasion(o.id)}>
+            <Chip
+              key={o.id}
+              pressed={o.id === active?.id}
+              onClick={() => {
+                if (o.id === active?.id) return;
+                p.onOccasion(o.id);
+                // A new category puts its #1 design on the label at once —
+                // but never over their own photo design (that's real work).
+                const first = o.designs.find(wearable);
+                if (first && p.graphic.type !== "custom" && !sameGraphic(first, p.graphic)) {
+                  p.onPick(first);
+                }
+              }}
+            >
               {o.label}
             </Chip>
           ))}
