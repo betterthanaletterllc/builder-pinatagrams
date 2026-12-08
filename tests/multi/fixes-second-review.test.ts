@@ -268,3 +268,51 @@ describe("a piñata cancelled or held INSIDE Paper", () => {
     expect((await staffCart(db, cart.id))!.attention).toBe("");
   });
 });
+
+describe("Paper's rules are checked again before every send", () => {
+  const settleLater = async (cartId: string) => {
+    later(9 * 24 * 60 * 60_000); // Dec 17: the requested dates (Dec 15) are now in the past
+    return settleCart(db, cartId, { force: true });
+  };
+  async function paidButNotSent(mode: "down" | "lost") {
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    f.paper.mode = mode;
+    await settleCart(db, cart.id);
+    f.paper.mode = "ok";
+    return cart;
+  }
+
+  it("a date that passed while Paper was down: not sent blindly — a person is told what to do", async () => {
+    const cart = await paidButNotSent("down");
+    const calls = f.paper.intakeCalls.length;
+    await settleLater(cart.id);
+    expect(f.paper.intakeCalls).toHaveLength(calls); // nothing sent
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/requested delivery date .* passed before the order reached Paper/);
+  });
+
+  it("…but if Paper already took the order (its answer was lost), sending again just gets that order back", async () => {
+    const cart = await paidButNotSent("lost");
+    expect(f.paper.orders.size).toBe(1);
+    expect(await settleLater(cart.id)).toMatchObject({ complete: true });
+    expect((await cartById(db, cart.id))!.needs_review).toBeNull();
+    expect((await giftsOf(db, cart.id)).map((g) => g.order_status)).toEqual(["created", "created"]);
+  });
+
+  it("before payment, the WHOLE order (buyer, payment, discount) is checked against Paper's rules, not just the piñatas", async () => {
+    // an address Paper would refuse that the builder's own email check lets through
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    // (whichever check catches it, nothing is saved or charged)
+    expect(r.ok).toBe(false);
+    expect(f.stripe.sessions.size).toBe(0);
+  });
+});

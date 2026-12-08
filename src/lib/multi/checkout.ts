@@ -15,7 +15,7 @@ import { refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
 import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
-import { unitProblem } from "./paper-contract";
+import { intakeProblem, unitProblem } from "./paper-contract";
 import { phoneOk } from "./phone";
 import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
@@ -325,6 +325,7 @@ function unitRefusal(field: string): string {
   if (field.includes("recipient.")) return "One of the addresses can't go on a shipping label as it is — check it and try again.";
   if (field.includes("art.")) return "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.";
   if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
+  if (field.startsWith("buyer.email")) return "That email address can't be used for an order — check it and try again.";
   return "One of the piñatas can't be ordered as it is just now — nothing was charged. Please try again, or contact us.";
 }
 
@@ -578,6 +579,7 @@ export async function startMultiCheckout(
     // workshop applies (lib/multi/paper-contract) — a cart it would refuse
     // is never charged.
     const today = centralToday();
+    const units: PaperUnit[] = [];
     for (let i = 0; i < priced.length; i++) {
       const g = priced[i];
       const draft = paperUnit({
@@ -589,6 +591,26 @@ export async function startMultiCheckout(
         console.error(`multi: piñata ${i + 1} would be refused by Paper at ${p.field}: ${p.error}`);
         return fail(400, "not_ready", unitRefusal(p.field), { quote });
       }
+      units.push(draft);
+    }
+    // …and the order around them (buyer, payment, discount), as it will be
+    // sent — with stand-ins for what only exists after payment.
+    const usedNow = quote.codes.filter((c) => c.cents > 0);
+    const whole = intakeProblem(
+      {
+        channel: "builder-multi",
+        reference: `${refPrefix()}-1001`,
+        placedAt: new Date().toISOString(),
+        buyer: { name: email.slice(0, 120), email, ...(buyerPhone ? { phone: buyerPhone } : {}) },
+        payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
+        discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
+        units,
+      },
+      { key: "mc_pending", today, nowMs: Date.now() },
+    );
+    if (whole) {
+      console.error(`multi: the order would be refused by Paper at ${whole.field}: ${whole.error}`);
+      return fail(400, "not_ready", unitRefusal(whole.field), { quote });
     }
   }
 

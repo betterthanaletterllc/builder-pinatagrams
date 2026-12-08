@@ -9,6 +9,7 @@ import {
   EMPTY_ADDRESS,
   fillingAllowsAddon,
   loadCart,
+  sameDestination,
   saveCart,
   type DeliveryAddress,
 } from "@/lib/flow";
@@ -21,6 +22,7 @@ import {
   duplicateGift,
   EMPTY_MULTI,
   giftsFromLine,
+  lineFromGift,
   loadMultiCart,
   MULTI_KEY,
   newClientKey,
@@ -78,6 +80,9 @@ type Props = {
 };
 
 const MESSAGE_LIMIT = 300;
+/** Checkout's own words when it's asked to pay for one piñata. */
+const SINGLE_TEXT =
+  "An order for one person goes through our regular checkout — add another person here, or check this one out on its own.";
 /** A total that hasn't come back by then gets "Try again". */
 const QUOTE_TIMEOUT_MS = 25_000;
 
@@ -146,6 +151,10 @@ export default function SendCart(p: Props) {
   const [phoneServerError, setPhoneServerError] = useState<string | null>(null);
   /** A Save that couldn't land (the piñata was removed in another tab). */
   const [goneNote, setGoneNote] = useState<string | null>(null);
+  /** "Check out this piñata" couldn't move it to the one-person order. */
+  const [moveError, setMoveError] = useState<string | null>(null);
+  /** The line made for that move, so a second try doesn't add a second one. */
+  const moveLine = useRef<{ giftId: string; lineId: string } | null>(null);
   const inFlight = useRef(false);
   /** The cart's wireKey as last shown (a checkout reply checks it). */
   const wireKeyRef = useRef("");
@@ -431,6 +440,55 @@ export default function SendCart(p: Props) {
     );
   };
 
+  /* --- one piñata: the regular checkout ----------------------------------------- */
+
+  // An order for one person always goes through the regular checkout, never
+  // Stripe: the piñata moves to the one-person order, then the buyer goes there.
+  const checkOutAlone = () => {
+    if (inFlight.current) return;
+    const now = cartRef.current;
+    if (now.gifts.length !== 1) return;
+    const g = now.gifts[0];
+    setMoveError(null);
+    // Another try for the same piñata reuses its line id, so it is never added twice.
+    const fresh = lineFromGift(g);
+    const line = moveLine.current?.giftId === g.id ? { ...fresh, id: moveLine.current.lineId } : fresh;
+    moveLine.current = { giftId: g.id, lineId: line.id };
+    const before = loadCart().filter((l) => l.id !== line.id);
+    // The one-person order ships to one address: never let it re-address this piñata.
+    if (!sameDestination(before, [line])) {
+      setMoveError(
+        "Your one-person order already goes to a different address, and it can only go to one. Check that order out first, or add another person here.",
+      );
+      return;
+    }
+    let moved = false;
+    try {
+      moved = saveCart([...before, line]);
+    } catch {
+      moved = false;
+    }
+    if (!moved) {
+      setMoveError("We couldn't move it — please try again.");
+      return;
+    }
+    commit({ ...now, gifts: now.gifts.filter((x) => x.id !== g.id) });
+    if (saveFailed.current) {
+      // Still in this cart as saved: take it back out of the one-person order.
+      try {
+        saveCart(before);
+      } catch {
+        // nothing more we can do
+      }
+      commit(now);
+      setMoveError("We couldn't move it — please try again.");
+      return;
+    }
+    inFlight.current = true;
+    setBusy(true);
+    window.location.assign("/cart");
+  };
+
   /* --- pay --------------------------------------------------------------------- */
 
   const emailBad = !cart.email.trim()
@@ -466,6 +524,12 @@ export default function SendCart(p: Props) {
     setPhoneServerError(null);
     const attempt = async (again: boolean): Promise<void> => {
       let current = cartRef.current;
+      // One piñata never goes to Stripe (another tab may have removed one).
+      if (current.gifts.length < 2) {
+        focusAfterPay.current = "send-pay-error";
+        setPayError(SINGLE_TEXT);
+        return;
+      }
       const phone = phoneToSend(current);
       const sig = cartSignature(current.gifts, current.email, current.codes, phone);
       // The same cart re-sends the same key (one payment page, however many
@@ -519,6 +583,12 @@ export default function SendCart(p: Props) {
       if (j?.code === "already_paid" && j.token) {
         window.location.assign(`/send/thanks?c=${j.token}`);
         return new Promise(() => {});
+      }
+      if (j?.code === "single") {
+        // said as the server says it, and never retried
+        focusAfterPay.current = "send-pay-error";
+        setPayError(j.error ?? SINGLE_TEXT);
+        return;
       }
       if ((j?.code === "cart_changed" || j?.code === "expired") && !again) return attempt(true);
       // A new total only counts for the cart it was worked out for: if the
@@ -1086,13 +1156,39 @@ export default function SendCart(p: Props) {
                 </Callout>
               </div>
             )}
-            <Button size="lg" block busy={busy} disabled={!canPay || busy} onClick={pay}>
-              {!quoteCurrent
-                ? "Working out your total…"
-                : quote?.ready && quote.totalCents !== null
-                  ? `Pay ${formatCents(quote.totalCents)}`
-                  : "Pay"}
-            </Button>
+            {count === 1 ? (
+              // One person: the regular checkout, never this payment page.
+              <div className={s.single}>
+                <p>
+                  <strong>Sending to just one person? That goes through our regular checkout.</strong>
+                </p>
+                {single > 0 && (
+                  <p>
+                    It will join the {single} piñata{single === 1 ? "" : "s"} already in your one-person order.
+                  </p>
+                )}
+                <p className={s.note}>
+                  Sending it to more people? Add them above with &ldquo;Send this one to someone else too&rdquo; or a
+                  list of addresses, and pay for them all here.
+                </p>
+                {moveError && (
+                  <p className={s.problem} role="alert">
+                    {moveError}
+                  </p>
+                )}
+                <Button size="lg" block busy={busy} disabled={busy || !!editing} onClick={checkOutAlone}>
+                  Check out this piñata
+                </Button>
+              </div>
+            ) : (
+              <Button size="lg" block busy={busy} disabled={!canPay || busy} onClick={pay}>
+                {!quoteCurrent
+                  ? "Working out your total…"
+                  : quote?.ready && quote.totalCents !== null
+                    ? `Pay ${formatCents(quote.totalCents)}`
+                    : "Pay"}
+              </Button>
+            )}
             <p className={s.note}>
               You pay on Stripe&apos;s secure payment page. Gift cards and Shop Pay can&apos;t be used on an order for
               several people — to use one, send to one person at a time. Sending 15 or more?{" "}

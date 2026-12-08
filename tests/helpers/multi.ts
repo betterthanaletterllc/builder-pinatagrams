@@ -368,15 +368,18 @@ export class FakePaper implements PaperPort {
       orderId: o.orderId,
       units: o.units.map((u) => ({ unitRef: u.unitRef, paperUnitId: u.paperUnitId, shipDay: u.shipDay })),
     });
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
-    const p = intakeProblem(parsed, { key, today, nowMs: Date.now() });
-    if (p) return { ok: false, refused: true, error: `${p.error} (${p.field})` };
+    // "The same Idempotency-Key with the same body always gets the same
+    // answer" — looked up before anything is checked again (a date may have
+    // passed since).
     const sameKey = [...this.orders.values()].find((o) => o.key === key);
     if (sameKey) {
       return sameKey.raw === raw
         ? answer(sameKey)
         : { ok: false, refused: true, error: "This key was used for a different order." };
     }
+    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
+    const p = intakeProblem(parsed, { key, today, nowMs: Date.now() });
+    if (p) return { ok: false, refused: true, error: `${p.error} (${p.field})` };
     if ([...this.orders.keys()].some((r) => r.toLowerCase() === parsed.reference.toLowerCase())) {
       return { ok: false, refused: true, error: "That reference is already an order. (reference)" };
     }

@@ -181,3 +181,20 @@
   font-size: 14px;
   margin: 8px 0 0;
 }
+
+/* One piñata: it goes through the regular checkout instead of "Pay". */
+.single {
+  background: #fff;
+  border: 1px solid var(--pg-line, #e6dfd0);
+  border-radius: 14px;
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+.single p {
+  margin: 0;
+  line-height: 1.45;
+}
+.single .problem {
+  margin: 0;
+}

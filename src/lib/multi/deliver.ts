@@ -1,6 +1,7 @@
 import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
+import { intakeProblem } from "./paper-contract";
 import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
 import { flagForReview, giftsOf, logEvent, nowIso } from "./store";
 import type { CartRow, GiftRow } from "./types";
@@ -161,9 +162,38 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
       [cart.id, status, error, nowIso(), giveUp, MAX_PAPER_ATTEMPTS],
     );
 
+  // Would Paper take it NOW? (A date can pass while Paper was down.) If
+  // not, and Paper doesn't already have this order from a try whose answer
+  // was lost, sending is pointless: stop and tell a person. If Paper DOES
+  // have it, sending again just returns the order it took.
+  const body = paperIntakeBody(cart, gifts);
+  const problem = intakeProblem(body, { key: cart.id, today: centralDayPlus(0), nowMs: Date.now() });
+  if (problem) {
+    let held: boolean | null = null;
+    try {
+      held = (await paper().status(cart.ref)) !== null;
+    } catch {
+      held = null; // can't tell now: try again later
+    }
+    if (held === null) {
+      await settle("failed", `Paper would refuse this order now (${problem.field}: ${problem.error}) — checking whether it already has it`);
+      return 0;
+    }
+    if (!held) {
+      const why =
+        problem.field.endsWith("requestedDate")
+          ? `A requested delivery date (${problem.field}) passed before the order reached Paper, and Paper won't take a date in the past — refund that piñata, or arrange a new date with the buyer`
+          : `Paper would refuse this order as it is (${problem.field}: ${problem.error}) — it has NOT been sent`;
+      await settle("failed", why, true);
+      await flagForReview(db, cart.id, why);
+      await logEvent(db, { cartId: cart.id, actor: "system", action: "needs_review", detail: { why } });
+      return 0;
+    }
+  }
+
   let result;
   try {
-    result = await paper().intake(paperIntakeBody(cart, gifts), cart.id);
+    result = await paper().intake(body, cart.id);
   } catch (e) {
     await settle("failed", errText(e));
     return 0;

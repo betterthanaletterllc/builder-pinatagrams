@@ -1,6 +1,6 @@
 import type { Carrier } from "../delivery";
 import type { CartLine, DeliveryAddress, GraphicChoice } from "../flow";
-import { EMPTY_ADDRESS } from "../flow";
+import { EMPTY_ADDRESS, newLineId } from "../flow";
 import type { LogoZone } from "../hub";
 import { PHONE_MAX, phoneOk } from "./phone";
 import type { GiftInput } from "./types";
@@ -232,6 +232,27 @@ export function giftsFromLine(l: CartLine): MultiGift[] {
     guaranteed: l.guaranteed === true,
     address: { ...EMPTY_ADDRESS, ...l.address },
   }));
+}
+
+/** A gift → a one-recipient cart line of 1 (the other way round from
+ *  giftsFromLine): an order for one person goes through the regular checkout. */
+export function lineFromGift(g: MultiGift): CartLine {
+  return {
+    id: newLineId(),
+    styleId: g.styleId,
+    styleName: g.styleName,
+    boxImageUrl: g.boxImageUrl,
+    logoZone: g.logoZone,
+    graphic: g.graphic,
+    message: g.message,
+    filling: g.filling,
+    addons: [...g.addons],
+    deliveryDate: g.deliveryDate,
+    carrier: g.carrier,
+    guaranteed: g.guaranteed,
+    address: { ...EMPTY_ADDRESS, ...g.address },
+    qty: 1,
+  };
 }
 
 const TITLE = /^(mr|mrs|ms|mx|dr)\.?$/i;
