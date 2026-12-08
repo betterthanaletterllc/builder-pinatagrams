@@ -58,6 +58,9 @@ export type PaperCatalog = {
   /** false: Paper has a number of its own for a FedEx label, so a FedEx
    *  piñata may come without a phone. */
   fedexNeedsRecipientPhone: boolean;
+  /** What a FedEx label without a recipient phone carries: "settings" (the
+   *  company's FedEx label phone) or "shipstation" (none set). null = not said. */
+  fedexLabelPhone: "settings" | "shipstation" | null;
   /** How long Paper says the answer may be kept (at most 300 s). */
   cacheSeconds: number;
 };
@@ -144,7 +147,13 @@ export const realPaper: PaperPort = {
       throw new Error("Paper's catalog wasn't in a shape this code knows");
     }
     const secs = typeof j?.cacheSeconds === "number" && Number.isFinite(j.cacheSeconds) ? j.cacheSeconds : 300;
-    return { bodies, fedexNeedsRecipientPhone: phone, cacheSeconds: Math.max(0, Math.min(300, secs)) };
+    const lp = j?.fedexPhoneWithoutRecipientPhone;
+    return {
+      bodies,
+      fedexNeedsRecipientPhone: phone,
+      fedexLabelPhone: lp === "settings" || lp === "shipstation" ? lp : null,
+      cacheSeconds: Math.max(0, Math.min(300, secs)),
+    };
   },
 
   async dryRun(body) {

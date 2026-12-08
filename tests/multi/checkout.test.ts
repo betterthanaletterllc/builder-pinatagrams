@@ -297,7 +297,7 @@ describe("what Paper will be sent, decided at payment time", () => {
     const [g] = await giftsOf(db, cart.id);
     expect(unit(g).art).toEqual({ frontUrl: CUSTOM_REAL.art, hash: artSha(CUSTOM_REAL.art) });
     // the store's own SKU, and the body named as the hub's catalog names it
-    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" });
+    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Unicorn" });
     expect(f.hub.artRequests).toEqual([CUSTOM_REAL.art]);
 
     // the file at that address is NOT the one the design was saved with: Paper would refuse the
@@ -392,7 +392,7 @@ describe("what Paper would refuse is refused before payment", () => {
     expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
       ["MA-1001-1", "CUSTOM-GOOGLY", "Googly", "78701", undefined, "fedex"],
       ["MA-1001-2", "CUSTOM-GOOGLY", "Googly", "74103-1234", undefined, "usps"],
-      ["MA-1001-3", "CUSTOM-PINK UNICORN", "Pink Uni", "78701", "(737) 555-0142", "fedex"],
+      ["MA-1001-3", "CUSTOM-PINK UNICORN", "Pink Unicorn", "78701", "(737) 555-0142", "fedex"],
     ]);
     expect(body.units[1].message).toBe("");
 
@@ -426,6 +426,9 @@ describe("what Paper would refuse is refused before payment", () => {
       ["units[0].unitRef", (b) => (b.units[0].unitRef = " MA-1001-1")],
       ["units[2].sku", (b) => (b.units[2].sku = "CUSTOM-PINK  UNICORN")],
       ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "")],
+      ["units[2].bodyStyle", (b) => (b.units[2].bodyStyle = "Pink Uni")],
+      ["units[2].bodyStyle", (b) => (b.units[2].bodyStyle = "unicorn")],
+      ["units[0].message", (b) => (b.units[0].message = "Hi\u0000there")],
       ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "B".repeat(41))],
       ["units[0].fillings", (b) => (b.units[0].fillings = "Candy")],
       ["units[0].addOns", (b) => (b.units[0].addOns = [""])],

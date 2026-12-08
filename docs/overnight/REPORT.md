@@ -589,11 +589,21 @@ the night) added two read-only calls. The builder uses both.
 - **The body is named by the hub's name for the style** (`bodyStyle` = the hub catalog's
   `bodyStyles[].name`, e.g. "Pink Unicorn"), because Paper's list of bodies is now that same
   list, compared on letters only. It is never worked out from the id or the SKU: an id like
-  `grad` need not match its name. Without a name it falls back to the SKU's body. The
-  builder's copy of Paper's rules no longer insists that the SKU spells the same body as the
-  name, because the hub's name and the store's SKU need not agree letter for letter. Paper's
-  own rule is checked by its dry run before every payment. Tests run the dry run over four
-  bodies in the hub's catalog shape (`tests/multi/hub-bodies.test.ts`).
+  `grad` need not match its name). Without a name it falls back to the SKU's body.
+- **Paper's final contract still requires the SKU to name the same body as `bodyStyle`**
+  ("SKU and body style", rule 1). Paper's list of bodies is the hub's names. So **a style
+  whose hub name and SKU name different bodies cannot be taken by Paper at all.** One
+  example: name "Pink Uni" with SKU `CUSTOM-PINK UNICORN`. Paper also reads a bare `GRAD`
+  in a SKU as `STANDARD`. The builder refuses such a piñata before payment (cart page and
+  Pay), and the staff alert address gets "a body's name and SKU disagree", naming both.
+  **The fix is in the hub:** make each style's name and SKU name the same body. Letters and
+  digits are compared; spaces, hyphens and case are not. The builder's own test data names
+  the pink unicorn "Pink Uni". If the live hub does too, Pink Unicorn group orders will be
+  refused until that is changed. Tests run the dry run over four bodies in the hub's catalog
+  shape (`tests/multi/hub-bodies.test.ts`).
+- Paper's catalog now says whether FedEx labels carry the company's number
+  (`fedexPhoneWithoutRecipientPhone`). If it says none is set, FedEx still goes (Paper
+  labels it as it does a Shopify order), and staff get one email a day to set it.
 - The builder's copy of Paper's rules was updated to the new document: no control
   characters in any text (line breaks and tabs only in the message), a reference may not
   start with `B-`/`S-` or be four or more digits only, a phone extension is 1 to 6 digits,
@@ -763,7 +773,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 352 of 352 in 26 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 354 of 354 in 26 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -911,6 +921,25 @@ would have refused the paid order.
 
 The same check now runs before every payment, so a future difference of this kind stops a
 checkout with a message instead of stranding a paid order.
+
+### 8.2a Paper's final contract (paper-next `a28f866`): the narrowed rules checked
+
+Paper's final document (merged into this branch as `docs/overnight/intake-orders.md`)
+lists five narrowings, marked ✱. Each was checked against what the builder sends:
+
+| ✱ | Paper's rule | The builder |
+|---|---|---|
+| 4 | A body the hub doesn't list is refused | Sends the hub's name for the style; refuses before payment any body Paper's catalog lacks, and any whose hub name and SKU disagree (3.11) |
+| 6 | A reference may not start `B-`/`S-`, nor be four or more digits only | `MA-1001` (preview `MT-…`): fine. Its copy of the rules checks both |
+| 7 | No C0 control characters in any text; the message keeps line breaks and tabs | Names and addresses were already cleaned; the message is now cleaned too (control characters removed, line breaks and tabs kept). Its copy checks every field |
+| 8 | Art on Shopify's CDN only under this store's own folder | Only this store's folder is fetched or sent; its copy checks it |
+| 9 | FedEx to `POB 12` is a PO box too | Already caught by the builder's PO-box rule (on the cart page and in its copy). Such a piñata goes by USPS Priority |
+
+Also from the final document: `fedexNeedsRecipientPhone` is now always false (the
+builder's FedEx-off rule still applies when the catalog can't be read), and the catalog says
+which body list is in use (`bodiesSource`); the builder does not need it. The document still
+names `unit.shipped` as Paper's only notice. The `unit.carrier_changed` body was agreed
+separately (section 11).
 
 ### 8.3 A second review pass
 

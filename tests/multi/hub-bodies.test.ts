@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { PGlite } from "@electric-sql/pglite";
 import { paperSkuFor, startMultiCheckout } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
-import { intakeProblem, unitProblem } from "@/lib/multi/paper-contract";
+import { intakeProblem, skuNamesBody, unitProblem } from "@/lib/multi/paper-contract";
 import { loadWorld, quoteCart } from "@/lib/multi/quote";
 import { freshGiftTax } from "@/lib/multi/tax";
 import type { GiftInput } from "@/lib/multi/types";
@@ -17,8 +17,9 @@ import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/
  * like "grad" need not match its name).
  *
  * HUB_STYLES has the shape of the live catalog's style list (id, name, sku,
- * inventory, inStock, pictures). The entries are made up, chosen so ids,
- * names and SKUs disagree the way real ones can.
+ * inventory, inStock, pictures). The entries are made up: ids that don't
+ * spell their names, and names that agree with their SKUs, as Paper requires
+ * (its rule 1: the SKU must name the body bodyStyle names).
  */
 const pic = (id: string) => ({
   imageUrl: `https://hub.test/bodies/${id}.png`,
@@ -30,7 +31,7 @@ const pic = (id: string) => ({
 type HubStyle = ReturnType<typeof pic> & { id: string; name: string; sku?: string; inventory: number; inStock: boolean };
 export const HUB_STYLES: HubStyle[] = [
   { id: "googly", name: "Googly", sku: "CUSTOM-GOOGLY", inventory: 40, inStock: true, ...pic("googly") },
-  { id: "grad", name: "Graduation Cap", sku: "CUSTOM-GRAD CAP", inventory: 12, inStock: true, ...pic("grad") },
+  { id: "grad", name: "Graduation Cap", sku: "CUSTOM-GRADUATION CAP", inventory: 12, inStock: true, ...pic("grad") },
   { id: "mexican-flag", name: "Mexican Flag", sku: "CUSTOM-MEXICAN FLAG", inventory: 8, inStock: true, ...pic("mexican-flag") },
   { id: "pink-uni", name: "Pink Unicorn", sku: "CUSTOM-PINK UNICORN", inventory: 25, inStock: true, ...pic("pink-uni") },
   // not deployed yet on the hub: no sku (the builder's old spelling is the fallback)
@@ -76,6 +77,7 @@ describe("every style in the hub's list becomes a unit Paper takes", () => {
       const { sku, bodyStyle } = paperSkuFor(s.id, s);
       expect(bodyStyle, s.id).toBe(s.name);
       expect(sku, s.id).toBe(s.sku ?? "CUSTOM-WHITE UNICORN");
+      expect(skuNamesBody(sku, bodyStyle), s.id).toBe(true);
       expect(unitProblem({ ...BASE_UNIT, sku, bodyStyle }, "units[0]", undefined, { bodies: NAMES }), s.id).toBeNull();
     }
     // an id that doesn't spell its name is still named by its name
@@ -117,7 +119,7 @@ describe("Paper's dry run over several bodies", () => {
     expect(f.paper.dryRunCalls).toHaveLength(1);
     const body = f.paper.dryRunCalls[0];
     expect(body.units.map((u) => [u.bodyStyle, u.sku])).toEqual([
-      ["Graduation Cap", "CUSTOM-GRAD CAP"],
+      ["Graduation Cap", "CUSTOM-GRADUATION CAP"],
       ["Mexican Flag", "CUSTOM-MEXICAN FLAG"],
       ["Pink Unicorn", "CUSTOM-PINK UNICORN"],
       ["White Unicorn", "CUSTOM-WHITE UNICORN"],
@@ -134,6 +136,31 @@ describe("Paper's dry run over several bodies", () => {
     const alerts = f.mail.sent.filter((m) => m.to === "owner@example.com");
     expect(alerts).toHaveLength(1);
     expect(alerts[0].mail.text).toContain('body "Mexican Flag"');
+  });
+
+  it("a hub name that names another body than its SKU (\"Pink Uni\" for CUSTOM-PINK UNICORN): Paper would refuse it, so it is refused before payment and staff are told", async () => {
+    f.hub.bodyStyles = HUB_STYLES.map((s) => (s.id === "pink-uni" ? { ...s, name: "Pink Uni" } : s));
+    f.paper.bodies = [...NAMES, "Pink Uni"];
+    const gifts = [gift({ id: "a" }), gift({ id: "b", styleId: "pink-uni", styleName: "Pink Uni", address: ADDRESS_B })];
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const { quote } = await quoteCart(gifts, w, freshGiftTax);
+    const r = await startMultiCheckout(db, {
+      gifts,
+      email: "buyer@example.com",
+      clientKey: clientKey(),
+      expectedTotalCents: quote.totalCents!,
+      reqHost: HOST,
+      origin: `https://${HOST}`,
+      flow: "v2",
+      previewVariant: null,
+    });
+    expect(r).toMatchObject({ ok: false, code: "style_unavailable" });
+    expect(f.paper.dryRunCalls).toHaveLength(0);
+    expect(f.stripe.sessions.size).toBe(0);
+    const alerts = f.mail.sent.filter((m) => m.to === "owner@example.com");
+    expect(alerts.map((a) => a.mail.subject)).toEqual(["Group orders: a body's name and SKU disagree"]);
+    expect(alerts[0].mail.text).toContain('calls a body "Pink Uni", but its SKU is CUSTOM-PINK UNICORN');
   });
 
   it("Paper's list spells a name differently (case, spaces, punctuation): still the same body", async () => {

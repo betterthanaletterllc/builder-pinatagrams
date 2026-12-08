@@ -28,13 +28,14 @@ import {
 import { alertStaff } from "./alert";
 import { paper, type PaperIntakeBody } from "./paper";
 import {
-  bodyMismatchAlert,
+  bodyProblem,
+  bodyProblemAlert,
   fedexOff,
+  fedexLabelPhoneAlert,
   fedexOffAlert,
   fedexUnavailableText,
   forgetPaperCatalog,
   paperCatalog,
-  paperKnowsBody,
 } from "./paper-catalog";
 import { intakeProblem, unitProblem, type ContractOpts } from "./paper-contract";
 import { phoneOk } from "./phone";
@@ -222,7 +223,8 @@ export function paperUnit(o: {
     addOns: l.addons.map((x) => x.label),
     // the fingerprint worked out from the file itself (lib/multi/art-hash)
     art: { frontUrl: l.frontGraphic, hash: o.artSha256 },
-    message: l.message,
+    // Paper refuses C0 control characters; a message keeps line breaks and tabs.
+    message: l.message.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, ""),
     recipient: {
       name: oneLine(a.name),
       address1: oneLine(a.address1),
@@ -632,15 +634,16 @@ export async function startMultiCheckout(
       return fail(400, "fedex_unavailable", fedexUnavailableText(world.ctx.uspsOffered), { quote });
     }
     contractOpts = { fedexNeedsPhone: noFedex === "no_number", ...(catalog ? { bodies: catalog.bodies } : {}) };
-    // A body the hub sells that Paper doesn't know: Paper would refuse the
-    // paid cart. Refuse it here and tell staff the two lists disagree.
-    if (catalog) {
-      const bodyOf = (id: string) => paperSkuFor(id, world.ctx.styleById.get(id)).bodyStyle;
-      const unknown = priced.find((g) => !paperKnowsBody(catalog, bodyOf(g.line.styleId)));
-      if (unknown) {
-        await bodyMismatchAlert(bodyOf(unknown.line.styleId), catalog.bodies);
-        return fail(503, "style_unavailable", `The ${unknown.line.styleName} piñata can't be ordered just now — nothing was charged. Remove it, or try again later.`, { quote });
-      }
+    if (priced.some((g) => g.carrier === "fedex")) await fedexLabelPhoneAlert(catalog);
+    // A body Paper would refuse — one its list (the hub's names) lacks, or
+    // one whose hub name and SKU name different bodies: the paid cart would
+    // be refused. Refuse it here and tell staff what disagrees.
+    for (const g of priced) {
+      const { sku, bodyStyle } = paperSkuFor(g.line.styleId, world.ctx.styleById.get(g.line.styleId));
+      const why = bodyProblem(catalog, sku, bodyStyle);
+      if (!why) continue;
+      await bodyProblemAlert(why, sku, bodyStyle, catalog?.bodies ?? null);
+      return fail(503, "style_unavailable", `The ${g.line.styleName} piñata can't be ordered just now — nothing was charged. Remove it, or try again later.`, { quote });
     }
     // Paper copies every design file as it takes the order, and refuses the
     // whole paid cart if one is missing, too big, not a picture, or doesn't

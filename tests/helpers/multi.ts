@@ -23,7 +23,7 @@ import {
   type TaxCalculationInput,
 } from "@/lib/multi/stripe";
 import type { GiftInput } from "@/lib/multi/types";
-import { ADDON_VARIANTS, ADDRESS_A, CUSTOM_GRAPHIC, CUSTOM_VARIANTS, FEDEX_DATE, HUB, LIBRARY_GRAPHIC } from "./fixtures";
+import { ADDON_VARIANTS, ADDRESS_A, catalog, CUSTOM_GRAPHIC, CUSTOM_VARIANTS, FEDEX_DATE, HUB, LIBRARY_GRAPHIC } from "./fixtures";
 import { artSha, fakeFetch, newWorld, type World } from "./harness";
 
 /**
@@ -347,9 +347,11 @@ export class FakePaper implements PaperPort {
   /** GET /api/intake/catalog: the bodies Paper knows and whether a FedEx
    *  piñata must carry a phone (false = Paper has a number of its own). */
   // (Paper's list is the hub catalog's bodyStyles[].name, compared on letters only)
-  bodies = ["Camo", "Chonky", "Googly", "Pink Uni", "Standard"];
+  bodies = ["Camo", "Chonky", "Googly", "Pink Unicorn", "Standard"];
   // (false: the owner's set-up — the company number on every FedEx label)
   fedexNeedsRecipientPhone = false;
+  /** catalog fedexPhoneWithoutRecipientPhone ("settings": the company's number is set) */
+  fedexLabelPhone: "settings" | "shipstation" | null = "settings";
   catalogDown = false;
   catalogCalls = 0;
   /** POST ?dryRun=1: "down" = no answer; "refuse" = a 4xx with `refusal`. */
@@ -367,7 +369,12 @@ export class FakePaper implements PaperPort {
   async catalog(): Promise<PaperCatalog> {
     this.catalogCalls++;
     if (this.catalogDown) throw new Error("Paper answered HTTP 503");
-    return { bodies: [...this.bodies], fedexNeedsRecipientPhone: this.fedexNeedsRecipientPhone, cacheSeconds: 300 };
+    return {
+      bodies: [...this.bodies],
+      fedexNeedsRecipientPhone: this.fedexNeedsRecipientPhone,
+      fedexLabelPhone: this.fedexLabelPhone,
+      cacheSeconds: 300,
+    };
   }
 
   /** Every check of the real call that needs nothing fetched; stores nothing. */
@@ -567,7 +574,16 @@ export async function install(hub: Partial<World> = {}): Promise<Fakes> {
     paper: new FakePaper(),
     shopify: new FakeShopify(),
     mail: new FakeMail(),
-    hub: newWorld(hub),
+    // The group-order tests' hub names the pink unicorn "Pink Unicorn", as its
+    // SKU (CUSTOM-PINK UNICORN) does: Paper names bodies by the hub's name and
+    // requires the SKU to name the same body. (The shared fixture keeps "Pink
+    // Uni" for the one-person checkout's golden snapshots.)
+    hub: newWorld({
+      bodyStyles: catalog(hub.variant ?? "default").bodyStyles.map((s) =>
+        s.id === "pink-uni" ? { ...s, name: "Pink Unicorn" } : s,
+      ),
+      ...hub,
+    }),
     paidEvents: [],
   };
   vi.stubGlobal("fetch", fakeFetch(fakes.hub));

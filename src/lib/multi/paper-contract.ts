@@ -178,13 +178,12 @@ export function unitProblem(u: unknown, at: string, today?: string, opts: Contra
     return bad("sku");
   }
   if (!text(u.bodyStyle, 1, 40)) return bad("bodyStyle");
-  // The body is named by the hub's name for the style, and Paper's list of
-  // bodies is that same list (letters only). Whether Paper also wants the
-  // SKU to spell the same body is Paper's to say: the hub's name ("Pink
-  // Uni") and the store's SKU ("CUSTOM-PINK UNICORN") need not agree letter
-  // for letter. Paper's dry run, which runs Paper's own rule, is asked
-  // before every payment (lib/multi/checkout); skuNamesBody stays here for
-  // reference only.
+  // "SKU and body style", rule 1 (still in Paper's final contract): the SKU
+  // must name the body bodyStyle names. bodyStyle is the hub's NAME for the
+  // style, and Paper's list of bodies is those names — so a hub name that
+  // doesn't match its SKU's body ("Pink Uni" with CUSTOM-PINK UNICORN) is
+  // refused by Paper, and is refused here first (lib/multi/paper-catalog).
+  if (!skuNamesBody(u.sku, String(u.bodyStyle))) return bad("bodyStyle", "does not name the same body as the SKU");
   if (opts.bodies && !opts.bodies.some((b) => lettersDigits(b) === lettersDigits(String(u.bodyStyle)))) {
     return bad("sku", "a body Paper does not know");
   }
