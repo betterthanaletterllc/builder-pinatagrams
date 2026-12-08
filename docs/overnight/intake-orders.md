@@ -145,6 +145,12 @@ Also refused, because Paper could not put a label on it:
   `APO`/`FPO`/`DPO`, or a military ZIP. Send those USPS.
 - A body style with no label rule for that carrier (today: a Chonky by USPS).
 
+The first two are refused **only while Paper's "FedEx to a PO box goes USPS
+Priority" is off** (the catalog's `fedexPoBoxBecomesPriority` says which).
+While it is on, such a piñata is **taken** and shipped USPS Priority Mail
+instead — see "FedEx to a PO box or a military address" below. A body with
+no USPS label (a Chonky) to such an address is still refused.
+
 #### The phone on a FedEx label
 
 FedEx wants a phone number on every label. A FedEx piñata sent this way may
@@ -344,6 +350,62 @@ can be fixed before anything is made. Keep the files at their addresses until
   ships on the first day it can (the same as for a Shopify order). Offer only
   dates your own delivery rules allow.
 - Whether a piñata is held is not in this answer; ask `GET`.
+- `carrierChanged` is present **only** on a piñata Paper ships another way
+  than the `carrier` you sent (today: FedEx to a PO box or a military
+  address, shipped USPS Priority Mail — see "FedEx to a PO box or a
+  military address"). Absent on every other piñata, so an answer without
+  such a piñata is exactly what it always was:
+
+```json
+{ "unitRef": "u2", "paperUnitId": "bulk-10042-91aa…", "shipDay": "2026-12-11",
+  "carrierChanged": { "fromCarrier": "fedex", "toCarrier": "usps", "service": "USPS Priority Mail",
+                      "reason": "po_box", "reasonText": "FedEx does not deliver to PO boxes; sent by USPS Priority instead." } }
+```
+
+### FedEx to a PO box or a military address
+
+FedEx does not deliver to PO boxes or to military addresses (APO, FPO,
+DPO). What Paper does with `carrier: "fedex"` to one depends on a switch in
+Paper's Settings (Shipping options → "FedEx to a PO box or a military
+address goes USPS Priority"; it works only together with "One carrier per
+piñata"). `GET /api/intake/catalog` says which is in force:
+`fedexPoBoxBecomesPriority`.
+
+- **Off** (`fedexPoBoxBecomesPriority: false`, the default): refused, `422`
+  on `units[i].recipient.address1` (PO box) or `units[i].recipient.state`
+  (military address), as it always was.
+- **On** (`true`): the piñata is **taken** and shipped by **USPS Priority
+  Mail** instead.
+  - The condition: `carrier` is `"fedex"` and the recipient is a **military
+    address** (state `AA`/`AE`/`AP`, city `APO`/`FPO`/`DPO`, or a military
+    ZIP: `090`–`098`, `340`, `962`–`966`) → `reason: "military"`; else a
+    **PO box** in `address1` or `address2` (`PO Box 12`, `P.O. Box 12`,
+    `POB 12`, …) → `reason: "po_box"`.
+  - A body with **no USPS label** (today a Chonky) to such an address is
+    still refused, as above.
+  - Its ship day is worked out for USPS (the same rule as any USPS piñata:
+    five mailing days before the day asked), so `shipDay` may be earlier than
+    the FedEx one would have been.
+  - The answer to `POST`, the dry run and `GET` carry
+    `carrierChanged: { fromCarrier, toCarrier, service, reason, reasonText }`
+    on that piñata, and Paper sends **one** signed `unit.carrier_changed`
+    notice for it (below).
+  - **USPS Priority Mail is not a guaranteed-date service**: it usually takes
+    1–3 days, with no promised day and no Saturday delivery promise. **Paper
+    changes no price**: what was paid (`shippingCents`) is untouched, and any
+    refund or difference is yours to decide.
+  - **What a receiver should do:** tell the buyer that this piñata goes by
+    USPS Priority Mail because FedEx cannot deliver to that address, that it
+    may arrive a day or two either side of the day asked for, and — if you
+    charged for FedEx — whether you refund the difference. Nothing needs to
+    be sent back to Paper.
+- If a person in Paper later corrects the address to a street address, the
+  switch is undone: the piñata goes back to FedEx, its ship day is worked out
+  again, `GET` no longer shows `carrierChanged`, and a second
+  `unit.carrier_changed` notice says so (`reason: "address_corrected"`).
+- If a person in Paper sets how one piñata ships (its page, "Ships by"),
+  `GET`'s `carrier` follows it and a `unit.carrier_changed` notice with
+  `reason: "staff"` is sent.
 
 ### Idempotency
 
@@ -502,6 +564,7 @@ ask again (Paper's Settings can change).
   "fedexPhoneWithoutRecipientPhone": "settings",
   "noLabel": [ { "body": "CHONKY", "carrier": "usps" } ],
   "fedexRefusedTo": ["a PO box", "a military address (…)"],
+  "fedexPoBoxBecomesPriority": false,
   "limits": {
     "unitsPerCart": 200, "messageChars": 5000,
     "referencePattern": "…", "referenceRefused": ["…"], "unitRefPattern": "…", "idempotencyKeyPattern": "…",
@@ -526,6 +589,8 @@ ask again (Paper's Settings can change).
 | `fedexNeedsRecipientPhone` | Always `false` now: a FedEx piñata may come without `recipient.phone`. Kept so a sender that reads it still works. |
 | `fedexPhoneWithoutRecipientPhone` | What such a label carries: `"settings"` (the FedEx label phone is set) or `"shipstation"` (none set: asked for without a phone). |
 | `noLabel` | Body and carrier pairs with no label rule (to an ordinary address): refused on `units[i].carrier`. |
+| `fedexRefusedTo` | Where FedEx is refused. Empty while `fedexPoBoxBecomesPriority` is `true`. |
+| `fedexPoBoxBecomesPriority` | `true`: FedEx to a PO box or a military address is taken and shipped USPS Priority Mail (`carrierChanged`, and a `unit.carrier_changed` notice). `false`: refused. See "FedEx to a PO box or a military address". |
 | `limits` | The fixed limits of this document, from the same constants the checks use. Patterns are JavaScript regular expressions as text. |
 
 The catalog cannot say whether a `reference` is free or whether art will
@@ -565,7 +630,13 @@ copy: the dry run answers the first, only the real call the second.
 | `cancelled` | Taken off the order — by the cancel call or by a person in Paper — or the whole order was cancelled in Paper. |
 
 - `shipDay` is the day in effect now (a person may have moved it).
-- `carrier` is what you sent until there is a label, then the label's carrier.
+- `carrier` is what you sent until there is a label, then the label's carrier
+  — except for a piñata Paper ships another way (`carrierChanged` is then
+  present, and `carrier` is `toCarrier`) or one a person in Paper set to
+  ship another way.
+- `carrierChanged` — the same object as in the `POST` answer — is present
+  only on a piñata switched from FedEx to USPS Priority for a PO box or a
+  military address, for as long as it is.
 - `trackingUrl` is the carrier's public page:
   `https://www.fedex.com/fedextrack/?trknbr=…` or
   `https://tools.usps.com/go/TrackConfirmAction?tLabels=…`.
@@ -615,7 +686,7 @@ X-Paper-Event-Id: 3d5f2c1e-7b8a-4c0d-9e1f-2a3b4c5d6e7f
 
 | Field | Type | Means |
 |---|---|---|
-| `event` | string | `"unit.shipped"` — the only event there is. |
+| `event` | string | `"unit.shipped"`. (The other event, `unit.carrier_changed`, is below.) |
 | `eventId` | string (uuid) | This event. The same on every try. |
 | `reference` | string | **Your** order reference, exactly as you sent it. |
 | `unitRef` | string | **Your** id for the piñata, verbatim as you sent it. |
@@ -653,8 +724,7 @@ it will not remove or rename one.
 - **One event per shipment.** If a label is voided and another is bought for
   the same piñata, that is a second shipment: a second `unit.shipped` with a
   **new** `eventId` and the new tracking. The newest one is the truth.
-- **A voided label is not announced.** `unit.shipped` is the only event.
-  After a void, `GET` shows the piñata `scheduled` again without tracking; ask
+- **A voided label is not announced.** After a void, `GET` shows the piñata `scheduled` again without tracking; ask
   `GET` when you need to be sure.
 - Sent only to the address saved in Paper's Settings. That address must be
   plain `https` to a named site on the internet on the usual port: Paper
@@ -674,6 +744,49 @@ portal order, `reference` would be the reference the portal supplied (its
 entered in Paper, not sent — so `unitRef` would be `null` and
 `paperUnitNumber` (with `paperOrderNumber`) the way to match a piñata.
 `POST /api/intake/planned` is unchanged by all of this.
+
+## Carrier changed notice (Paper → sender)
+
+When Paper ships a piñata by another carrier than the one you sent — today:
+FedEx to a PO box or a military address goes USPS Priority Mail, while that
+switch is on (see "FedEx to a PO box or a military address") — it sends
+**one** request per change to the same notify address, from the same outbox,
+with the same signing, retries and "Send again" as `unit.shipped`:
+
+```
+POST <notify address>
+Content-Type: application/json
+X-Paper-Signature: sha256=<hex>
+X-Paper-Event: unit.carrier_changed
+X-Paper-Event-Id: 8a1c0e2b-4d5f-4a6b-9c7d-0e1f2a3b4c5d
+
+{"event":"unit.carrier_changed","eventId":"8a1c0e2b-4d5f-4a6b-9c7d-0e1f2a3b4c5d","reference":"M-10042","unitRef":"u2","paperOrderNumber":"M-10042","paperUnitNumber":2,"fromCarrier":"fedex","toCarrier":"usps","service":"USPS Priority Mail","reason":"po_box","reasonText":"FedEx does not deliver to PO boxes; sent by USPS Priority instead.","changedAt":"2026-12-08T15:04:06.000Z"}
+```
+
+| Field | Type | Means |
+|---|---|---|
+| `event` | string | `"unit.carrier_changed"`. |
+| `eventId` | string (uuid) | This change. The same on every try. |
+| `reference` | string | **Your** order reference, exactly as you sent it. |
+| `unitRef` | string or `null` | **Your** id for the piñata, verbatim; `null` only for an order whose sender gave none (not one sent this way). |
+| `paperOrderNumber`, `paperUnitNumber` | string, integer | As in `unit.shipped`. |
+| `fromCarrier`, `toCarrier` | string | `"usps"` or `"fedex"`: what it shipped by before, and what it ships by now. |
+| `service` | string | The service it ships by now: `"USPS Priority Mail"`, `"USPS First Class Mail"` or `"FedEx 2Day"`. |
+| `reason` | string | A code. `"po_box"` and `"military"`: FedEx does not deliver there. Others may be added later; today also `"address_corrected"` (the address was corrected to one FedEx delivers to, so it is FedEx again) and `"staff"` (a person in Paper set how it ships). **Treat a code you do not know as "the carrier changed; see `reasonText`".** |
+| `reasonText` | string | One plain sentence, fit to show a person. |
+| `changedAt` | string | ISO time, UTC: when Paper made the change. |
+
+- **One notice per change**, never one per look: a second notice for the
+  same piñata means a second change (for instance the address corrected
+  back), and the newest one is the truth. `GET` always says where it stands.
+- **USPS Priority Mail is not a guaranteed-date service, and Paper changes
+  no price.** What to tell the buyer, and whether to refund a difference,
+  is yours (see "FedEx to a PO box or a military address").
+- Signature, `2xx`, retries, at-least-once delivery, "ignore fields you do
+  not know": exactly as for `unit.shipped`. A receiver that does not handle
+  this event should still answer `2xx` (or it will be tried ten times and
+  flagged in Paper).
+- Sent only while the order's channel is connected in Paper, as `unit.shipped` is.
 
 ## Finding an order in Paper
 
@@ -826,3 +939,18 @@ way a paid cart could break Paper or be mistaken for something else.
     100,000,000.
 
 20. **Bodies are matched on the hub's `sku`, not its display name** (added later on 2026-12-08): see "Which bodies Paper takes". `bodiesSource` is unchanged (`hub` | `fallback`). Before this, a hub display name that differed from the SKU spelling ("Pink Uni" on `CUSTOM-PINK UNICORN`) made that body impossible to send.
+
+**Carrier changes (owner's decision, 2026-12-08)**
+
+21. **FedEx to a PO box or a military address** is refused as before while
+    Paper's "FedEx to a PO box goes USPS Priority" is off. While it is on, it
+    is taken and shipped **USPS Priority Mail** (not a guaranteed-date
+    service; Paper changes no price): the `POST` answer, the dry run and
+    `GET` carry `carrierChanged: { fromCarrier, toCarrier, service, reason,
+    reasonText }` on that piñata (`reason`: `po_box` or `military`), its
+    `shipDay` is worked out for USPS, and a signed `unit.carrier_changed`
+    notice is sent once (see "Carrier changed notice"). A Chonky to such an
+    address is still refused. The catalog's new `fedexPoBoxBecomesPriority`
+    says which rule is in force, and `fedexRefusedTo` is empty while it is.
+    Nothing changes in what the builder sends; every new field is absent
+    where it does not apply.
