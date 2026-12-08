@@ -42,11 +42,11 @@ export async function POST(req: Request) {
   try {
     const db = await getDb();
     // What each code is worth, asked from the hub now (and checked against
-    // the builder's own record of uses, by the buyer's email when given).
-    const described = await describeCodes(sent, {
-      db,
-      email: typeof body?.email === "string" ? body.email : "",
-    });
+    // the builder's own record of uses).
+    // No email here on purpose: what a code does on this page must not
+    // depend on (and so reveal) whose email it is. Per-customer limits are
+    // checked at Pay.
+    const described = await describeCodes(sent, { db });
     const codes = { sent, described };
     try {
       const visitor = clientIp(req);

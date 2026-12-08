@@ -208,7 +208,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T, i: number) =
   return out;
 }
 
-const NO_CODES: Described = { rules: [], unknown: [], unchecked: [], refused: [] };
+const NO_CODES: Described = { rules: [], unknown: [], unchecked: [], refused: [], limits: {} };
 
 /**
  * The whole cart, priced. `taxFor` is how tax is asked (cached for the cart

@@ -13,7 +13,7 @@ import { splitRecipientName } from "../shopify";
 import { artHash } from "./art-hash";
 import { refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
-import { cleanCodes, describeCodes, type GiftDiscount } from "./discount";
+import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
 import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
 import { unitProblem } from "./paper-contract";
 import { phoneOk } from "./phone";
@@ -142,6 +142,32 @@ export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["ite
   return items;
 }
 
+/**
+ * How a body's SKU is spelled for Paper — the ONE place that decides it.
+ *
+ * The store's SKUs for two-word bodies contain a space ("CUSTOM-PINK
+ * UNICORN"). Paper's contract as it stands (docs/overnight/intake-orders.md)
+ * allows no space in `sku`, so for now the space is sent as a hyphen
+ * ("CUSTOM-PINK-UNICORN"); Paper matches bodies ignoring case and
+ * punctuation. Paper has said it will accept the store's own spelling. When
+ * its updated document lands: set PAPER_SKU_SPELLING to "store" AND allow a
+ * single inner space in the sku rule of lib/multi/paper-contract (the test
+ * "the SKU spelling for Paper" shows both).
+ */
+export const PAPER_SKU_SPELLING: "hyphen" | "store" = "hyphen";
+
+export function paperSkuFor(
+  styleId: string,
+  spelling: "hyphen" | "store" = PAPER_SKU_SPELLING,
+): { sku: string; bodyStyle: string } {
+  const storeSku = customSkuFor(styleId); // "CUSTOM-PINK UNICORN"
+  const body = storeSku.replace(/^CUSTOM-/, "").trim(); // "PINK UNICORN"
+  return {
+    sku: spelling === "store" ? storeSku : `CUSTOM-${body.replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
+    bodyStyle: body.toLowerCase(), // "pink unicorn"
+  };
+}
+
 /** One gift as Paper Next takes it: only the contract's fields. */
 export function paperUnit(o: {
   gift: PricedGift;
@@ -156,17 +182,13 @@ export function paperUnit(o: {
   const { gift, tax, off } = o;
   const l = gift.line;
   const a = l.address;
-  // The body's name as the store's SKU spells it ("PINK UNICORN"). Paper
-  // takes a SKU without spaces and a body style that names the same body,
-  // compared ignoring case and punctuation — so the SKU goes with hyphens
-  // ("CUSTOM-PINK-UNICORN") and the body style in plain words.
-  const body = customSkuFor(l.styleId).replace(/^CUSTOM-/, "");
+  const { sku, bodyStyle } = paperSkuFor(l.styleId);
   const ownPhone = phoneOk(a.phone) ? a.phone.trim() : "";
   const phone = ownPhone || (gift.carrier === "fedex" ? (o.buyerPhone ?? "") : "");
   return {
     unitRef: o.giftRef,
-    sku: `CUSTOM-${body.trim().replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
-    bodyStyle: body.toLowerCase(),
+    sku,
+    bodyStyle,
     fillings: [l.filling],
     addOns: l.addons.map((x) => x.label),
     // the fingerprint worked out from the file itself (lib/multi/art-hash)
@@ -304,6 +326,13 @@ function unitRefusal(field: string): string {
   if (field.includes("art.")) return "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.";
   if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
   return "One of the piñatas can't be ordered as it is just now — nothing was charged. Please try again, or contact us.";
+}
+
+/** A code's last use was taken by someone else between pricing and saving. */
+class CodeTaken extends Error {
+  constructor(readonly code: string) {
+    super(`code ${code} used up`);
+  }
 }
 
 const fail = (status: number, code: string, error: string, extra: Partial<StartResult> = {}): StartResult =>
@@ -646,7 +675,20 @@ export async function startMultiCheckout(
       }
       // The builder's own record of code uses: held while the page is open,
       // counted once paid (Shopify's counters never see this cart).
+      // Checked again and taken in ONE step, under a lock on the code, so two
+      // buyers paying at the same moment can't both take its last use.
       for (const c of usedCodes) {
+        await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`builder-multi-code:${c.code}`]);
+        const limits = described.limits[c.code];
+        if (limits && (limits.usageLimit !== null || limits.oncePerCustomer)) {
+          const taken = await usesOf(tx, c.code, email.toLowerCase());
+          if (
+            (limits.usageLimit !== null && limits.timesUsed + taken.all >= limits.usageLimit) ||
+            (limits.oncePerCustomer && taken.mine > 0)
+          ) {
+            throw new CodeTaken(c.code);
+          }
+        }
         await tx.query(
           `insert into builder_multi_redemptions (code, cart_id, buyer_email, cents, status, at)
            values ($1, $2, $3, $4, 'held', $5)`,
@@ -655,6 +697,11 @@ export async function startMultiCheckout(
       }
     });
   } catch (e) {
+    if (e instanceof CodeTaken) {
+      return fail(409, "total_changed", "That discount code was just used up — the total has changed. Check it, then pay.", {
+        quote: { ...quote, totalCents: null, ready: false, codes: quote.codes.map((c) => c.code === e.code ? { code: c.code, cents: 0, note: "That code has been used up." } : c) },
+      });
+    }
     // Two requests with the same key raced: the other one made the cart.
     const other = await cartByClientKey(db, input.clientKey);
     if (other) return resume(db, other, hash, input.origin, input.expectedTotalCents);

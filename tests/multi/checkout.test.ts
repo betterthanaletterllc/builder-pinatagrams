@@ -551,7 +551,7 @@ describe("discount codes at Pay", () => {
   });
 
   it("a once-per-customer code is refused for an email that has already used it on a group order", async () => {
-    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true } } });
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: false } } });
     const first = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
     if (!first.ok) throw new Error(`${first.code}: ${first.error}`);
     // not counted until it is paid: an abandoned payment page uses nothing up
@@ -564,9 +564,67 @@ describe("discount codes at Pay", () => {
     const again = await start({ discountCodes: ["ONCE"], email: "Buyer@Example.com", expectedTotalCents: SAVE10_TOTAL });
     expect(again).toMatchObject({ ok: false, code: "total_changed" });
     if (again.ok) throw new Error();
-    expect(again.quote?.codes[0].note).toMatch(/once per customer/);
+    // the same sentence whatever the reason, so it reveals nothing about where it was used
+    expect(again.quote?.codes[0].note).toBe("That code can't be used on this order.");
     // someone else may still use it
     const other = await start({ discountCodes: ["ONCE"], email: "someone.else@example.com", expectedTotalCents: SAVE10_TOTAL });
     expect(other.ok).toBe(true);
+  });
+
+  it("FAIL CLOSED: a code the hub describes the way it does today (no restrictions stated) is refused on a group order", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10: { ...SAVE10, bare: true } } });
+    const r = await start({ discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL });
+    expect(r).toMatchObject({ ok: false, code: "total_changed" });
+    if (r.ok) throw new Error();
+    expect(r.quote?.codes).toEqual([{ code: "SAVE10", cents: 0, note: "This code can't be used on a group order — use it when sending to one person." }]);
+    expect(r.quote?.totalCents).toBe(TWO_TOTAL);
+  });
+
+  it("the buyer's email goes to the hub only at Pay (for once-per-customer), never from the cart page", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10 } });
+    await start({ discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL });
+    expect(f.hub.hubRequests.filter((u) => u.includes("/api/public/discount")).every((u) => u.includes("email=buyer%40example.com"))).toBe(true);
+  });
+
+  it("a once-per-customer code the hub can't answer for this buyer is refused", async () => {
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true } } });
+    const r = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
+    if (r.ok) throw new Error("should have been refused");
+    expect(r.quote?.codes[0].note).toBe("This code can't be used on a group order — use it when sending to one person.");
+  });
+
+  it("a once-per-customer code already used at SHOPIFY by this buyer (the hub says so) is refused", async () => {
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: true } } });
+    const r = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
+    if (r.ok) throw new Error("should have been refused");
+    expect(r.quote?.codes[0].note).toBe("That code can't be used on this order.");
+  });
+
+  it("a single-use code already used at Shopify (the hub's count) is used up here too", async () => {
+    f = await install({ variant: "version-b", discounts: { ONE: { ...SAVE10, code: "ONE", usageLimit: 1, timesUsed: 1 } } });
+    const r = await start({ discountCodes: ["ONE"], expectedTotalCents: SAVE10_TOTAL });
+    if (r.ok) throw new Error("should have been refused");
+    expect(r.quote?.codes[0].note).toBe("That code has been used up.");
+  });
+
+  it("the last use of a code can't be taken by two buyers paying at the same moment", async () => {
+    f = await install({ variant: "version-b", discounts: { LAST: { ...SAVE10, code: "LAST", usageLimit: 1, timesUsed: 0 } } });
+    const [a, b] = await Promise.all([
+      start({ discountCodes: ["LAST"], email: "a@example.com", expectedTotalCents: SAVE10_TOTAL }),
+      start({ discountCodes: ["LAST"], email: "b@example.com", expectedTotalCents: SAVE10_TOTAL }),
+    ]);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    expect((await ledger()).filter((l) => l.code === "LAST")).toHaveLength(1);
+    const lost = a.ok ? b : a;
+    expect(lost).toMatchObject({ ok: false, code: "total_changed" });
+  });
+
+  it("once per customer: the same buyer's still-open payment page counts", async () => {
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: false } } });
+    expect((await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL })).ok).toBe(true);
+    // a second, separate cart from the same buyer, while the first page is still open
+    const again = await start({ discountCodes: ["ONCE"], gifts: [TWO[1], TWO[0]], expectedTotalCents: SAVE10_TOTAL });
+    if (again.ok) throw new Error("should have been refused");
+    expect(again.quote?.codes[0].note).toBe("That code can't be used on this order.");
   });
 });

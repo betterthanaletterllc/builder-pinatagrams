@@ -16,16 +16,17 @@ import type { CodeLine } from "./types";
  *
  * Shopify's own counters never see these uses, so the builder keeps its
  * own ledger (builder_multi_redemptions: code, cart, buyer email, amount,
- * time). What that can and can't enforce:
- *   - the hub's answer, as this app knows it, carries no usage cap,
- *     once-per-customer flag or dates. IF the hub sends them (usageLimit,
- *     oncePerCustomer, startsAt, endsAt) they are enforced here — the cap
- *     and once-per-customer against THIS ledger only, i.e. uses made on
- *     group orders, not uses made on Shopify's checkout;
- *   - a restriction this code doesn't understand (customer or product
- *     eligibility, combining rules, anything named like one) REFUSES the
- *     code with a plain sentence. It is never guessed at.
- *   docs/overnight/REPORT.md lists exactly what is and isn't enforced.
+ * time).
+ *
+ * FAIL CLOSED. A Shopify code can carry restrictions (a usage cap, once
+ * per customer, dates, only certain customers, only certain products). On
+ * the one-person checkout Shopify enforces them; here nobody would, unless
+ * the hub says what they are. So on a group order a code is honoured only
+ * if the hub's answer STATES every one of them (GROUP_FIELDS below; null
+ * where there is none), and is refused with a plain sentence if any is
+ * missing or is a rule this code can't enforce. As of this writing the hub
+ * states none of them, so every code is refused on group orders until it
+ * does. docs/overnight/REPORT.md (3.4) says exactly what the hub must send.
  *
  * The rules, the same ones the cart preview on the journey applies
  * (lib/hub discountAmountCents), over the WHOLE cart:
@@ -51,20 +52,43 @@ export function cleanCodes(raw: unknown): string[] {
   ].slice(0, 2);
 }
 
+/**
+ * What the hub must state for a code to be used on a group order — every
+ * key present, `null` where there is no such restriction:
+ *   usageLimit          total uses allowed, or null
+ *   timesUsed           uses so far at Shopify (required with a usageLimit)
+ *   oncePerCustomer     true / false
+ *   customerHasUsed     with oncePerCustomer true: has the email the
+ *                       builder sent (`&email=`) used it at Shopify?
+ *   startsAt, endsAt    ISO times, or null
+ *   customerEligibility "all" (anything else is refused here)
+ *   appliesTo           "all" (anything else is refused here)
+ */
+export const GROUP_FIELDS = [
+  "usageLimit", "oncePerCustomer", "startsAt", "endsAt", "customerEligibility", "appliesTo",
+] as const;
+
 /** Things this code reads off the hub's answer. */
 const KNOWN = new Set([
   "code", "kind", "type", "value", "minSubtotalCents", "freeShipping", "maxShippingCents",
-  "usageLimit", "oncePerCustomer", "startsAt", "endsAt",
+  "usageLimit", "timesUsed", "oncePerCustomer", "customerHasUsed", "startsAt", "endsAt",
+  "customerEligibility", "appliesTo",
 ]);
 /** A field that smells like a rule about WHO or WHAT a code is for. If the
  *  hub ever sends one this code doesn't know, the code is refused. */
 const RESTRICTION = /customer|eligib|product|collection|segment|applies|usage|limit|once|combin|^start|^end|expir|entitle|prerequisite|minimum|quantity/i;
 
-const REFUSE_UNKNOWN =
-  "That code has a rule we can't check on an order for several people — use it on a one-person order.";
+export const REFUSE_UNKNOWN = "This code can't be used on a group order — use it when sending to one person.";
+
+export type CodeLimits = {
+  usageLimit: number | null;
+  /** Uses so far at Shopify, as the hub reports them. */
+  timesUsed: number;
+  oncePerCustomer: boolean;
+};
 
 type Parsed =
-  | { ok: true; rule: HubDiscount; usageLimit: number | null; oncePerCustomer: boolean }
+  | { ok: true; rule: HubDiscount; limits: CodeLimits; customerHasUsed: boolean | null }
   | { ok: false; note: string }
   | null;
 
@@ -73,6 +97,9 @@ function parse(code: string, d: unknown, nowMs: number): Parsed {
   const o = d as Record<string, unknown>;
   const kind = o.kind === "shipping" ? "shipping" : o.kind === "order" ? "order" : null;
   if (!kind) return { ok: false, note: REFUSE_UNKNOWN };
+  // Fail closed: every restriction must be STATED (see GROUP_FIELDS).
+  if (GROUP_FIELDS.some((k) => !(k in o))) return { ok: false, note: REFUSE_UNKNOWN };
+  if (o.customerEligibility !== "all" || o.appliesTo !== "all") return { ok: false, note: REFUSE_UNKNOWN };
   for (const [k, v] of Object.entries(o)) {
     if (KNOWN.has(k) || v === null || v === undefined || v === false) continue;
     if (RESTRICTION.test(k)) return { ok: false, note: REFUSE_UNKNOWN };
@@ -85,8 +112,11 @@ function parse(code: string, d: unknown, nowMs: number): Parsed {
   if (o.endsAt != null && (time(o.endsAt) === null || time(o.endsAt)! <= nowMs)) {
     return { ok: false, note: "That code has expired." };
   }
-  if (o.usageLimit != null && int(o.usageLimit) === null) return { ok: false, note: REFUSE_UNKNOWN };
-  if (o.oncePerCustomer != null && typeof o.oncePerCustomer !== "boolean") return { ok: false, note: REFUSE_UNKNOWN };
+  if (o.usageLimit !== null && int(o.usageLimit) === null) return { ok: false, note: REFUSE_UNKNOWN };
+  if (o.usageLimit !== null && int(o.timesUsed) === null) return { ok: false, note: REFUSE_UNKNOWN };
+  if (typeof o.oncePerCustomer !== "boolean") return { ok: false, note: REFUSE_UNKNOWN };
+  if (o.startsAt !== null && time(o.startsAt) === null) return { ok: false, note: REFUSE_UNKNOWN };
+  if (o.endsAt !== null && time(o.endsAt) === null) return { ok: false, note: REFUSE_UNKNOWN };
   if (o.minSubtotalCents != null && int(o.minSubtotalCents) === null) return { ok: false, note: REFUSE_UNKNOWN };
   if (o.maxShippingCents != null && int(o.maxShippingCents) === null) return { ok: false, note: REFUSE_UNKNOWN };
   const min = int(o.minSubtotalCents) ?? 0;
@@ -99,8 +129,12 @@ function parse(code: string, d: unknown, nowMs: number): Parsed {
     ...(cap !== null && cap > 0 ? { maxShippingCents: cap } : {}),
   } as const;
   const extra = {
-    usageLimit: int(o.usageLimit),
-    oncePerCustomer: o.oncePerCustomer === true,
+    limits: {
+      usageLimit: int(o.usageLimit),
+      timesUsed: int(o.timesUsed) ?? 0,
+      oncePerCustomer: o.oncePerCustomer === true,
+    },
+    customerHasUsed: typeof o.customerHasUsed === "boolean" ? o.customerHasUsed : null,
   };
   if (kind === "shipping") return { ok: true, rule: { ...base, type: "fixed", value: 0 }, ...extra };
   const type = o.type === "percent" ? "percent" : o.type === "fixed" ? "fixed" : null;
@@ -120,6 +154,8 @@ export type Described = {
   unchecked: string[];
   /** Codes that exist but can't be used here, and why. */
   refused: { code: string; note: string }[];
+  /** The limits of each usable code, for the hold taken at Pay. */
+  limits: Record<string, CodeLimits>;
 };
 
 /**
@@ -132,13 +168,18 @@ export async function describeCodes(
   codes: string[],
   opts: { db?: Db; email?: string; nowMs?: number } = {},
 ): Promise<Described> {
-  const out: Described = { rules: [], unknown: [], unchecked: [], refused: [] };
+  const out: Described = { rules: [], unknown: [], unchecked: [], refused: [], limits: {} };
   const nowMs = opts.nowMs ?? Date.now();
   const email = (opts.email ?? "").trim().toLowerCase();
   await Promise.all(
     codes.map(async (code) => {
       try {
-        const r = await fetch(`${HUB_URL}/api/public/discount?code=${encodeURIComponent(code)}`, {
+        // The buyer's email goes to the hub (our own system) only at Pay, so
+        // it can say whether this buyer used a once-per-customer code at
+        // Shopify. The cart page never sends it, so nothing it shows can
+        // reveal anything about anyone's email.
+        const q = `code=${encodeURIComponent(code)}${email ? `&email=${encodeURIComponent(email)}` : ""}`;
+        const r = await fetch(`${HUB_URL}/api/public/discount?${q}`, {
           cache: "no-store",
           signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
         });
@@ -146,28 +187,26 @@ export async function describeCodes(
         const found = parse(code, ((await r.json()) as { discount?: unknown } | null)?.discount, nowMs);
         if (!found) return void out.unknown.push(code);
         if (!found.ok) return void out.refused.push({ code, note: found.note });
-        if (found.usageLimit !== null || found.oncePerCustomer) {
+        const { limits } = found;
+        if (limits.oncePerCustomer && email && found.customerHasUsed === null) {
+          // the hub didn't answer for this buyer: can't know, so no
+          return void out.refused.push({ code, note: REFUSE_UNKNOWN });
+        }
+        if (limits.usageLimit !== null || limits.oncePerCustomer) {
           // The ledger decides; without it, a limited code can't be honoured.
           if (!opts.db) return void out.refused.push({ code, note: REFUSE_UNKNOWN });
-          // Paid uses, plus uses held by payment pages opened in the last
-          // 70 minutes (a page lives 60): two buyers can't both take the
-          // last use by paying at the same moment.
-          const uses = await opts.db.query<{ n: string | number; mine: string | number }>(
-            `select count(*) filter (where status = 'used' or (at > $3 and buyer_email <> $2)) as n,
-                    count(*) filter (where buyer_email = $2 and status = 'used') as mine
-               from builder_multi_redemptions where code = $1`,
-            [code, email, new Date(nowMs - 70 * 60_000).toISOString()],
-          );
-          const n = Number(uses.rows[0]?.n ?? 0);
-          const mine = Number(uses.rows[0]?.mine ?? 0);
-          if (found.usageLimit !== null && n >= found.usageLimit) {
+          const taken = await usesOf(opts.db, code, email, nowMs);
+          if (limits.usageLimit !== null && limits.timesUsed + taken.all >= limits.usageLimit) {
             return void out.refused.push({ code, note: "That code has been used up." });
           }
-          if (found.oncePerCustomer && email && mine > 0) {
-            return void out.refused.push({ code, note: "That code can be used once per customer, and it has been used with this email." });
+          // Only checkable with an email (at Pay). The same sentence whatever
+          // the reason, so it says nothing about where the code was used.
+          if (limits.oncePerCustomer && email && (found.customerHasUsed === true || taken.mine > 0)) {
+            return void out.refused.push({ code, note: "That code can't be used on this order." });
           }
         }
         out.rules.push(found.rule);
+        out.limits[code] = limits;
       } catch (e) {
         console.error(`multi: discount describe failed for a code: ${e instanceof Error ? e.message : e}`);
         out.unchecked.push(code);
@@ -177,6 +216,30 @@ export async function describeCodes(
   // keep the order the buyer typed them in
   out.rules.sort((a, b) => codes.indexOf(a.code) - codes.indexOf(b.code));
   return out;
+}
+
+/** A payment page lives 60 minutes; a use it holds counts for 70. */
+export const HOLD_MS = 70 * 60_000;
+
+/**
+ * Uses of a code in the builder's own ledger: paid ones, plus ones held by
+ * payment pages still open. `mine` = this email's, paid or held (an unpaid
+ * page of the same buyer counts: two pages can't each take a
+ * once-per-customer code).
+ */
+export async function usesOf(
+  db: Pick<Db, "query">,
+  code: string,
+  email: string,
+  nowMs = Date.now(),
+): Promise<{ all: number; mine: number }> {
+  const r = await db.query<{ n: string | number; mine: string | number }>(
+    `select count(*) filter (where status = 'used' or at > $3) as n,
+            count(*) filter (where buyer_email = $2 and (status = 'used' or at > $3)) as mine
+       from builder_multi_redemptions where code = $1`,
+    [code, email, new Date(nowMs - HOLD_MS).toISOString()],
+  );
+  return { all: Number(r.rows[0]?.n ?? 0), mine: Number(r.rows[0]?.mine ?? 0) };
 }
 
 /** Split `total` across `weights` in whole cents, proportionally, the

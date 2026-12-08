@@ -101,6 +101,8 @@ describe("shipping news: fair turns, honest emails", () => {
     // a stuck cart: its piñata was cancelled by a person in Paper, so it stays "not shipped" for ever
     const stuck = await paidCart(1);
     f.paper.unit(stuck.cart.ref, `${stuck.cart.ref}-1`).status = "cancelled";
+    // …and it is due EARLIER, so without turns it would be picked first every time
+    await db.query(`update builder_multi_gifts set delivery_date = '2026-12-14' where cart_id = $1`, [stuck.cart.id]);
     const second = await startMultiCheckout(db, {
       gifts: [gift({ id: "c" })], email: "buyer@example.com", phone: "512-555-0100", clientKey: clientKey(),
       expectedTotalCents: 4871, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
@@ -111,8 +113,8 @@ describe("shipping news: fair turns, honest emails", () => {
     await recordPayment(db, await f.stripe.retrieveSession(c2.stripe_session_id!), "test");
     await settleCart(db, c2.id);
     f.paper.ship(c2.ref, `${c2.ref}-1`); // shipped; its notice never arrives
-    // one cart per run: the first run takes the stuck one, the second run takes the other
-    await reconcileShipping(db, { limit: 1 });
+    // one cart per run: the first run takes the stuck one (earlier date), the second the other
+    expect(await reconcileShipping(db, { limit: 1 })).toBe(0);
     later(60_000);
     expect(await reconcileShipping(db, { limit: 1 })).toBe(1);
     expect((await giftsOf(db, c2.id))[0].shipped_mail).toBe("sent");
@@ -177,5 +179,27 @@ describe("design-file fingerprints are remembered for 30 days, not longer", () =
     f.hub.artDown = true;
     expect(await artHash(db, url)).toBeNull();
     expect(f.hub.artRequests).toHaveLength(2);
+  });
+});
+
+describe("the SKU spelling for Paper (one function decides it)", () => {
+  it("today: hyphenated, which Paper's current contract accepts; the store's own spelling is ready for when Paper's update lands", async () => {
+    const { paperSkuFor, PAPER_SKU_SPELLING } = await import("@/lib/multi/checkout");
+    const { unitProblem } = await import("@/lib/multi/paper-contract");
+    expect(PAPER_SKU_SPELLING).toBe("hyphen");
+    expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
+    expect(paperSkuFor("googly")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
+    expect(paperSkuFor("pink-uni", "store")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
+    expect(paperSkuFor("googly", "store")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
+    // the switch needs BOTH changes: the contract check as it stands refuses the space
+    const base = {
+      unitRef: "MA-1001-1", fillings: ["Candy"], addOns: [], message: "",
+      art: { frontUrl: "https://cdn.shopify.com/s/files/1/0000/0001/files/x.png", hash: "a".repeat(64) },
+      recipient: { name: "Sam Rivera", address1: "100 Example St", city: "Austin", state: "TX", zip: "78701", country: "US" },
+      requestedDate: "2026-12-17", carrier: "usps", shippingTitle: "USPS First Class",
+      priceCents: 1, shippingCents: 0, taxCents: 0, discountCents: 0,
+    };
+    expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "hyphen") }, "units[0]")).toBeNull();
+    expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "store") }, "units[0]")?.field).toBe("units[0].sku");
   });
 });

@@ -494,7 +494,32 @@ export type Fakes = {
 };
 
 /** Install the fakes (and the hub's answers) for one test. */
+/** What a hub UPDATED for group orders states about a code with no
+ *  restrictions (lib/multi/discount GROUP_FIELDS). install() adds these to
+ *  every made-up code unless it is marked `bare: true` — which is how the
+ *  real hub answers today. */
+export const NO_RESTRICTIONS = {
+  usageLimit: null,
+  oncePerCustomer: false,
+  startsAt: null,
+  endsAt: null,
+  customerEligibility: "all",
+  appliesTo: "all",
+};
+const withRestrictions = (d: Record<string, unknown>) => {
+  const { bare, ...rest } = d as { bare?: boolean } & Record<string, unknown>;
+  return bare ? rest : { ...NO_RESTRICTIONS, ...rest };
+};
+
 export async function install(hub: Partial<World> = {}): Promise<Fakes> {
+  if (hub.discounts) {
+    hub = {
+      ...hub,
+      discounts: Object.fromEntries(
+        Object.entries(hub.discounts).map(([k, v]) => [k, v && typeof v === "object" ? withRestrictions(v as Record<string, unknown>) : v]),
+      ),
+    };
+  }
   const fakes: Fakes = {
     stripe: new FakeStripe(),
     paper: new FakePaper(),

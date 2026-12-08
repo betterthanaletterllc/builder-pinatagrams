@@ -32,7 +32,7 @@ afterEach(() => {
 
 const order = (over: Partial<HubDiscount> = {}): HubDiscount => ({ code: "SAVE", kind: "order", type: "percent", value: 10, minSubtotalCents: 0, ...over });
 const shipping = (over: Partial<HubDiscount> = {}): HubDiscount => ({ code: "SHIP", kind: "shipping", type: "fixed", value: 0, minSubtotalCents: 0, ...over });
-const described = (rules: HubDiscount[], over: Partial<Described> = {}): Described => ({ rules, unknown: [], unchecked: [], refused: [], ...over });
+const described = (rules: HubDiscount[], over: Partial<Described> = {}): Described => ({ rules, unknown: [], unchecked: [], refused: [], limits: {}, ...over });
 const G = (lines: number[], shippingCents: number): GiftAmounts => ({ lines, shippingCents });
 
 describe("splitting a discount across piñatas, in whole cents", () => {
@@ -181,7 +181,7 @@ describe("asking the hub what a code is", () => {
   it("the hub is down: the code is 'unchecked' — no discount, no guess, no crash", async () => {
     f = await install({ hubDown: true });
     const d = await describeCodes(["SAVE10"], { db });
-    expect(d).toEqual({ rules: [], unknown: [], unchecked: ["SAVE10"], refused: [] });
+    expect(d).toEqual({ rules: [], unknown: [], unchecked: ["SAVE10"], refused: [], limits: {} });
   });
 
   it("REFUSES a code carrying a restriction it can't enforce, whatever the hub calls it", async () => {
@@ -193,12 +193,20 @@ describe("asking the hub what a code is", () => {
       BXGY: { code: "BXGY", kind: "bxgy", value: 1 },
       HUGE: { ...base, code: "HUGE", value: 150 },
       NEG: { ...base, code: "NEG", type: "fixed", value: -500 },
-      FINE: { ...base, code: "FINE", title: "Ten off", customerEligibility: null, appliesOncePerCustomer: false },
+      FINE: { ...base, code: "FINE", title: "Ten off", appliesOncePerCustomer: false },
+      SCOPED: { ...base, code: "SCOPED", appliesTo: "collections" },
+      // what the hub sends today: none of the restrictions stated
+      TODAY: { ...base, code: "TODAY", bare: true },
+      HALF: { ...base, code: "HALF", bare: true, usageLimit: null, oncePerCustomer: false },
     });
     const d = await describeCodes(["VIP", "SKU"], { db });
     expect(d.rules).toEqual([]);
     expect(d.refused.map((r) => r.code).sort()).toEqual(["SKU", "VIP"]);
-    expect(d.refused[0].note).toBe("That code has a rule we can't check on an order for several people — use it on a one-person order.");
+    expect(d.refused[0].note).toBe("This code can't be used on a group order — use it when sending to one person.");
+    // fail closed: not stated (all or some), or scoped, = refused
+    for (const code of ["TODAY", "HALF", "SCOPED"]) {
+      expect((await describeCodes([code], { db })).refused.map((r) => r.code)).toEqual([code]);
+    }
     for (const code of ["COMBO", "BXGY", "HUGE", "NEG"]) {
       expect((await describeCodes([code], { db })).refused.map((r) => r.code)).toEqual([code]);
     }
@@ -212,14 +220,15 @@ describe("asking the hub what a code is", () => {
       SOON: { ...base, code: "SOON", startsAt: "2026-12-09T00:00:00Z" },
       OVER: { ...base, code: "OVER", endsAt: "2026-12-08T18:00:00Z" },
       LIVE: { ...base, code: "LIVE", startsAt: "2026-12-01T00:00:00Z", endsAt: "2026-12-31T00:00:00Z" },
-      CAP2: { ...base, code: "CAP2", usageLimit: 2 },
-      ONCE: { ...base, code: "ONCE", oncePerCustomer: true },
+      CAP2: { ...base, code: "CAP2", usageLimit: 2, timesUsed: 0 },
+      CAPNOCOUNT: { ...base, code: "CAPNOCOUNT", usageLimit: 2 },
+      ONCE: { ...base, code: "ONCE", oncePerCustomer: true, customerHasUsed: false },
     });
     expect((await describeCodes(["SOON"], { db })).refused).toEqual([{ code: "SOON", note: "That code isn't active yet." }]);
     expect((await describeCodes(["OVER"], { db })).refused).toEqual([{ code: "OVER", note: "That code has expired." }]);
     expect((await describeCodes(["LIVE"], { db })).rules).toHaveLength(1);
 
-    // the ledger: two paid uses of CAP2, one held (an open payment page — not counted), one paid use of ONCE
+    // the ledger: paid uses, and uses held by open payment pages
     await db.query(
       `insert into builder_multi_carts (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email, merch_cents, shipping_cents, tax_cents, total_cents, created_at, updated_at)
        select 'mc_' || n, 'MA-90' || n, 'tok' || n, 'key' || n, 'h', 'paper', 'paid', 'h', 'x@example.com', 100, 0, 0, 100, now(), now() from generate_series(1, 4) n`,
@@ -231,8 +240,8 @@ describe("asking the hub what a code is", () => {
     // a payment page someone else opened a moment ago HOLDS a use: two buyers can't both take the last one
     await use("CAP2", "mc_2", "b@example.com", "held");
     expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).refused).toEqual([{ code: "CAP2", note: "That code has been used up." }]);
-    // …but your own open page doesn't count against you
-    expect((await describeCodes(["CAP2"], { db, email: "b@example.com" })).rules).toHaveLength(1);
+    // (a cap without the Shopify count is refused: fail closed)
+    expect((await describeCodes(["CAPNOCOUNT"], { db })).refused).toHaveLength(1);
     // …and a page abandoned over 70 minutes ago holds nothing
     await db.query(`update builder_multi_redemptions set at = now() - interval '2 hours' where cart_id = 'mc_2'`);
     expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).rules).toHaveLength(1);
@@ -240,7 +249,7 @@ describe("asking the hub what a code is", () => {
     expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).refused).toEqual([{ code: "CAP2", note: "That code has been used up." }]);
 
     await use("ONCE", "mc_4", "a@example.com", "used");
-    expect((await describeCodes(["ONCE"], { db, email: " A@Example.com " })).refused[0].note).toMatch(/once per customer/);
+    expect((await describeCodes(["ONCE"], { db, email: " A@Example.com " })).refused[0].note).toBe("That code can't be used on this order.");
     expect((await describeCodes(["ONCE"], { db, email: "new@example.com" })).rules).toHaveLength(1);
     // without the ledger a limited code can't be honoured at all
     expect((await describeCodes(["ONCE"], { email: "new@example.com" })).refused).toHaveLength(1);
