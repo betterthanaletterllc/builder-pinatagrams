@@ -131,10 +131,11 @@ const checkedCarrier = (a: DeliveryAddress, carrier: Carrier, styleName: string)
   priorityNote(a, carrier, styleName) ? "usps" : carrier;
 
 /** The buyer's phone as it goes to checkout: what was typed — or nothing,
- *  when no piñata needs one and what was typed isn't a phone number. */
-function phoneToSend(c: MultiCart): string {
+ *  when the page isn't asking for one (Paper puts its own number on FedEx
+ *  labels), or no piñata needs one and what was typed isn't a phone number. */
+function phoneToSend(c: MultiCart, asked: boolean): string {
   const t = c.phone.trim();
-  return !t || (!needsPhone(c.gifts) && phoneProblem(t)) ? "" : t;
+  return !asked || !t || (!needsPhone(c.gifts) && phoneProblem(t)) ? "" : t;
 }
 
 export default function SendCart(p: Props) {
@@ -160,6 +161,9 @@ export default function SendCart(p: Props) {
   /** Which cart (its wireKey) the quote on screen was worked out for. */
   const [quoteKey, setQuoteKey] = useState<string | null>(null);
   const [quoteFailed, setQuoteFailed] = useState(false);
+  // Paper's catalog says whether FedEx labels need the buyer's number (it
+  // may have one of its own). Until the server says otherwise: ask.
+  const [phoneAsked, setPhoneAsked] = useState(true);
   const [retry, setRetry] = useState(0);
   /** Checkout said the buyer's phone is missing: shown on the phone box. */
   const [phoneServerError, setPhoneServerError] = useState<string | null>(null);
@@ -300,10 +304,12 @@ export default function SendCart(p: Props) {
           quote?: CartQuote;
           error?: string;
           taxError?: string;
+          fedexNeedsPhone?: boolean;
         } | null;
         if (timedOut) throw new Error("timed out");
         if (ctrl.signal.aborted) return;
         if (r.ok && j?.quote) {
+          if (typeof j.fedexNeedsPhone === "boolean") setPhoneAsked(j.fedexNeedsPhone);
           setQuote(j.quote);
           setQuoteNote(j.taxError ?? null);
           setQuoteFailed(!!j.taxError);
@@ -535,7 +541,7 @@ export default function SendCart(p: Props) {
     : emailProblem(cart.email);
   // Needed when any piñata goes by FedEx; with USPS only it can stay empty
   // (a number typed anyway is still checked, but never stops the payment).
-  const phoneNeeded = needsPhone(cart.gifts);
+  const phoneNeeded = phoneAsked && needsPhone(cart.gifts);
   const phoneBad = phoneNeeded
     ? phoneProblem(cart.phone)
     : cart.phone.trim() && phoneProblem(cart.phone)
@@ -569,7 +575,7 @@ export default function SendCart(p: Props) {
         setPayError(SINGLE_TEXT);
         return;
       }
-      const phone = phoneToSend(current);
+      const phone = phoneToSend(current, phoneAsked);
       const sig = cartSignature(current.gifts, current.email, current.codes, phone);
       // The same cart re-sends the same key (one payment page, however many
       // taps); a changed cart gets a new key.
@@ -637,7 +643,9 @@ export default function SendCart(p: Props) {
         setQuoteKey(keyNow);
       }
       if (j?.code === "phone") {
-        // said on the phone box itself, which gets the focus
+        // said on the phone box itself, which gets the focus (shown again
+        // if Paper stopped having a number of its own since the page asked)
+        setPhoneAsked(true);
         setPhoneTouched(true);
         setPhoneServerError(j.error ?? "Add your phone number — FedEx needs one for every delivery.");
         focusAfterPay.current = "send-phone";
@@ -1186,24 +1194,26 @@ export default function SendCart(p: Props) {
               onBlur={() => setEmailTouched(true)}
               onChange={(e) => commit({ ...cartRef.current, email: e.target.value })}
             />
-            <TextField
-              id="send-phone"
-              label="Your phone number"
-              type="tel"
-              inputMode="tel"
-              autoComplete="tel"
-              maxLength={PHONE_MAX}
-              optional={!phoneNeeded}
-              hint="FedEx needs a phone number on every delivery. We'll put yours on the label — it's only used if there's a problem delivering."
-              value={cart.phone}
-              disabled={busy}
-              error={phoneServerError ?? (phoneTouched && phoneBad ? phoneBad : undefined)}
-              onBlur={() => setPhoneTouched(true)}
-              onChange={(e) => {
-                setPhoneServerError(null);
-                commit({ ...cartRef.current, phone: e.target.value });
-              }}
-            />
+            {phoneAsked && (
+              <TextField
+                id="send-phone"
+                label="Your phone number"
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel"
+                maxLength={PHONE_MAX}
+                optional={!phoneNeeded}
+                hint="FedEx needs a phone number on every delivery. We'll put yours on the label — it's only used if there's a problem delivering."
+                value={cart.phone}
+                disabled={busy}
+                error={phoneServerError ?? (phoneTouched && phoneBad ? phoneBad : undefined)}
+                onBlur={() => setPhoneTouched(true)}
+                onChange={(e) => {
+                  setPhoneServerError(null);
+                  commit({ ...cartRef.current, phone: e.target.value });
+                }}
+              />
+            )}
             {payError && (
               <div id="send-pay-error" tabIndex={-1}>
                 <Callout tone="error" role="alert">

@@ -296,8 +296,8 @@ describe("what Paper will be sent, decided at payment time", () => {
     const [cart] = await carts();
     const [g] = await giftsOf(db, cart.id);
     expect(unit(g).art).toEqual({ frontUrl: CUSTOM_REAL.art, hash: artSha(CUSTOM_REAL.art) });
-    // Paper takes a SKU without spaces, and a body style naming the same body
-    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
+    // the store's own SKU, and a body style naming the same body
+    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
     expect(f.hub.artRequests).toEqual([CUSTOM_REAL.art]);
 
     // the file at that address is NOT the one the design was saved with: Paper would refuse the
@@ -392,7 +392,7 @@ describe("what Paper would refuse is refused before payment", () => {
     expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
       ["MA-1001-1", "CUSTOM-GOOGLY", "googly", "78701", "512-555-0100", "fedex"],
       ["MA-1001-2", "CUSTOM-GOOGLY", "googly", "74103-1234", undefined, "usps"],
-      ["MA-1001-3", "CUSTOM-PINK-UNICORN", "pink unicorn", "78701", "(737) 555-0142", "fedex"],
+      ["MA-1001-3", "CUSTOM-PINK UNICORN", "pink unicorn", "78701", "(737) 555-0142", "fedex"],
     ]);
     expect(body.units[1].message).toBe("");
 
@@ -411,6 +411,8 @@ describe("what Paper would refuse is refused before payment", () => {
       ["reference", (b) => (b.reference = "B-1001")],
       ["reference", (b) => (b.reference = "MA 1001")],
       ["reference", (b) => (b.reference = "-MA1001")],
+      ["reference", (b) => (b.reference = "b-AB-7")],
+      ["reference", (b) => (b.reference = "201900")],
       ["placedAt", (b) => (b.placedAt = "2026-12-08 12:00")],
       ["placedAt", (b) => (b.placedAt = "2026-12-09T18:00:00Z")],
       ["buyer.name", (b) => (b.buyer.name = "")],
@@ -422,7 +424,8 @@ describe("what Paper would refuse is refused before payment", () => {
       ["units", (b) => (b.units = [])],
       ["units[1].unitRef", (b) => (b.units[1].unitRef = b.units[0].unitRef)],
       ["units[0].unitRef", (b) => (b.units[0].unitRef = " MA-1001-1")],
-      ["units[2].sku", (b) => (b.units[2].sku = "CUSTOM-PINK UNICORN")],
+      ["units[2].sku", (b) => (b.units[2].sku = "CUSTOM-PINK  UNICORN")],
+      ["units[2].bodyStyle", (b) => (b.units[2].bodyStyle = "unicorn")],
       ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "standard")],
       ["units[0].fillings", (b) => (b.units[0].fillings = "Candy")],
       ["units[0].addOns", (b) => (b.units[0].addOns = [""])],
@@ -438,6 +441,10 @@ describe("what Paper would refuse is refused before payment", () => {
       ["units[0].recipient.country", (b) => (b.units[0].recipient.country = "CA")],
       ["units[0].recipient.phone", (b) => delete b.units[0].recipient.phone],
       ["units[0].recipient.phone", (b) => (b.units[0].recipient.phone = "555-0100")],
+      ["units[0].recipient.phone", (b) => (b.units[0].recipient.phone = "512-555-0100 x1234567")],
+      ["units[0].recipient.name", (b) => (b.units[0].recipient.name = "Sam\u0007Rivera")],
+      ["buyer.name", (b) => (b.buyer.name = "Pat\nLee")],
+      ["units[0].art.frontUrl", (b) => (b.units[0].art.frontUrl = "https://cdn.shopify.com/s/files/1/9999/0002/files/x.png")],
       ["units[0].recipient.address1", (b) => (b.units[0].recipient.address1 = "PO Box 12")],
       ["units[0].recipient.state", (b) => (b.units[0].recipient.city = "APO")],
       ["units[0].requestedDate", (b) => (b.units[0].requestedDate = "2026-02-30")],

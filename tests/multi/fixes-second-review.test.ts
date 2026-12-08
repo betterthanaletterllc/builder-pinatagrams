@@ -183,15 +183,16 @@ describe("design-file fingerprints are remembered for 30 days, not longer", () =
 });
 
 describe("the SKU spelling for Paper (one function decides it)", () => {
-  it("today: hyphenated, which Paper's current contract accepts; the store's own spelling is ready for when Paper's update lands", async () => {
+  it("the store's own spelling (Paper's updated contract takes the space); the hyphen spelling is read as the same body", async () => {
     const { paperSkuFor, PAPER_SKU_SPELLING } = await import("@/lib/multi/checkout");
     const { unitProblem } = await import("@/lib/multi/paper-contract");
-    expect(PAPER_SKU_SPELLING).toBe("hyphen");
-    expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
+    expect(PAPER_SKU_SPELLING).toBe("store");
+    expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
+    expect(paperSkuFor("pink-uni", "hyphen")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
     expect(paperSkuFor("googly")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
     expect(paperSkuFor("pink-uni", "store")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
     expect(paperSkuFor("googly", "store")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
-    // the switch needs BOTH changes: the contract check as it stands refuses the space
+    // both spellings pass the contract; two spaces in a row, or a body the SKU doesn't name, do not
     const base = {
       unitRef: "MA-1001-1", fillings: ["Candy"], addOns: [], message: "",
       art: { frontUrl: "https://cdn.shopify.com/s/files/1/0000/0001/files/x.png", hash: "a".repeat(64) },
@@ -200,7 +201,11 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
       priceCents: 1, shippingCents: 0, taxCents: 0, discountCents: 0,
     };
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "hyphen") }, "units[0]")).toBeNull();
-    expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "store") }, "units[0]")?.field).toBe("units[0].sku");
+    expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "store") }, "units[0]")).toBeNull();
+    expect(unitProblem({ ...base, sku: "CUSTOM-PINK  UNICORN", bodyStyle: "pink unicorn" }, "units[0]")?.field).toBe("units[0].sku");
+    expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "unicorn" }, "units[0]")?.field).toBe("units[0].bodyStyle");
+    // a body Paper's catalog doesn't list is refused on the SKU
+    expect(unitProblem({ ...base, ...paperSkuFor("pink-uni") }, "units[0]", undefined, { bodies: ["STANDARD"] })?.field).toBe("units[0].sku");
   });
 });
 

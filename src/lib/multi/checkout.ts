@@ -25,7 +25,10 @@ import {
   type PricedGift,
   type World,
 } from "./quote";
-import { intakeProblem, unitProblem } from "./paper-contract";
+import { alertStaff } from "./alert";
+import { paper, type PaperIntakeBody } from "./paper";
+import { bodyMismatchAlert, fedexNeedsPhone, paperCatalog, paperKnowsBody } from "./paper-catalog";
+import { intakeProblem, unitProblem, type ContractOpts } from "./paper-contract";
 import { phoneOk } from "./phone";
 import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
@@ -156,15 +159,13 @@ export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["ite
  * How a body's SKU is spelled for Paper — the ONE place that decides it.
  *
  * The store's SKUs for two-word bodies contain a space ("CUSTOM-PINK
- * UNICORN"). Paper's contract as it stands (docs/overnight/intake-orders.md)
- * allows no space in `sku`, so for now the space is sent as a hyphen
- * ("CUSTOM-PINK-UNICORN"); Paper matches bodies ignoring case and
- * punctuation. Paper has said it will accept the store's own spelling. When
- * its updated document lands: set PAPER_SKU_SPELLING to "store" AND allow a
- * single inner space in the sku rule of lib/multi/paper-contract (the test
- * "the SKU spelling for Paper" shows both).
+ * UNICORN"). Paper's updated contract (docs/overnight/intake-orders.md,
+ * "SKU and body style") takes the store's own spelling, so that is what is
+ * sent: Paper then files the piñata exactly as a Shopify order of the same
+ * body. ("hyphen" — "CUSTOM-PINK-UNICORN" — is kept for the record; Paper
+ * reads it as the same body only because bodyStyle says so.)
  */
-export const PAPER_SKU_SPELLING: "hyphen" | "store" = "hyphen";
+export const PAPER_SKU_SPELLING: "hyphen" | "store" = "store";
 
 export function paperSkuFor(
   styleId: string,
@@ -186,7 +187,8 @@ export function paperUnit(o: {
   world: World;
   giftRef: string;
   artSha256: string | null;
-  /** The buyer's phone, for a FedEx label with no number of its own. */
+  /** The buyer's phone, for a FedEx label with no number of its own — only
+   *  while Paper has no fallback number (catalog fedexNeedsRecipientPhone). */
   buyerPhone?: string;
 }): PaperUnit {
   const { gift, tax, off } = o;
@@ -342,6 +344,13 @@ function unitRefusal(field: string): string {
   if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
   if (field.startsWith("buyer.email")) return "That email address can't be used for an order — check it and try again.";
   return "One of the piñatas can't be ordered as it is just now — nothing was charged. Please try again, or contact us.";
+}
+
+/** The next cart number ("MA-1001"). A number taken by a cart that then
+ *  isn't opened is simply skipped. */
+async function nextRef(db: Db): Promise<string> {
+  const seq = (await db.query<{ n: string | number }>("select nextval('builder_multi_ref_seq') as n")).rows[0].n;
+  return `${refPrefix()}-${seq}`;
 }
 
 /** A code's last use was taken by someone else between pricing and saving. */
@@ -557,6 +566,11 @@ export async function startMultiCheckout(
   // Everything fulfillment will need must be in hand BEFORE any money moves:
   // an order that can't be made must never be paid for.
   let variants = new Map<string, VariantInfo>();
+  // (Paper only) the phone that goes on FedEx labels, the catalog's rules,
+  // and the cart's number once taken for the dry run
+  let labelPhone = buyerPhone;
+  let contractOpts: ContractOpts = {};
+  let cartRef: string | null = null;
   const hashes = new Map<string, string>();
   if (fulfillment === "shopify") {
     const addonSkus = [...new Set(priced.flatMap((g) => g.line.addons.map((a) => a.sku).filter((s): s is string => !!s)))];
@@ -574,9 +588,25 @@ export async function startMultiCheckout(
       }
     }
   } else {
-    // FedEx makes no label without a phone number; Paper refuses the cart.
-    if (priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone)) && !buyerPhone) {
+    // What Paper takes right now (lib/multi/paper-catalog). Unreadable:
+    // ask for the phone as before, and leave the body check to the dry run.
+    const catalog = await paperCatalog();
+    const phoneNeeded = fedexNeedsPhone(catalog);
+    // FedEx makes no label without a phone number. While Paper has a number
+    // of its own for that (the owner's choice), the buyer isn't asked.
+    if (phoneNeeded && priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone)) && !buyerPhone) {
       return fail(400, "phone", "Add your phone number — FedEx needs one for every delivery.");
+    }
+    labelPhone = phoneNeeded ? buyerPhone : "";
+    contractOpts = { fedexNeedsPhone: phoneNeeded, ...(catalog ? { bodies: catalog.bodies } : {}) };
+    // A body the hub sells that Paper doesn't know: Paper would refuse the
+    // paid cart. Refuse it here and tell staff the two lists disagree.
+    if (catalog) {
+      const unknown = priced.find((g) => !paperKnowsBody(catalog, paperSkuFor(g.line.styleId).bodyStyle));
+      if (unknown) {
+        await bodyMismatchAlert(unknown.line.styleName, paperSkuFor(unknown.line.styleId).bodyStyle, catalog.bodies);
+        return fail(503, "style_unavailable", `The ${unknown.line.styleName} piñata can't be ordered just now — nothing was charged. Remove it, or try again later.`, { quote });
+      }
     }
     // Paper copies every design file as it takes the order, and refuses the
     // whole paid cart if one is missing, too big, not a picture, or doesn't
@@ -601,14 +631,17 @@ export async function startMultiCheckout(
     // workshop applies (lib/multi/paper-contract) — a cart it would refuse
     // is never charged.
     const today = centralToday();
+    // The cart's own number, taken now: the dry run below checks it is free
+    // at Paper, and the piñatas are checked under their real refs.
+    cartRef = await nextRef(db);
     const units: PaperUnit[] = [];
     for (let i = 0; i < priced.length; i++) {
       const g = priced[i];
       const draft = paperUnit({
-        gift: g, tax: taxes[i], off: offs[i], world, giftRef: `${refPrefix()}-0-${i + 1}`,
-        artSha256: hashes.get(g.line.frontGraphic) ?? null, buyerPhone,
+        gift: g, tax: taxes[i], off: offs[i], world, giftRef: `${cartRef}-${i + 1}`,
+        artSha256: hashes.get(g.line.frontGraphic) ?? null, buyerPhone: labelPhone,
       });
-      const p = unitProblem(draft, `units[${i}]`, today);
+      const p = unitProblem(draft, `units[${i}]`, today, contractOpts);
       if (p) {
         console.error(`multi: piñata ${i + 1} would be refused by Paper at ${p.field}: ${p.error}`);
         return fail(400, "not_ready", unitRefusal(p.field), { quote });
@@ -618,21 +651,36 @@ export async function startMultiCheckout(
     // …and the order around them (buyer, payment, discount), as it will be
     // sent — with stand-ins for what only exists after payment.
     const usedNow = quote.codes.filter((c) => c.cents > 0);
-    const whole = intakeProblem(
-      {
-        channel: "builder-multi",
-        reference: `${refPrefix()}-1001`,
-        placedAt: new Date().toISOString(),
-        buyer: { name: email.slice(0, 120), email, ...(buyerPhone ? { phone: buyerPhone } : {}) },
-        payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
-        discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
-        units,
-      },
-      { key: "mc_pending", today, nowMs: Date.now() },
-    );
+    const draftBody: PaperIntakeBody = {
+      channel: "builder-multi",
+      reference: cartRef,
+      placedAt: new Date().toISOString(),
+      buyer: { name: email.slice(0, 120), email, ...(buyerPhone ? { phone: buyerPhone } : {}) },
+      payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
+      discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
+      units,
+    };
+    const whole = intakeProblem(draftBody, { key: "mc_pending", today, nowMs: Date.now(), ...contractOpts });
     if (whole) {
       console.error(`multi: the order would be refused by Paper at ${whole.field}: ${whole.error}`);
       return fail(400, "not_ready", unitRefusal(whole.field), { quote });
+    }
+    // Last, Paper itself: its dry run runs every check of the real call
+    // that needs nothing fetched or stored, and stores nothing. Anything
+    // but "ok" means nothing is charged.
+    const dry = await paper().dryRun(draftBody);
+    if (!dry.ok) {
+      console.error(`multi: Paper's dry run said no${dry.field ? ` at ${dry.field}` : ""}: ${dry.error}`);
+      if (dry.refused) {
+        // Paper refused what the builder's own copy of its rules let through:
+        // the two disagree, and a person should know.
+        await alertStaff(`ma-paper-dryrun-${centralToday()}-${(dry.field ?? "x").replace(/[^\w.]/g, "")}`.slice(0, 120), "Group orders: Paper refused a cart the builder thought fine", [
+          `Paper's dry run refused a group cart before payment${dry.field ? ` at ${dry.field}` : ""}: ${dry.error}`,
+          "Nothing was charged. The builder's copy of Paper's rules (src/lib/multi/paper-contract.ts) and Paper disagree.",
+        ]);
+        return fail(400, "not_ready", unitRefusal(dry.field ?? "(body)"), { quote });
+      }
+      return fail(503, "paper_unavailable", "We couldn't confirm your order with our workshop just now — nothing was charged. Please try again in a minute.");
     }
   }
 
@@ -643,8 +691,7 @@ export async function startMultiCheckout(
     if (stop) return stop;
   }
 
-  const seq = (await db.query<{ n: string | number }>("select nextval('builder_multi_ref_seq') as n")).rows[0].n;
-  const cartRef = `${refPrefix()}-${seq}`;
+  if (!cartRef) cartRef = await nextRef(db);
   const cartId = newId("mc");
   const token = newToken();
   const now = nowIso();
@@ -694,7 +741,7 @@ export async function startMultiCheckout(
             : {
                 kind: "paper",
                 unit: paperUnit({
-                  gift, tax, off, world, giftRef, buyerPhone,
+                  gift, tax, off, world, giftRef, buyerPhone: labelPhone,
                   artSha256: hashes.get(gift.line.frontGraphic) ?? null,
                 }),
               };

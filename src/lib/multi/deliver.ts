@@ -1,6 +1,7 @@
 import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
+import { paperCatalog } from "./paper-catalog";
 import { intakeProblem } from "./paper-contract";
 import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
 import { flagForReview, giftsOf, logEvent, nowIso } from "./store";
@@ -167,7 +168,17 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
   // was lost, sending is pointless: stop and tell a person. If Paper DOES
   // have it, sending again just returns the order it took.
   let body = paperIntakeBody(cart, gifts);
-  const check = (b: PaperIntakeBody) => intakeProblem(b, { key: cart.id, today: centralDayPlus(0), nowMs: Date.now() });
+  // Paper's catalog as it stands now. Unreadable: the phone and body rules
+  // are left to Paper (it refuses what it can't take, and that is handled).
+  const catalog = await paperCatalog();
+  const check = (b: PaperIntakeBody) =>
+    intakeProblem(b, {
+      key: cart.id,
+      today: centralDayPlus(0),
+      nowMs: Date.now(),
+      fedexNeedsPhone: catalog ? catalog.fedexNeedsRecipientPhone : false,
+      ...(catalog ? { bodies: catalog.bodies } : {}),
+    });
   let problem = check(body);
   if (problem) {
     let held: boolean | null = null;

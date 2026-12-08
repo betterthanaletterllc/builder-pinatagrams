@@ -50,10 +50,13 @@ describe("the buyer's phone box", () => {
       expect(phoneProblem(bad), bad).toMatch(/phone number with area code/);
     }
     // 32 characters is the most a label takes
-    const most = `512-555-0100 x${"5".repeat(PHONE_MAX - 14)}`;
+    const most = `+1 (512) 555-0100${" ".repeat(PHONE_MAX - 28)}ext. 123456`;
     expect(most).toHaveLength(32);
     expect(phoneProblem(most)).toBeNull();
-    expect(phoneProblem(`${most}5`)).not.toBeNull();
+    expect(phoneProblem(` ${most}x`)).not.toBeNull();
+    // an extension is 1–6 digits (Paper's rule)
+    expect(phoneProblem("512-555-0100 x123456")).toBeNull();
+    expect(phoneProblem("512-555-0100 x1234567")).not.toBeNull();
   });
 });
 

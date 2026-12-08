@@ -65,8 +65,21 @@ only a one-paragraph sketch to build against. The real document differed in ways
 have made Paper refuse paid orders (a phone number is required on every FedEx label; SKUs
 may not contain spaces; address lines are limited to 100 characters; design files are
 checked as Paper takes the order; a label bought early is "labelled", not "shipped"). I
-brought the builder in line with it. Section 8.2 lists what changed. Everything below
-describes the code as it is now.
+brought the builder in line with it. Section 8.2 lists what changed.
+
+**Then two more changes arrived (2026-12-08).** The owner decided three things, passed on
+by the coordinating session:
+
+1. A FedEx piñata to a PO box or military address switches to USPS Priority instead of
+   being refused, and the buyer is told why (3.10).
+2. The buyer is asked for a phone only while Paper has no number of its own for FedEx
+   labels (3.1, 3.11).
+3. Paper's list of bodies and the hub's must agree; a disagreement is refused before
+   payment and staff are told (3.11).
+
+Paper's updated contract also landed on this branch (commit `3856f5d`, merged in
+`384626a`). It adds a catalog, a dry run and the store's SKU spelling, and the builder now
+uses all three (3.11). Everything below describes the code as it is now.
 
 ## 3. What was built, feature by feature
 
@@ -101,10 +114,15 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   military address is not refused here.** It goes by USPS Priority instead (3.10).
 - The price of each piñata comes from **the same price source** as the one-recipient
   checkout: the two share one file of rules (`src/lib/order-core.ts`), so they cannot drift.
-- **The buyer's phone number** is asked for once, next to their email, when any piñata goes
-  by FedEx. FedEx will not make a label without a phone number, and the address form has
-  had no phone field since November. The buyer's number goes on every FedEx label. So if
-  FedEx has a delivery problem, it contacts the buyer, not the recipient.
+- **The buyer's phone number: asked only while Paper needs it.** FedEx will not make a label
+  without a phone number, and the address form has had no phone field since November.
+  Paper can put a number of its own on such a label (Settings → Buying labels), and the
+  owner prefers that. So the cart reads Paper's catalog: while Paper has its own number
+  (`fedexNeedsRecipientPhone: false`), **the phone box is not shown** and no buyer number
+  goes on any label. While Paper has none, or its catalog can't be read, the box is shown
+  when any piñata goes by FedEx, and the buyer's number goes on each FedEx label (FedEx then
+  contacts the buyer, not the recipient). A recipient's own number, when there is one,
+  always goes first.
 - A few things the workshop could not put a label on are stopped on this page with a plain
   sentence: an address line over 100 characters, and a Chonky piñata by USPS (the builder
   does not sell Chonky today, so that one cannot happen yet).
@@ -295,10 +313,7 @@ reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
   So Paper's rules are written out in the builder as well
   (`src/lib/multi/paper-contract.ts`, every rule of the contract document), and the whole
   order, exactly as it will be sent, is checked against them **before** the payment page is
-  opened. It is checked again before every send. Two things only Paper knows can still be
-  refused after payment: a body style Paper has never seen, and a reference Paper already
-  holds. Staff are told at once. Paper is adding a "dry run" call that would close this gap
-  (section 11).
+  opened. It is checked again before every send. Then Paper itself is asked: see 3.11.
 - **What is sent was fixed at the moment of payment.** Each piñata's unit (design file,
   message, recipient, date, carrier, price, delivery, tax, discount) is saved when the buyer
   presses Pay. If Paper is reached days later, after prices or the catalog changed, it still
@@ -492,6 +507,52 @@ is the same in the one-person checkout. So a military address reaches the cart a
 APO/FPO city with a state from the list. The notice's exact shape (`carrier` field) is my
 reading; Paper's updated contract document had not arrived when this was written.
 
+### 3.11 Paper's catalog and dry run, before the payment page
+
+Paper's updated contract (`docs/overnight/intake-orders.md`, merged into this branch during
+the night) added two read-only calls. The builder uses both.
+
+**Today / after merge, switch off.** Nothing calls them.
+
+**Switch on.**
+
+- **Paper's catalog** (`GET /api/intake/catalog`) is read when the cart is priced and when
+  the buyer presses Pay, and kept for as long as Paper says (at most five minutes). Two
+  things in it are used:
+  - `fedexNeedsRecipientPhone`: whether to ask for the buyer's phone (3.1).
+  - `bodies`: the bodies Paper knows. **A body the hub sells that Paper does not list is
+    refused before payment.** The cart page shows "This piñata can't be ordered just now —
+    remove it or choose another body style." beside it, Pay stays closed, and the staff alert
+    address gets one email a day per body ("the hub sells a body Paper doesn't know").
+    Bodies are compared on letters and digits only, as Paper compares them.
+  - If the catalog can't be read, the phone is asked for and the body check is left to the
+    dry run.
+- **Paper's dry run** (`POST /api/intake/orders?dryRun=1`) is the last step before the
+  Stripe page opens. It is sent the order exactly as it will be sent after payment, under
+  the cart's real number (`MA-1001`) and piñata refs. Paper runs every check of the real
+  call that needs nothing downloaded, and stores nothing.
+  - "ok": the payment page opens.
+  - Refused: nothing is charged. The buyer sees the same plain sentence as for any other
+    refusal, and staff get an alert (Paper refused something the builder's copy of its
+    rules let through, so the two disagree).
+  - **No answer, or Paper switched off: nothing is charged.** The buyer is told "We couldn't
+    confirm your order with our workshop just now — nothing was charged. Please try again in
+    a minute." **This makes Paper's availability a condition of group checkout.** I chose
+    that over taking money for an order Paper may refuse. The one-person checkout is not
+    affected.
+  - What the dry run cannot check: the design files' bytes (only the real call downloads
+    them). Those are fetched and fingerprinted by the builder itself before payment (3.5).
+- **The store's own SKU** (`CUSTOM-PINK UNICORN`, with its space) is sent now. Paper's
+  updated contract takes it and files the piñata exactly as a Shopify order for the same
+  body.
+- The builder's copy of Paper's rules was updated to the new document: no control
+  characters in any text (line breaks and tabs only in the message), a reference may not
+  start with `B-`/`S-` or be four or more digits only, a phone extension is 1 to 6 digits,
+  design files on Shopify's CDN must be this store's own folder, and the FedEx phone and
+  body rules follow the catalog.
+- **A cart number is now taken before payment** (the dry run needs it). A buyer who never
+  pays leaves a gap in the `MA-` numbers. Nothing else depends on them having no gaps.
+
 ## 4. What the buyer loses by paying through Stripe instead of Shopify
 
 Only carts with several recipients are affected.
@@ -653,7 +714,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 320 of 320 in 23 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 332 of 332 in 24 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -676,7 +737,7 @@ analytics, alert emails or the buyer's page data; and one test or more for each 
 
 One test builds a request from a real cart (three piñatas, two discount codes, a custom
 design, an add-on, a ZIP+4, a USPS piñata) and checks it against every rule of Paper's
-contract document, then breaks the request 44 different ways and checks that each break is
+contract document, then breaks the request 51 different ways and checks that each break is
 caught at the right field.
 
 What the tests cannot show: that the real Stripe and the real Paper behave as their
@@ -787,8 +848,8 @@ would have refused the paid order.
 
 | # | What Paper's document requires | What the builder did before | Now |
 |---|---|---|---|
-| 44 | A phone number on every FedEx piñata | Sent none (the address form has no phone field) | The cart asks the buyer for one number; no payment without it when anything goes by FedEx |
-| 45 | A SKU with no spaces | Sent the store's SKU, which has a space for two-word bodies ("CUSTOM-PINK UNICORN") | Sent with a hyphen; see the open question in section 11 |
+| 44 | A phone number on every FedEx piñata | Sent none (the address form has no phone field) | The cart asks the buyer for one number when anything goes by FedEx. Later: only while Paper has no number of its own (3.11) |
+| 45 | A SKU with no spaces | Sent the store's SKU, which has a space for two-word bodies ("CUSTOM-PINK UNICORN") | Sent with a hyphen until Paper's updated contract took the space; now the store's own SKU again (3.11) |
 | 46 | A body style that names the same body as the SKU | Sent the builder's own short id ("pink-uni") | Sends the body's name ("pink unicorn") |
 | 47 | Address lines of at most 100 characters | Allowed 120 | Stopped on the cart page |
 | 48 | No FedEx to a military address; no Chonky by USPS | Not checked | Chonky by USPS stopped on the cart page. FedEx to a military address or PO box now switches to USPS Priority (the owner's later decision, 3.10) |
@@ -853,7 +914,7 @@ following, all done:
 | # | What was asked | What was done |
 |---|---|---|
 | 75 | Discount codes: fail closed unless the hub states every restriction; once per customer also against the same buyer's unpaid carts; check and hold in one step; the cart page must not reveal whether an email used a code | All done (section 3.4). Matching "once per customer" by card was not done (section 3.4 says why). |
-| 76 | Put the choice of SKU spelling for Paper behind one function, test both spellings, switch when Paper's update lands | `paperSkuFor()`; hyphenated until Paper's updated document arrives |
+| 76 | Put the choice of SKU spelling for Paper behind one function, test both spellings, switch when Paper's update lands | `paperSkuFor()`; hyphenated until Paper's updated document arrived, the store's own spelling since (3.11) |
 | 77 | Confirm the pinned Stripe API version is real | Confirmed in Stripe's changelog |
 | 78 | One recipient must never go through Stripe | The group checkout refuses one piñata; the page offers the regular checkout instead |
 | 79 | A piñata cancelled inside Paper looked like "not shipped": paid, not made, not refunded, nobody told | Paper's status is recorded per piñata. "Cancelled in Paper but not refunded" and "held at Paper" show on the staff page with an alert email, and the refund button is beside them. |
@@ -936,8 +997,8 @@ Each of these is a real limit. None can charge a buyer wrongly.
    Stripe's published specification (a copy of the relevant part is in
    `tests/fixtures/stripe-request-params.json`), and the Paper requests against every rule
    of Paper's contract document. That is not the same as a real call. Expect at least one
-   small mismatch on first contact with Paper; question 1 of section 11 is my best guess at
-   where.
+   small mismatch on first contact with Paper. Paper's dry run before each payment now
+   catches most of that before anyone is charged (3.11).
 2. **Address lists are read simply.** Paste and file upload both work, but the reader only
    understands one address per line (or one per spreadsheet row). It does not understand
    "Last, First" names, and it does not accept Excel files, only CSV or text.
@@ -1065,9 +1126,13 @@ one has passed. Everything up to "Going live" uses **Stripe test mode** and cost
 18. **One piñata.** On the group page, remove all but one piñata. Pay must be replaced by
     "Check out this piñata", which moves it to the one-person order and the regular Shopify
     checkout.
-19. **A two-word body.** Include one (for example a Pink Unicorn) in a test order. It is the
-    one place where the builder bends the store's own SKU to fit Paper's current rule
-    (question 1 of section 11). Check Paper reads it as the right body.
+19. **A two-word body, Paper's catalog and its dry run.** Include a Pink Unicorn in a test
+    order. Check Paper files it as `CUSTOM-PINK UNICORN`, body `PINK UNICORN`. With Paper's
+    "Phone on a FedEx label" setting filled in, the cart must not show the phone box and the
+    order must go through. Clear that setting, wait five minutes, and the box must come back.
+    Switch Paper's intake off: pressing Pay must say nothing was charged, and no Stripe page
+    may open. Remove a body from Paper's list (or offer one on the hub that Paper lacks): the
+    cart must refuse it and the alert address must get one email.
 20. **Cancelled or held in Paper.** In Paper, cancel one unit of a paid test order by hand.
     After the next daily check (or call `/api/cron/multi-sweep` by hand with the cron
     secret), the staff page must say "CANCELLED in Paper but NOT refunded" and the alert
@@ -1136,10 +1201,17 @@ document, so not yet built here):
   dry run just before charging, and refuse the cart with a plain message if Paper would
   refuse it.
 
-**Still to build once Paper's updated document lands:** the dry run before charging, reading
-Paper's list for the cart page, asking for the buyer's phone only when Paper needs one, and
-sending the store's real SKU. Until then, the builder's own copy of Paper's rules does that
-job, minus the two things only Paper knows (question 3).
+**Paper's updated document then landed, and all three are built** (3.11): the store's real
+SKU is sent, the phone is asked for only while Paper has no number of its own, and Paper's
+catalog and dry run are checked before the payment page opens.
+
+**One thing the document does not cover yet:** the `unit.carrier_changed` notice for a
+FedEx piñata Paper moves to USPS Priority (3.10). The document still says `unit.shipped` is
+Paper's only notice, and still says Paper refuses FedEx to a PO box rather than switching it.
+The builder handles the notice as described to me (signed like `unit.shipped`, with
+`event`, `eventId`, `reference`, `unitRef` and `carrier`). It also catches the switch from
+Paper's status page each day. If Paper's eventual notice differs, only
+`handleCarrierChanged` in `src/lib/multi/paper-notice.ts` needs to change.
 
 **Smaller things to know.**
 

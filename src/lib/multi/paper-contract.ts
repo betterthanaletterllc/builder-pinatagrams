@@ -13,12 +13,21 @@ import type { PaperUnit } from "./types";
  * runs every request the builder builds through it too, and the stand-in
  * Paper used in tests is this function — one statement of the contract.
  *
- * What it cannot know (only Paper can): whether a body style is one Paper
- * has seen, whether a reference is already taken there, whether the bytes
- * of a design file match their fingerprint, and whether the shipping title
- * is in Paper's own table (the document gives how titles start; that much
- * is checked).
+ * What it cannot know by itself: whether a body style is one Paper knows
+ * and whether a FedEx piñata needs a phone (both come from Paper's catalog,
+ * passed in as `opts`), whether a reference is already taken there (Paper's
+ * dry run answers that), whether the bytes of a design file match their
+ * fingerprint, and whether the shipping title is in Paper's own table (the
+ * document gives how titles start; that much is checked).
  */
+
+/** What Paper's catalog says, when it could be read. */
+export type ContractOpts = {
+  /** false: Paper puts a number of its own on a FedEx label with none. Default true. */
+  fedexNeedsPhone?: boolean;
+  /** The bodies Paper knows; leave out to skip that rule. */
+  bodies?: string[];
+};
 
 export type ContractProblem = { field: string; error: string; status: 400 | 422 };
 
@@ -26,6 +35,8 @@ export const BUILDER_ART_HOST = "yrfds6n4iwscziqm.public.blob.vercel-storage.com
 /** "1 byte to 12 MB". Taken as 12,000,000 bytes — the smaller reading — so
  *  nothing the builder lets through can be over Paper's limit. */
 export const PAPER_ART_MAX_BYTES = 12_000_000;
+/** "This store's own files on Shopify's CDN" — any other store's are refused. */
+export const STORE_CDN_PATH = "/s/files/1/1116/8788/";
 
 const TOP = ["channel", "reference", "placedAt", "buyer", "payment", "discount", "units"];
 const BUYER = ["name", "email", "phone"];
@@ -54,6 +65,52 @@ const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 const text = (v: unknown, min: number, max: number) => typeof v === "string" && v.trim().length >= min && v.trim().length <= max;
 const cents = (v: unknown, max: number) => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
 const digits = (s: string) => s.replace(/\D/g, "").length;
+/** "digits, + ( ) . - and spaces, optionally followed by an extension x12,
+ *  ext 12 or ext. 12 (1–6 digits)". */
+const PHONE_CHARS = /^([0-9+().\- ]+?)\s*(?:(?:x|ext\.?)\s*\d{1,6})?$/i;
+const phoneShape = (v: unknown, minDigits: number) => {
+  if (typeof v !== "string" || v.length > 32) return false;
+  const m = PHONE_CHARS.exec(v.trim());
+  return !!m && digits(m[1]) >= minDigits;
+};
+/** "No text field may hold a C0 control character … except that message
+ *  may hold line breaks and tabs." Returns the path of the first offender. */
+function controlChar(v: unknown, path: string): string | null {
+  if (typeof v === "string") {
+    const allowed = /\.message$/.test(path) ? /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/ : /[\u0000-\u001F]/;
+    return allowed.test(v) ? path : null;
+  }
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const p = controlChar(v[i], `${path}[${i}]`);
+      if (p) return p;
+    }
+  } else if (isObj(v)) {
+    for (const [k, x] of Object.entries(v)) {
+      const p = controlChar(x, path ? `${path}.${k}` : k);
+      if (p) return p;
+    }
+  }
+  return null;
+}
+const lettersDigits = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+/**
+ * Does the SKU name the body `bodyStyle` names? ("SKU and body style"): read
+ * the way a Shopify line is read — after the last hyphen, before any "+"
+ * (REG and GRAD mean STANDARD) — or the SKU ENDS in it, from its start or
+ * right after a hyphen. Compared on letters and digits only.
+ */
+export function skuNamesBody(sku: string, bodyStyle: string): boolean {
+  const want = lettersDigits(bodyStyle);
+  if (!want) return false;
+  const base = sku.trim().split("+")[0];
+  const last = lettersDigits(base.slice(base.lastIndexOf("-") + 1));
+  if ((last === "REG" || last === "GRAD" ? "STANDARD" : last) === want) return true;
+  for (let i = 0; i < base.length; i++) {
+    if ((i === 0 || base[i - 1] === "-") && lettersDigits(base.slice(i)) === want) return true;
+  }
+  return false;
+}
 
 /** Would a FedEx label be refused for this address? (PO box or military.) */
 export function fedexCannotDeliver(r: { address1: string; address2?: string; city: string; state: string; zip: string }):
@@ -80,7 +137,12 @@ export function artUrlProblem(url: unknown): string | null {
       ? null
       : "must be under /builder-art/ or /library/ and end .png, .jpg, .jpeg or .webp";
   }
-  if (u.hostname === "cdn.shopify.com") return u.pathname.startsWith("/s/files/") ? null : "must be under /s/files/";
+  if (u.hostname === "cdn.shopify.com") {
+    // (the tests' stand-in store has its own folder: MULTI_ART_CDN_PREFIX)
+    const own = /^https:\/\/cdn\.shopify\.com(\/s\/files\/[\w/]+\/)$/.exec((process.env.MULTI_ART_CDN_PREFIX ?? "").trim())?.[1];
+    const folder = own ?? STORE_CDN_PATH;
+    return u.pathname.startsWith(folder) ? null : `must be under ${folder} (this store's own files)`;
+  }
   return "must be in the builder's art store or the store's own files";
 }
 
@@ -90,7 +152,7 @@ function unknownKey(o: Record<string, unknown>, allowed: string[], at: string): 
 }
 
 /** One piñata, against the "Each entry of units" table. `at` = "units[3]". */
-export function unitProblem(u: unknown, at: string, today?: string): ContractProblem | null {
+export function unitProblem(u: unknown, at: string, today?: string, opts: ContractOpts = {}): ContractProblem | null {
   const bad = (field: string, error = "missing or not allowed", status: 400 | 422 = 422): ContractProblem => ({
     status,
     field: `${at}.${field}`,
@@ -102,14 +164,23 @@ export function unitProblem(u: unknown, at: string, today?: string): ContractPro
     (isObj(u.art) ? unknownKey(u.art, ART, `${at}.art`) : null) ??
     (isObj(u.recipient) ? unknownKey(u.recipient, RECIPIENT, `${at}.recipient`) : null);
   if (extra) return extra;
+  const ctl = controlChar(u, at);
+  if (ctl) return { status: 422, field: ctl, error: "holds a control character" };
 
   if (typeof u.unitRef !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(u.unitRef)) return bad("unitRef");
-  if (typeof u.sku !== "string" || !/^[A-Za-z0-9+_.-]{1,64}$/.test(u.sku)) return bad("sku");
+  // letters, digits, + _ . - and single spaces between words (the store's
+  // own "CUSTOM-PINK UNICORN")
+  if (
+    typeof u.sku !== "string" ||
+    u.sku.trim().length > 64 ||
+    !/^[A-Za-z0-9][A-Za-z0-9+_.-]*(?: [A-Za-z0-9+_.-]+)*$/.test(u.sku.trim())
+  ) {
+    return bad("sku");
+  }
   if (!text(u.bodyStyle, 1, 40)) return bad("bodyStyle");
-  // "Must name the same body as the SKU (ignoring case and punctuation)."
-  const norm = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
-  if (norm(String(u.sku)).replace(/^CUSTOM/, "") !== norm(String(u.bodyStyle))) {
-    return bad("bodyStyle", "does not name the same body as the SKU");
+  if (!skuNamesBody(u.sku, String(u.bodyStyle))) return bad("bodyStyle", "does not name the same body as the SKU");
+  if (opts.bodies && !opts.bodies.some((b) => lettersDigits(b) === lettersDigits(String(u.bodyStyle)))) {
+    return bad("sku", "a body Paper does not know");
   }
   for (const k of ["fillings", "addOns"] as const) {
     const list = u[k];
@@ -142,9 +213,7 @@ export function unitProblem(u: unknown, at: string, today?: string): ContractPro
   if (typeof r.state !== "string" || !STATES.has(r.state)) return bad("recipient.state");
   if (typeof r.zip !== "string" || !/^\d{5}(-\d{4})?$/.test(r.zip)) return bad("recipient.zip");
   if (r.country !== "US") return bad("recipient.country");
-  if (r.phone !== undefined && (typeof r.phone !== "string" || r.phone.length > 32 || digits(r.phone) < 10)) {
-    return bad("recipient.phone");
-  }
+  if (r.phone !== undefined && !phoneShape(r.phone, 10)) return bad("recipient.phone");
 
   if (typeof u.requestedDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(u.requestedDate)) return bad("requestedDate");
   const day = new Date(`${u.requestedDate}T12:00:00Z`);
@@ -166,7 +235,9 @@ export function unitProblem(u: unknown, at: string, today?: string): ContractPro
     const no = fedexCannotDeliver(r as { address1: string; address2?: string; city: string; state: string; zip: string });
     if (no === "po_box") return bad("recipient.address1", "FedEx cannot deliver to a PO box");
     if (no === "military") return bad("recipient.state", "FedEx cannot deliver to a military address");
-    if (typeof r.phone !== "string" || digits(r.phone) < 10) return bad("recipient.phone", "FedEx needs a phone number");
+    if (opts.fedexNeedsPhone !== false && r.phone === undefined) {
+      return bad("recipient.phone", "FedEx needs a phone number, and Paper has no number of its own for the label");
+    }
   }
   if (u.carrier === "usps" && /CHONKY/i.test(String(u.sku))) return bad("carrier", "a Chonky cannot go by USPS");
   return null;
@@ -179,7 +250,7 @@ export function unitProblem(u: unknown, at: string, today?: string): ContractPro
  */
 export function intakeProblem(
   body: unknown,
-  opts: { key?: string; today?: string; nowMs?: number } = {},
+  opts: { key?: string; today?: string; nowMs?: number } & ContractOpts = {},
 ): ContractProblem | null {
   const bad = (field: string, error = "missing or not allowed", status: 400 | 422 = 422): ContractProblem => ({
     status,
@@ -197,10 +268,15 @@ export function intakeProblem(
     (isObj(body.discount) ? unknownKey(body.discount, DISCOUNT, "discount") : null);
   if (extra) return extra;
 
+  for (const k of ["channel", "reference", "placedAt", "buyer", "payment", "discount"] as const) {
+    const ctl = controlChar(body[k], k);
+    if (ctl) return bad(ctl, "holds a control character");
+  }
   if (body.channel !== "builder-multi") return bad("channel");
   const ref = body.reference;
   if (typeof ref !== "string" || !/^[A-Za-z0-9](?:[A-Za-z0-9-]{1,22}[A-Za-z0-9])$/.test(ref)) return bad("reference");
-  if (/^[BS]-\d+$/i.test(ref)) return bad("reference", "looks like one of Paper's own numbers");
+  if (/^[BS]-/i.test(ref)) return bad("reference", "starts like one of Paper's own number series");
+  if (/^\d{4,}$/.test(ref)) return bad("reference", "shaped like a Shopify order number");
   if (typeof body.placedAt !== "string" || !/(Z|[+-]\d{2}:?\d{2})$/.test(body.placedAt) || !Number.isFinite(Date.parse(body.placedAt))) {
     return bad("placedAt");
   }
@@ -210,7 +286,7 @@ export function intakeProblem(
   if (typeof body.buyer.email !== "string" || body.buyer.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.buyer.email)) {
     return bad("buyer.email");
   }
-  if (body.buyer.phone !== undefined && !text(body.buyer.phone, 1, 32)) return bad("buyer.phone");
+  if (body.buyer.phone !== undefined && !phoneShape(body.buyer.phone, 0)) return bad("buyer.phone");
   if (!isObj(body.payment)) return bad("payment", "missing", 400);
   if (body.payment.provider !== "stripe") return bad("payment.provider");
   if (typeof body.payment.paymentIntentId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(body.payment.paymentIntentId)) {
@@ -227,7 +303,7 @@ export function intakeProblem(
   if (!Array.isArray(body.units) || body.units.length < 1 || body.units.length > 200) return bad("units");
   const seen = new Set<string>();
   for (let i = 0; i < body.units.length; i++) {
-    const p = unitProblem(body.units[i], `units[${i}]`, opts.today);
+    const p = unitProblem(body.units[i], `units[${i}]`, opts.today, opts);
     if (p) return p;
     const unitRef = (body.units[i] as PaperUnit).unitRef;
     if (seen.has(unitRef)) return bad(`units[${i}].unitRef`, "used twice in this cart");

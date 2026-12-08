@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { vi } from "vitest";
 import type { Db } from "@/lib/multi/db";
-import type { PaperIntakeBody, PaperIntakeResult, PaperPort, PaperUnitStatus } from "@/lib/multi/paper";
+import type { PaperCatalog, PaperDryRun, PaperIntakeBody, PaperIntakeResult, PaperPort, PaperUnitStatus } from "@/lib/multi/paper";
 import { intakeProblem } from "@/lib/multi/paper-contract";
 import type { MailPort, ReceiptEmail } from "@/lib/multi/receipt";
 import type {
@@ -344,7 +344,45 @@ export class FakePaper implements PaperPort {
   refusal = { error: "A ZIP is five digits, or ZIP+4.", field: "units[1].recipient.zip" };
   statusDown = false;
   cancelDown = false;
+  /** GET /api/intake/catalog: the bodies Paper knows and whether a FedEx
+   *  piñata must carry a phone (false = Paper has a number of its own). */
+  bodies = ["CAMO", "CHONKY", "GOOGLY", "PINK UNICORN", "STANDARD", "WHITE UNICORN"];
+  fedexNeedsRecipientPhone = true;
+  catalogDown = false;
+  catalogCalls = 0;
+  /** POST ?dryRun=1: "down" = no answer; "refuse" = a 4xx with `refusal`. */
+  dryRunMode: "ok" | "down" | "refuse" = "ok";
+  dryRunCalls: PaperIntakeBody[] = [];
   private n = 0;
+
+  private today() {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
+  }
+  private rules() {
+    return { fedexNeedsPhone: this.fedexNeedsRecipientPhone, bodies: this.bodies };
+  }
+
+  async catalog(): Promise<PaperCatalog> {
+    this.catalogCalls++;
+    if (this.catalogDown) throw new Error("Paper answered HTTP 503");
+    return { bodies: [...this.bodies], fedexNeedsRecipientPhone: this.fedexNeedsRecipientPhone, cacheSeconds: 300 };
+  }
+
+  /** Every check of the real call that needs nothing fetched; stores nothing. */
+  async dryRun(body: PaperIntakeBody): Promise<PaperDryRun> {
+    const parsed = JSON.parse(JSON.stringify(body)) as PaperIntakeBody;
+    this.dryRunCalls.push(parsed);
+    if (this.dryRunMode === "down") return { ok: false, refused: false, status: null, field: null, error: "no answer from Paper: timeout" };
+    if (this.dryRunMode === "refuse") {
+      return { ok: false, refused: true, status: 422, field: this.refusal.field, error: this.refusal.error };
+    }
+    const p = intakeProblem(parsed, { today: this.today(), nowMs: Date.now(), ...this.rules() });
+    if (p) return { ok: false, refused: true, status: p.status, field: p.field, error: p.error };
+    if (this.find(parsed.reference)) {
+      return { ok: false, refused: true, status: 409, field: "reference", error: "That reference is already an order." };
+    }
+    return { ok: true };
+  }
 
   /** "The same JSON content; key order does not matter." */
   private static canon(v: unknown): string {
@@ -377,8 +415,7 @@ export class FakePaper implements PaperPort {
         ? answer(sameKey)
         : { ok: false, refused: true, error: "This key was used for a different order." };
     }
-    const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
-    const p = intakeProblem(parsed, { key, today, nowMs: Date.now() });
+    const p = intakeProblem(parsed, { key, today: this.today(), nowMs: Date.now(), ...this.rules() });
     if (p) return { ok: false, refused: true, error: `${p.error} (${p.field})` };
     if ([...this.orders.keys()].some((r) => r.toLowerCase() === parsed.reference.toLowerCase())) {
       return { ok: false, refused: true, error: "That reference is already an order. (reference)" };
@@ -547,6 +584,7 @@ export async function install(hub: Partial<World> = {}): Promise<Fakes> {
   setShopifyOrdersForTests(fakes.shopify);
   setMailForTests(fakes.mail);
   setPaperForTests(fakes.paper);
+  (await import("@/lib/multi/paper-catalog")).forgetPaperCatalog();
   setPaidReporterForTests(async (e) => void fakes.paidEvents.push(e));
   return fakes;
 }

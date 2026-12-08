@@ -44,8 +44,31 @@ export type PaperUnitStatus = {
   trackingUrl: string | null;
 };
 
+/** What Paper takes right now (GET /api/intake/catalog) — only the parts
+ *  the builder acts on. */
+export type PaperCatalog = {
+  /** Every body Paper knows, each under its one name ("PINK UNICORN"). */
+  bodies: string[];
+  /** false: Paper has a number of its own for a FedEx label, so a FedEx
+   *  piñata may come without a phone. */
+  fedexNeedsRecipientPhone: boolean;
+  /** How long Paper says the answer may be kept (at most 300 s). */
+  cacheSeconds: number;
+};
+
+/** The dry run (POST /api/intake/orders?dryRun=1): every check of the real
+ *  call that needs nothing fetched or stored. */
+export type PaperDryRun =
+  | { ok: true }
+  /** refused = Paper read it and said no; otherwise it couldn't be asked. */
+  | { ok: false; refused: boolean; status: number | null; field: string | null; error: string };
+
 export type PaperPort = {
   intake(body: PaperIntakeBody, idempotencyKey: string): Promise<PaperIntakeResult>;
+  /** Throws when Paper can't be reached or answers in a shape this code
+   *  doesn't know. */
+  catalog(): Promise<PaperCatalog>;
+  dryRun(body: PaperIntakeBody): Promise<PaperDryRun>;
   /** null = Paper has no such order. Throws when Paper can't be reached. */
   status(reference: string): Promise<PaperUnitStatus[] | null>;
   cancelUnit(
@@ -96,7 +119,46 @@ async function errorOf(res: Response): Promise<string> {
   return `${said ? `${said} — ` : ""}Paper answered HTTP ${res.status}${field}`.replace(/^(.*) — Paper answered HTTP \d+/, "$1").slice(0, 400);
 }
 
+const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 403, 404, 408, 425, 429].includes(status);
+
 export const realPaper: PaperPort = {
+  async catalog() {
+    const res = await call("GET", "/api/intake/catalog");
+    if (!res.ok) throw new Error(await errorOf(res));
+    const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+    const bodies = Array.isArray(j?.bodies) ? j!.bodies.filter((b): b is string => typeof b === "string" && !!b.trim()) : null;
+    const phone = j?.fedexNeedsRecipientPhone;
+    // A catalog this code can't read is "couldn't ask", never "Paper takes nothing".
+    if (!bodies || bodies.length === 0 || typeof phone !== "boolean") {
+      throw new Error("Paper's catalog wasn't in a shape this code knows");
+    }
+    const secs = typeof j?.cacheSeconds === "number" && Number.isFinite(j.cacheSeconds) ? j.cacheSeconds : 300;
+    return { bodies, fedexNeedsRecipientPhone: phone, cacheSeconds: Math.max(0, Math.min(300, secs)) };
+  },
+
+  async dryRun(body) {
+    let res: Response;
+    try {
+      res = await call("POST", "/api/intake/orders?dryRun=1", body);
+    } catch (e) {
+      return { ok: false, refused: false, status: null, field: null, error: `no answer from Paper: ${errText(e)}` };
+    }
+    if (res.ok) {
+      const j = (await res.json().catch(() => null)) as { ok?: unknown } | null;
+      if (j?.ok === true) return { ok: true };
+      return { ok: false, refused: false, status: res.status, field: null, error: "Paper's dry run answered OK, but not with ok: true" };
+    }
+    const copy = res.clone();
+    const j = (await copy.json().catch(() => null)) as { field?: unknown } | null;
+    return {
+      ok: false,
+      refused: isRefusal(res.status),
+      status: res.status,
+      field: typeof j?.field === "string" ? j.field : null,
+      error: await errorOf(res),
+    };
+  },
+
   async intake(body, key) {
     let res: Response;
     try {
@@ -126,7 +188,7 @@ export const realPaper: PaperPort = {
       // Refused = Paper READ the order and said no. A wrong token (401/403),
       // a wrong address (404) or "slow down" (408/425/429) is a set-up or
       // traffic problem: the same order will go through once it is fixed.
-      refused: res.status >= 400 && res.status < 500 && ![401, 403, 404, 408, 425, 429].includes(res.status),
+      refused: isRefusal(res.status),
       error: await errorOf(res),
     };
   },
