@@ -34,6 +34,8 @@ export type World = {
   artDown: boolean;
   /** The hub catalog's bodyStyles, when a test wants its own list. */
   bodyStyles?: unknown[];
+  /** The Authorization header each discount look-up carried (null = none). */
+  discountAuth?: (string | null)[];
 };
 
 export function newWorld(over: Partial<World> = {}): World {
@@ -77,6 +79,7 @@ export function fakeFetch(world: World): typeof fetch {
       }
       if (u.pathname === "/api/public/price") return json(PRICE);
       if (u.pathname === "/api/public/discount") {
+        (world.discountAuth ??= []).push(new Headers(init?.headers).get("authorization"));
         const code = u.searchParams.get("code") ?? "";
         return json({ discount: world.discounts[code] ?? null });
       }

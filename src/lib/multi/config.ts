@@ -34,6 +34,15 @@ export const staffKey = () => env("MULTI_STAFF_KEY");
 export const alertEmail = () => env("MULTI_ALERT_EMAIL");
 
 /**
+ * Lets the hub state each discount code's limits (usage limit, once per
+ * customer, dates, who and what it applies to) to this server. Equal to the
+ * hub's own HUB_DISCOUNT_TOKEN. Server only — never sent to a browser.
+ * Without it the hub leaves the limits out, and every code is refused on
+ * group orders (lib/multi/discount: fail closed).
+ */
+export const hubDiscountToken = () => env("HUB_DISCOUNT_TOKEN");
+
+/**
  * Stripe product tax codes. What a candy-filled piñata IS for sales tax
  * differs by state and is the accountant's call; these defaults are
  * Stripe's "general tangible goods" and "shipping".

@@ -1,3 +1,4 @@
+import { hubDiscountToken } from "./config";
 import { formatCents, HUB_URL, type HubDiscount } from "../hub";
 import { HUB_TIMEOUT_MS } from "../order-core";
 import type { Db } from "./db";
@@ -179,8 +180,12 @@ export async function describeCodes(
         // Shopify. The cart page never sends it, so nothing it shows can
         // reveal anything about anyone's email.
         const q = `code=${encodeURIComponent(code)}${email ? `&email=${encodeURIComponent(email)}` : ""}`;
+        // The token lets the hub add each code's limits (GROUP_FIELDS); it
+        // is this server's alone — the cart page never calls the hub itself.
+        const token = hubDiscountToken();
         const r = await fetch(`${HUB_URL}/api/public/discount?${q}`, {
           cache: "no-store",
+          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
           signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);

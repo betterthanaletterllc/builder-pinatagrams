@@ -29,9 +29,10 @@ a real Stripe or a real Paper Next. Stripe, Paper, the hub and the mailer were r
 stand-ins in the tests. Do not switch this on for shoppers until every step of section 10 has
 passed.
 
-**Discount codes are refused on group orders for now.** The rule is to fail closed: a code is
-honoured only if the hub states every restriction it carries, and today's hub states none.
-Section 3.4 says exactly what the hub must return to lift this.
+**Discount codes work on group orders once two settings hold the same secret**: the hub's
+`HUB_DISCOUNT_TOKEN` and this builder's `HUB_DISCOUNT_TOKEN`. The hub then states every
+restriction a code carries (hub commit `064866b`). The rule is to fail closed: without that
+token the hub states none, and every code is refused on group orders (3.4).
 
 ## 2. The brief changed during the night
 
@@ -258,22 +259,31 @@ what they are. So the builder honours a code on a group order **only if the hub'
 states every restriction** (with "none" where there is none), and refuses it otherwise with:
 "This code can't be used on a group order — use it when sending to one person."
 
-**As of tonight the hub states none of these, so every code is refused on group orders.**
-The single-recipient checkout is unaffected.
+**The hub now states all of these (hub commit `064866b`)**, but only to a server that sends
+`Authorization: Bearer <HUB_DISCOUNT_TOKEN>`. The builder sends that header on every
+discount look-up from its server (the cart page never calls the hub itself). Without the
+token, or when the hub can't read Shopify, the fields are missing and every code is refused
+on group orders. The single-recipient checkout is unaffected.
 
-**What the hub must return to lift the refusal.** `GET /api/public/discount?code=…` (and, at
-the moment of payment, `&email=<the buyer's email>`) must add these fields to the `discount`
-object it already returns:
+`customerEligibility` or `appliesTo` of `"restricted"` is refused with the same plain
+sentence as every other refusal: "This code can't be used on a group order — use it when
+sending to one person." A once-per-customer code for which the hub answers
+`customerHasUsed: null` (it can't tell) is refused at Pay the same way. That includes codes
+older than 59 days unless the hub's Shopify app has `read_all_orders`.
+
+**What the hub returns.** `GET /api/public/discount?code=…` (and, at the moment of payment,
+`&email=<the buyer's email>`) adds these fields to the `discount` object it already
+returns:
 
 | Field | Value | What the builder does with it |
 |---|---|---|
 | `usageLimit` | whole number, or `null` for no limit | With `timesUsed`, refuses the code once used up |
 | `timesUsed` | whole number: uses so far **at Shopify** | Required whenever `usageLimit` is a number. Added to the builder's own count (paid group orders plus payment pages open now). |
 | `oncePerCustomer` | `true` / `false` | When `true`, needs `customerHasUsed` |
-| `customerHasUsed` | `true` / `false`: has the email in `&email=` used it at Shopify? | Refused if `true`, or if this buyer already used or holds it on a group order |
+| `customerHasUsed` | `true` / `false` / `null`: has the email in `&email=` used it at Shopify? (`null` = can't tell) | Refused if `true` or `null`, or if this buyer already used or holds it on a group order |
 | `startsAt`, `endsAt` | ISO time, or `null` | Refused before the start and after the end |
-| `customerEligibility` | `"all"` | Anything else (a customer segment, specific customers) is refused |
-| `appliesTo` | `"all"` | Anything else (products, collections) is refused |
+| `customerEligibility` | `"all"` or `"restricted"` | `"restricted"` (a customer segment, specific customers), or anything else, is refused |
+| `appliesTo` | `"all"` or `"restricted"` | `"restricted"` (products, collections), or anything else, is refused |
 
 Anything else in the answer whose name looks like a restriction (combining, prerequisite,
 quantity, …) also makes the builder refuse the code. With those fields in place:
@@ -723,6 +733,7 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `MULTI_STAFF_KEY` | required for the staff page | Shared passphrase, 12 characters or more |
 | `MULTI_RECEIPT_REPLY_TO` | optional | Where a buyer's reply goes |
 | `MULTI_ALERT_EMAIL` | optional, recommended | Gets one email a day listing paid orders that need a person |
+| `HUB_DISCOUNT_TOKEN` | optional, needed for discount codes | Equal to the hub's `HUB_DISCOUNT_TOKEN`. Lets the hub state each code's limits to this server. Without it, every code is refused on group orders |
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | optional | Stripe Tax product codes (see 3.2) |
 | `STRIPE_API_VERSION` | optional | Overrides the Stripe API version the code was written for |
 | `MULTI_REF_PREFIX` | optional, **needed on a second site** | The letters order references start with (default `MA`). Every database starts counting at 1001, and Paper and Stripe Tax refuse a reference they have seen. A preview site that talks to the same Paper or the same Stripe account must use other letters, for example `MT`. |
@@ -776,7 +787,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 354 of 354 in 26 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 358 of 358 in 27 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1389,7 +1400,7 @@ Each has my recommendation and what happens if nobody answers.
 | D1 | A FedEx piñata to a PO box goes by USPS Priority. Keep charging the FedEx price? (yes / charge the USPS price / charge a Priority price you set) | **Yes**, keep the FedEx price (no price change in the middle of a cart; revisit once real Priority label costs are known) | The FedEx price is charged |
 | D2 | No guaranteed-date fee on a piñata that goes by Priority? (yes / no, refuse the cart instead) | **Yes** | The fee is not charged |
 | D3 | While Paper can't be reached, group checkout is closed (nothing charged). Keep that? (yes / no, take payment and send later) | **Yes** | Group checkout stays closed while Paper is down |
-| D4 | Discount codes on group orders: wait until the hub states each code's restrictions (3.4)? (yes / turn on group orders without codes for now) | **Turn on without codes for now**; codes start working by themselves once the hub sends the fields | Codes are refused on group orders, with a plain message |
+| D4 | Discount codes on group orders: switch them on at launch by setting `HUB_DISCOUNT_TOKEN` on both the hub and the builder (13.5, steps 4c–4d)? (yes / launch without codes) | **Yes.** The hub now states each code's limits (3.4). Codes limited to some customers or products, and once-per-customer codes the hub can't check (older than 59 days, unless its Shopify app has `read_all_orders`), are refused on group orders with a plain message | Without the two settings, every code is refused on group orders, with a plain message |
 | D5 | How long to keep paid group orders' recipient names, addresses and messages? (1 year / 2 years / keep) | **2 years**, then a person deletes them (no automatic deletion is built) | Kept with no end date |
 | D6 | Turn off slow payment methods (bank debits, bank transfers) for this checkout? (yes / no) | **Yes** | They stay on; a late payment is flagged for staff |
 | D7 | Go live while the hub's revenue, COGS and review emails don't count group orders (section 5)? Stock **is** counted once both the hub and Paper have their units link switched on (13.5, steps 4a–4b). (yes / wait for the hub) | **Yes for a soft launch**; the rest of the hub work follows | Nothing blocks launch; revenue, COGS and review emails for group orders are simply missing |
@@ -1453,6 +1464,7 @@ Set at `https://vercel.com/better-than-a-letter/<project>/settings/environment-v
 | `MULTI_RECEIPT_REPLY_TO` | optional | optional | Where buyers' replies should go | no |
 | `MULTI_STAFF_KEY` | yes | yes | A passphrase of 12+ characters for the staff page; make a different one per environment | **Secret** |
 | `MULTI_ALERT_EMAIL` | yes | yes | D8 | no |
+| `HUB_DISCOUNT_TOKEN` | yes | yes | The same value as the **hub's** `HUB_DISCOUNT_TOKEN` (made at 13.5, step 4c) | **Secret** |
 | `MULTI_REF_PREFIX` | **yes: `MT`** | leave unset (`MA`) | Preview must use other letters, or its order numbers collide with production's in Paper and Stripe Tax | no |
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | only if D9 gave codes | same | The accountant | no |
 | `CRON_SECRET` | already set | already set | Unchanged | **Secret** |
@@ -1499,6 +1511,11 @@ Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper 
    hub's stock count for group orders.)
 4b. In the **Paper** project, set `HUB_PAPER_UNITS_TOKEN` to the **same value** (Production).
    Redeploy Paper.
+4c. (D4) Make a fourth secret the same way. In the **hub's** Vercel project, set
+   `HUB_DISCOUNT_TOKEN` to it (Production and Preview). Redeploy the hub. (The hub's own
+   runbook calls this its step 5.)
+4d. Keep that value for the builder's `HUB_DISCOUNT_TOKEN` (13.3); it is set with the
+   builder's other settings at step 9 (Preview) and step 15 (Production).
 5. In Paper: **Settings → Buying labels → "Phone on a FedEx label when the recipient has
    none"**: enter the company's phone number. (Without it, FedEx labels carry no company
    number, and the staff alert address gets a daily reminder.)
@@ -1552,7 +1569,10 @@ Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper 
    several people?"**.
 2. On `/send`, add a second piñata, give it a PO box address, and check the pop-up opens and
    names that person. Press **OK, ship by USPS Priority**.
-3. Pay with Stripe's test card `4242 4242 4242 4242`.
+3. Type a current discount code that is for everyone and every product: it must show its
+   saving. (A code limited to some customers or products must say it can't be used on a
+   group order.)
+3a. Pay with Stripe's test card `4242 4242 4242 4242`.
 4. Check: the confirmation page shows both piñatas, the receipt email arrives (with the
    Priority line), and the staff page shows the order **sent to Paper** with order number
    starting `MT-`.
