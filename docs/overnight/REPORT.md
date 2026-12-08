@@ -21,6 +21,9 @@ always goes through Shopify checkout exactly as now, switch on or off. If a buye
 group page ends up with only one piñata, the page sends it to the regular checkout; the group
 checkout refuses a one-piñata cart.
 
+**To turn it on: section 13, the turn-on runbook**, one action per step, with the owner
+decisions still needed at its top.
+
 **Before anything else: the live tests in section 10.** Nothing in this work has run against
 a real Stripe or a real Paper Next. Stripe, Paper, the hub and the mailer were replaced by
 stand-ins in the tests. Do not switch this on for shoppers until every step of section 10 has
@@ -1320,3 +1323,222 @@ document lands, check it against `handleCarrierChanged` in `src/lib/multi/paper-
 | The switch and settings | `src/lib/multi/config.ts` |
 | Database | `migrations/0001_multi_address.sql`, `scripts/migrate.mjs` |
 | Tests | `tests/multi/`, fakes in `tests/helpers/multi.ts` |
+
+## 13. Turn-on runbook
+
+Follow this from top to bottom. Each numbered line is one action. **Nothing here has been
+done.** Nothing was deployed or merged, and no live service was touched. Group orders go live
+**after** the hub and Paper. Section 10's checks are folded into the smoke tests below.
+
+Words used below:
+- **Builder project**: the Vercel project that serves builder.pinatagrams.com, in the team
+  `better-than-a-letter`. Its settings page is
+  `https://vercel.com/better-than-a-letter/<project>/settings/environment-variables`, where
+  `<project>` is the project's name in Vercel (probably `builder-pinatagrams`; check the
+  team's project list at `https://vercel.com/better-than-a-letter`).
+- **Paper project**: Paper Next's Vercel project, same team.
+- **Redeploy**: on the project's **Deployments** page, open the newest deployment of that
+  environment, press **⋯ → Redeploy**. A changed setting only takes effect after this.
+
+### 13.1 Owner decisions still needed
+
+Each has my recommendation and what happens if nobody answers.
+
+| # | Question | Recommended | If not answered |
+|---|---|---|---|
+| D1 | A FedEx piñata to a PO box goes by USPS Priority. Keep charging the FedEx price? (yes / charge the USPS price / charge a Priority price you set) | **Yes**, keep the FedEx price (no price change in the middle of a cart; revisit once real Priority label costs are known) | The FedEx price is charged |
+| D2 | No guaranteed-date fee on a piñata that goes by Priority? (yes / no, refuse the cart instead) | **Yes** | The fee is not charged |
+| D3 | While Paper can't be reached, group checkout is closed (nothing charged). Keep that? (yes / no, take payment and send later) | **Yes** | Group checkout stays closed while Paper is down |
+| D4 | Discount codes on group orders: wait until the hub states each code's restrictions (3.4)? (yes / turn on group orders without codes for now) | **Turn on without codes for now**; codes start working by themselves once the hub sends the fields | Codes are refused on group orders, with a plain message |
+| D5 | How long to keep paid group orders' recipient names, addresses and messages? (1 year / 2 years / keep) | **2 years**, then a person deletes them (no automatic deletion is built) | Kept with no end date |
+| D6 | Turn off slow payment methods (bank debits, bank transfers) for this checkout? (yes / no) | **Yes** | They stay on; a late payment is flagged for staff |
+| D7 | Go live while hub revenue, channel, stock, COGS and review emails don't count group orders (section 5)? (yes / wait for the hub) | **Yes for a soft launch**; hub work follows | Nothing blocks launch; those numbers are simply missing |
+| D8 | Which email address gets the daily "needs a person" alerts? (pick one) | A shared inbox that someone reads daily | No alerts are sent (`MULTI_ALERT_EMAIL` empty) |
+| D9 | Are the Stripe Tax product codes right for a candy-filled piñata (3.2)? (yes / accountant gives codes) | **Ask the accountant** before going live | Stripe's general goods code is used |
+
+### 13.2 Accounts and services
+
+1. **Vercel**: the builder project and the Paper project, team `better-than-a-letter`.
+   Nothing new to create.
+2. **Database (new)**: open `https://console.neon.tech/app/projects`, press **New project**,
+   name it `builder` (region nearest the Vercel functions, usually US East). Its SQL editor is
+   then `https://console.neon.tech/app/projects/<project-id>/sql-editor`.
+3. **Database for previews**: in that Neon project open **Branches**, press **Create
+   branch**, name it `preview`. Previews use this branch's connection string, never the main
+   one.
+4. **Stripe, Tax**: open `https://dashboard.stripe.com/settings/tax` (with **Test mode** on
+   for the preview; again with it off at 13.5 step 18). Switch Stripe Tax on,
+   set the origin address (the workshop), and add a registration for each state where
+   Shopify collects tax today (copy Shopify's list: Shopify admin → **Settings → Taxes and
+   duties**).
+5. **Stripe, payment methods (D6)**: open `https://dashboard.stripe.com/settings/payment_methods`
+   and switch off ACH Direct Debit and bank transfers.
+6. **Stripe, test webhook**: open `https://dashboard.stripe.com/test/webhooks`, press **Add
+   endpoint**, URL `https://<preview-address>/api/webhooks/stripe` (the preview deployment
+   from 13.5, step 9), and select these events: `checkout.session.completed`,
+   `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`,
+   `checkout.session.expired`, `charge.refunded`, `refund.updated`, `refund.failed`,
+   `charge.dispute.created`. Press **Add endpoint**, then **Reveal** the signing secret
+   (this is the preview's `STRIPE_WEBHOOK_SECRET`).
+7. **Stripe, live webhook** (only at 13.5, step 19): open
+   `https://dashboard.stripe.com/webhooks`, press **Add endpoint**, URL
+   `https://builder.pinatagrams.com/api/webhooks/stripe`, same eight events, and reveal its
+   signing secret (production's `STRIPE_WEBHOOK_SECRET`).
+8. **Stripe, keys**: the test secret key at `https://dashboard.stripe.com/test/apikeys`, the
+   live secret key at `https://dashboard.stripe.com/apikeys`.
+9. **Resend**: open `https://resend.com/domains` and check `pinatagrams.com` (or the domain
+   you send from) shows **Verified**. Then open `https://resend.com/api-keys` and create a key
+   named `builder group orders` with **Sending access**.
+10. **Shopify**: nothing to change. Check that the Custom Built product still has a variant
+    for every body (SKUs `CUSTOM-…`): Shopify admin → **Products** → the Custom Built
+    product → **Variants**. The hub's test pins the same list.
+11. **The hub**: nothing to set in the builder. The hub must be deployed first (13.5).
+
+### 13.3 Environment variables (builder project)
+
+Set at `https://vercel.com/better-than-a-letter/<project>/settings/environment-variables`.
+**No values are written here.** "Preview" means the Preview environment, used for the tests in
+13.5. "Production" means builder.pinatagrams.com.
+
+| Name | Preview | Production | Where the value comes from | Secret? |
+|---|---|---|---|---|
+| `BUILDER_DATABASE_URL` | yes | yes | Neon → the project (Preview: the `preview` branch) → **Connect** → the **pooled** connection string | **Secret** |
+| `STRIPE_SECRET_KEY` | yes (test key) | yes (live key) | 13.2 step 8 | **Secret** |
+| `STRIPE_WEBHOOK_SECRET` | yes (test endpoint's) | yes (live endpoint's) | 13.2 steps 6 and 7 | **Secret** |
+| `PAPER_INTAKE_URL` | yes | yes | Paper's address, with no path (e.g. its production domain) | no |
+| `PAPER_INTAKE_SECRET` | yes | yes | Make it once: run `openssl rand -hex 32` on any computer. The **same value** goes in Paper's `PAPER_INTAKE_ORDERS_TOKEN` | **Secret** |
+| `PAPER_NOTIFY_SECRET` | yes | yes | Make a second one the same way. The same value goes in Paper's `PAPER_NOTIFY_SECRET_BUILDER_MULTI` | **Secret** |
+| `RESEND_API_KEY` | yes | yes | 13.2 step 9 | **Secret** |
+| `MULTI_RECEIPT_FROM` | yes | yes | An address on the verified domain, e.g. "Piñatagrams <orders@…>" | no |
+| `MULTI_RECEIPT_REPLY_TO` | optional | optional | Where buyers' replies should go | no |
+| `MULTI_STAFF_KEY` | yes | yes | A passphrase of 12+ characters for the staff page; make a different one per environment | **Secret** |
+| `MULTI_ALERT_EMAIL` | yes | yes | D8 | no |
+| `MULTI_REF_PREFIX` | **yes: `MT`** | leave unset (`MA`) | Preview must use other letters, or its order numbers collide with production's in Paper and Stripe Tax | no |
+| `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | only if D9 gave codes | same | The accountant | no |
+| `CRON_SECRET` | already set | already set | Unchanged | **Secret** |
+| `MULTI_ADDRESS_CHECKOUT` | **`on`** at 13.5 step 9 | **`on`** only at 13.5 step 24 | The switch | no |
+
+Not needed: `STRIPE_API_VERSION`, `MULTI_TAX_PREVIEWS_PER_HOUR`, `MULTI_ART_CDN_PREFIX`
+(leave unset). No Shopify credentials are needed by this feature.
+
+**Paper project** (its own settings page, same form of link): `PAPER_INTAKE_ORDERS_TOKEN` and
+`PAPER_NOTIFY_SECRET_BUILDER_MULTI`, the same two values as above, Production and Preview.
+Both are secrets.
+
+### 13.4 Database changes
+
+Builder: **one file, `migrations/0001_multi_address.sql`.** It does **not** run on deploy.
+Run it by hand, once per database (the `preview` branch, then the main branch). Two ways:
+
+- **Paste-ready**: open the file in GitHub, copy all of it, open
+  `https://console.neon.tech/app/projects/<project-id>/sql-editor`, choose the branch at the
+  top, paste and press **Run**. It only creates new tables and one sequence, and is safe to
+  run twice.
+- **Or** from a computer with this repository: `BUILDER_DATABASE_URL=<that branch's string>
+  npm run db:migrate`. This also checks the columns afterwards and must end with
+  "schema check … ok".
+
+Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper side
+(`docs/overnight/intake-orders.md`, "Setting it up"). The hub: whatever its branch says.
+
+### 13.5 Order of operations
+
+**Stage 1: the hub and Paper first (the builder is untouched)**
+
+1. Deploy the hub branch that adds `sku` and `inventory` to the catalog (`d876f0e`).
+2. Open `<hub address>/api/public/catalog` (the hub's address is the builder's
+   `NEXT_PUBLIC_HUB_URL` setting) and check every `bodyStyles` entry has a `sku` starting
+   `CUSTOM-`.
+3. Deploy Paper with the intake work and apply its migration (Paper's own steps).
+4. Make the two secrets (13.3) and set them in the Paper project, Production and Preview.
+   Redeploy Paper.
+5. In Paper: **Settings → Buying labels → "Phone on a FedEx label when the recipient has
+   none"**: enter the company's phone number. (Without it, group orders offer no FedEx.)
+6. In Paper: **Settings → Shipping options**: check there is a row whose title starts "USPS
+   Priority Mail" that buys a Priority label. Add one if not.
+7. Leave Paper's **Settings → Orders from other apps** switched **off** for now.
+
+**Stage 2: the builder on a preview (Stripe test mode)**
+
+8. Do 13.2 steps 2–4 (Stripe Tax in **test mode**), 8 (test key) and 9, and 13.4 for the
+   `preview` branch.
+9. Merge nothing yet. In the builder project, set every **Preview** row of 13.3, with
+   `MULTI_ADDRESS_CHECKOUT` = `on` and `MULTI_REF_PREFIX` = `MT`. Push or redeploy this branch
+   (`claude/affectionate-volta-0ef7yg`) so a preview deployment exists, and note its address.
+10. Finish 13.2 step 6 with that address. Put the signing secret in the Preview
+    `STRIPE_WEBHOOK_SECRET`. Redeploy the preview.
+11. In Paper: **Settings → Orders from other apps**: save the notify address
+    `https://<preview-address>/api/webhooks/paper`, then switch the feature **on**.
+12. Smoke test A (13.6).
+
+**Stage 3: production with the switch off**
+
+13. Owner answers D1–D9.
+14. Run 13.4 on the **main** Neon branch.
+15. Set every **Production** row of 13.3 **except** `MULTI_ADDRESS_CHECKOUT` (leave it
+    unset) and `STRIPE_WEBHOOK_SECRET` (next step).
+16. Merge the branch into `main` (a person does this; the build deploys production).
+17. Smoke test B (13.6): the switch is off, so nothing must have changed for shoppers.
+
+**Stage 4: live**
+
+18. Do 13.2 step 5 (D6) and check the live Stripe Tax registrations match Shopify's.
+19. Do 13.2 step 7 and put the live signing secret in the Production
+    `STRIPE_WEBHOOK_SECRET`.
+20. In Paper: **Settings → Orders from other apps**: change the notify address to
+    `https://builder.pinatagrams.com/api/webhooks/paper`.
+21. In Paper: **Settings → Buying labels**: check real label buying is allowed.
+22. Redeploy builder production.
+23. Open `https://builder.pinatagrams.com/staff/multi`, sign in with the staff key. The page
+    must list **no missing settings**.
+24. Set Production `MULTI_ADDRESS_CHECKOUT` = `on`.
+25. Redeploy builder production.
+26. Smoke test C (13.6).
+27. After a week with no surprises: delete the two old SKU fallbacks (section 10, item 26).
+
+### 13.6 Smoke tests and rollback
+
+**Smoke test A: preview, Stripe test mode (after step 12)**
+
+1. On the preview address, design a piñata, and on the last step choose **"Sending to
+   several people?"**.
+2. On `/send`, add a second piñata, give it a PO box address, and check the pop-up opens and
+   names that person. Press **OK, ship by USPS Priority**.
+3. Pay with Stripe's test card `4242 4242 4242 4242`.
+4. Check: the confirmation page shows both piñatas, the receipt email arrives (with the
+   Priority line), and the staff page shows the order **sent to Paper** with order number
+   starting `MT-`.
+5. In Paper, find the `MT-` order: two piñatas, one FedEx and one USPS Priority.
+6. On the staff page, refund **both** piñatas. Check the refund email arrives, Stripe (test)
+   shows the refunds, and **Paper shows both piñatas cancelled**. (A preview is not
+   production, so a test payment *is* sent to Paper. Cancel it straight away.)
+7. Rollback for stage 2: in Paper, switch **Orders from other apps** off. Remove the Preview
+   `MULTI_ADDRESS_CHECKOUT` and redeploy the preview.
+
+**Smoke test B: production, switch off (after step 17)**
+
+1. Open `https://builder.pinatagrams.com/send`: it must say "not found".
+2. Place a normal one-person order through Shopify checkout as today (and cancel it in
+   Shopify if you don't want it). It must behave exactly as before.
+3. Rollback for stage 3: revert the merge on `main` (a person does this), or leave it
+   merged. With the switch off, shoppers see nothing new.
+
+**Smoke test C: production, live (after step 26), one real low-value order**
+
+1. Order two of the cheapest piñatas to two of your own addresses (FedEx is fine for both),
+   with a real card.
+2. Check: Stripe (live) shows the payment with tax; the receipt arrives; the staff page shows
+   **sent to Paper** with an `MA-` number; Paper shows the order, two piñatas, the right
+   ship days.
+3. Refund **one** piñata from the staff page. Check: the refund in Stripe, the refund email,
+   and that piñata cancelled in Paper. The other must still be scheduled.
+4. Let the other one ship. Check the "shipped" email arrives with its tracking number.
+5. **Rollback for stage 4, in order of strength:**
+   - Shoppers off, paid orders still finished: remove Production `MULTI_ADDRESS_CHECKOUT`,
+     redeploy. `/send` becomes "not found"; orders already paid are still sent, shipped,
+     emailed and refundable.
+   - Stop sending to Paper as well: in Paper, switch **Orders from other apps** off. Paid
+     orders then wait (the staff page shows them) and go when it is back on.
+   - Everything off: also remove `BUILDER_DATABASE_URL` and `STRIPE_SECRET_KEY`, and
+     redeploy. **Only once no paid order is still open**, or those orders stop being
+     finished.
