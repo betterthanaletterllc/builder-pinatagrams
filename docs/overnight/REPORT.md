@@ -96,8 +96,9 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   the chosen design, and a card that began with the first person's name begins with each
   new person's first name instead. The buyer is asked to check each message.
 - Addresses are checked the same way as today (the same address form and look-up, the same
-  rules on the server: 5-digit ZIP, a real state, no PO boxes by FedEx). A pasted list goes
-  through the same server rules.
+  rules on the server: 5-digit ZIP, a real state). A pasted list goes through the same
+  server rules. **One difference, the owner's decision: a FedEx piñata to a PO box or a
+  military address is not refused here.** It goes by USPS Priority instead (3.10).
 - The price of each piñata comes from **the same price source** as the one-recipient
   checkout: the two share one file of rules (`src/lib/order-core.ts`), so they cannot drift.
 - **The buyer's phone number** is asked for once, next to their email, when any piñata goes
@@ -105,8 +106,8 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   had no phone field since November. The buyer's number goes on every FedEx label. So if
   FedEx has a delivery problem, it contacts the buyer, not the recipient.
 - A few things the workshop could not put a label on are stopped on this page with a plain
-  sentence: an address line over 100 characters, FedEx to a military address ("choose
-  USPS"), FedEx to a PO box (as today), and a Chonky piñata by USPS.
+  sentence: an address line over 100 characters, and a Chonky piñata by USPS (the builder
+  does not sell Chonky today, so that one cannot happen yet).
 - Limit: **20 piñatas** per order. Larger orders are pointed to the corporate page.
 - One piñata per recipient card. Two piñatas for the same person are two cards.
 
@@ -444,6 +445,53 @@ answers 404 for the new pages while the feature is off, and tells browsers not t
 staff pages), and the analytics set-up (it now skips the staff and confirmation pages,
 which did not exist before).
 
+### 3.10 PO boxes and military addresses: USPS Priority instead of FedEx
+
+The owner's decision (passed on 2026-12-08): "if PO boxes are used for it to automatically
+go instead of FedEx by USPS Priority and to alert the sender of the change and why."
+
+**Today.** The one-person checkout refuses a PO box by FedEx ("use a street address or
+choose USPS"). Unchanged: this rule is only in the group-order cart.
+
+**After merge, switch off.** The same as today.
+
+**Switch on.**
+
+- In the group-order cart, a FedEx piñata whose address is a PO box, or a military address
+  (an APO/FPO/DPO city or a military ZIP), **is not refused**. It switches to USPS Priority
+  Mail by itself, and the buyer sees this beside that recipient before paying:
+  "FedEx can't deliver to PO boxes, so this piñata will ship by USPS Priority Mail.
+  Priority isn't a guaranteed delivery date." (For a military address it says "military
+  addresses".) The shipping line reads "USPS Priority Mail".
+- **The price stays what FedEx costs.** No charge changes. **This is the owner's to
+  revisit**: Priority usually costs the business more than First Class and may cost more
+  or less than FedEx.
+- **One price does change: the paid guaranteed date is not charged on a piñata that goes
+  by Priority**, because Priority has no guaranteed date. Selling a guarantee that cannot
+  be kept seemed worse than dropping the fee. If you would rather refuse the cart in that
+  case, it is one line in `src/lib/multi/quote.ts`.
+- Paper receives that piñata with `carrier: "usps"` and the shipping title "USPS Priority
+  Mail — not a guaranteed delivery date" (with " — free shipping" added when a code made
+  its shipping free). The title starts with "USPS", which Paper's table matches.
+- The receipt, the confirmation page and the staff page say "USPS Priority Mail" for that
+  piñata. The receipt and the confirmation page repeat the notice.
+- **When Paper makes the switch after payment** (an address the cart did not recognise as a
+  box), Paper sends a signed `unit.carrier_changed` notice. The builder checks the
+  signature, ignores the same notice twice (by its `eventId`), records the switch, and
+  emails the buyer once for that recipient, with the same explanation ("FedEx can't
+  deliver to this address, …"). If the email fails, Paper is asked to send the notice
+  again. If no notice ever arrives, the daily check sees Paper's status say USPS and does
+  the same. A notice about a piñata the cart had already switched sends nothing (the buyer
+  was told before paying). A switch to anything other than USPS sends the buyer nothing and
+  emails the staff alert address.
+- Database: four new columns on the piñata table (`carrier_changed_at`, `carrier_mail`,
+  `carrier_mail_at`, `carrier_mail_first_at`), in the same migration file.
+
+Known limits: the address form's state list has no military state codes (AA, AE, AP). This
+is the same in the one-person checkout. So a military address reaches the cart as an
+APO/FPO city with a state from the list. The notice's exact shape (`carrier` field) is my
+reading; Paper's updated contract document had not arrived when this was written.
+
 ## 4. What the buyer loses by paying through Stripe instead of Shopify
 
 Only carts with several recipients are affected.
@@ -605,7 +653,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 309 of 309 in 22 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 320 of 320 in 23 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -743,7 +791,7 @@ would have refused the paid order.
 | 45 | A SKU with no spaces | Sent the store's SKU, which has a space for two-word bodies ("CUSTOM-PINK UNICORN") | Sent with a hyphen; see the open question in section 11 |
 | 46 | A body style that names the same body as the SKU | Sent the builder's own short id ("pink-uni") | Sends the body's name ("pink unicorn") |
 | 47 | Address lines of at most 100 characters | Allowed 120 | Stopped on the cart page |
-| 48 | No FedEx to a military address; no Chonky by USPS | Not checked | Stopped on the cart page |
+| 48 | No FedEx to a military address; no Chonky by USPS | Not checked | Chonky by USPS stopped on the cart page. FedEx to a military address or PO box now switches to USPS Priority (the owner's later decision, 3.10) |
 | 49 | ZIP+4 written `12345-6789` | Could send nine digits run together | Sent with the hyphen |
 | 50 | One discount code field, 80 characters at most | Two long codes joined could exceed it | Cut to 80 |
 | 51 | Design files: a real picture, 12 MB at most; an editor design must match its saved fingerprint, or the cart is refused | Trusted the fingerprint the browser sent; allowed 25 MB | Every file is fetched, checked and fingerprinted before payment |
@@ -1025,16 +1073,21 @@ one has passed. Everything up to "Going live" uses **Stripe test mode** and cost
     secret), the staff page must say "CANCELLED in Paper but NOT refunded" and the alert
     address gets an email.
 
+21. **A PO box by FedEx.** In a test order, give one FedEx piñata a PO box address. The
+    cart must show the Priority notice beside it, the price must not change, and Paper must
+    take it as USPS Priority. Then have Paper switch a FedEx piñata by hand (or send its
+    `unit.carrier_changed` notice): the buyer must get one email for that recipient.
+
 **Going live**
 
-21. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
+22. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
     registrations match Shopify's.
-22. Decide what to do about hub revenue, stock and review requests for these orders
+23. Decide what to do about hub revenue, stock and review requests for these orders
     (section 5) **before** real orders arrive, or accept that they will be missing.
-23. Repeat the set-up steps with **live** Stripe keys and the real Paper on production, with
+24. Repeat the set-up steps with **live** Stripe keys and the real Paper on production, with
     the switch still off. Then switch it on, place one real order to yourself at two addresses,
     watch it through to delivery, and refund one of the two.
-24. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
+25. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
     matters, and that email is how you hear about it without opening the staff page.
 
 ## 11. Questions for whoever builds the Paper side

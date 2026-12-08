@@ -117,7 +117,7 @@ describe("pricing a several-recipient cart", () => {
       ok: [],
       usps: ["carrier_unavailable"],
       zip: ["address_invalid"],
-      pobox: ["address_invalid"],
+      pobox: [], // goes by USPS Priority instead (tests/multi/priority.test.ts)
       state: ["address_invalid"],
       soon: ["date_too_soon"],
       stock: ["style_out_of_stock"],

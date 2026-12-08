@@ -1,3 +1,4 @@
+import { carrierLabel } from "./carrier-label";
 import { receiptFrom, receiptReplyTo, resendApiKey } from "./config";
 import type { CartRow, GiftRow } from "./types";
 
@@ -46,7 +47,8 @@ export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string
       `${g.position}. For ${a.name}`,
       `   ${where}`,
       `   ${g.summary.title}`,
-      `   Arrives ${g.summary.arrives} (${g.carrier === "usps" ? "USPS First Class" : "FedEx"})`,
+      `   Arrives ${g.summary.arrives} (${carrierLabel(g.carrier, g.summary)})`,
+      ...(g.summary.notice ? [`   ${g.summary.notice}`] : []),
       ...rows.map((r) => `   ${r.label}: ${usd(r.cents)}`),
       `   Total for this piñata: ${usd(g.total_cents)}`,
       "",
@@ -73,7 +75,7 @@ ${blocks
 <p style="margin:0 0 2px;font-size:16px"><strong>${g.position}. For ${esc(a.name)}</strong></p>
 <p style="margin:0 0 8px;font-size:13px;color:#55607a">${esc(where)}</p>
 <p style="margin:0 0 2px;font-size:14px">${esc(g.summary.title)}</p>
-<p style="margin:0 0 8px;font-size:14px">Arrives ${esc(g.summary.arrives)} · ${g.carrier === "usps" ? "USPS First Class" : "FedEx"}</p>
+<p style="margin:0 0 8px;font-size:14px">Arrives ${esc(g.summary.arrives)} · ${esc(carrierLabel(g.carrier, g.summary))}</p>${g.summary.notice ? `<p style="margin:0 0 8px;font-size:13px;color:#8a4b00">${esc(g.summary.notice)}</p>` : ""}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
 ${rows.map((r) => `<tr><td ${cell}>${esc(r.label)}</td><td ${cell} align="right">${usd(r.cents)}</td></tr>`).join("")}
 <tr><td ${cell}><strong>Total for this piñata</strong></td><td ${cell} align="right"><strong>${usd(g.total_cents)}</strong></td></tr>
@@ -129,6 +131,20 @@ export function shippedEmail(
       .filter((l, i) => l !== "" || i === 4)
       .join("\n"),
     html: `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><h1 style="font-size:22px;margin:0 0 8px">${kind === "replaced" ? "New tracking number" : kind === "added" ? "Your tracking number" : "It's on its way!"}</h1><p style="font-size:15px">${esc(line)}</p><p style="font-size:14px">Expected: ${esc(gift.summary.arrives)}</p>${track ? `<p style="font-size:14px">${esc(track)}</p>` : ""}${url ? `<p style="font-size:15px"><a href="${esc(url)}" style="color:#3b4cca">Track this piñata</a></p>` : ""}<p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+  };
+}
+
+/** Paper moved a FedEx piñata to USPS Priority after payment (a PO box or
+ *  military address FedEx can't reach): tell the buyer, once, why. */
+export function carrierChangedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
+  const a = { name: oneLine(gift.recipient.name), city: oneLine(gift.recipient.city), province: gift.recipient.province };
+  const notice = gift.summary.notice ?? "";
+  const subject = `Your piñata for ${a.name} will ship by USPS Priority Mail`;
+  const line = `The piñata for ${a.name} in ${a.city}, ${a.province} will ship by USPS Priority Mail instead of FedEx.`;
+  return {
+    subject,
+    text: [line, notice, "", `Order reference: ${cart.ref} (${gift.ref})`].join("\n"),
+    html: `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><h1 style="font-size:22px;margin:0 0 8px">A change to how one piñata travels</h1><p style="font-size:15px">${esc(line)}</p><p style="font-size:15px">${esc(notice)}</p><p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
   };
 }
 

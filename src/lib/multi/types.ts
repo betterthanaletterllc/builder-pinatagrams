@@ -70,6 +70,9 @@ export type GiftQuote = {
   taxCents: number | null;
   taxLabel: string;
   totalCents: number | null;
+  /** Something the buyer must know about this piñata (e.g. it goes by USPS
+   *  Priority because FedEx can't deliver to its address). "" = nothing. */
+  notice: string;
 };
 
 export type CartQuote = {
@@ -150,6 +153,10 @@ export type GiftSummary = {
   discountLabel: string;
   taxLabel: string;
   message: string;
+  /** How it travels, in words, when not the plain carrier ("USPS Priority Mail"). */
+  carrierLabel?: string;
+  /** What the buyer was told about how it travels. */
+  notice?: string;
 };
 
 export type GiftRow = {
@@ -180,6 +187,10 @@ export type GiftRow = {
   tracking_url: string | null;
   shipped_at: Date | null;
   shipped_mail: "none" | "sending" | "sent" | "failed";
+  carrier_changed_at: string | null;
+  carrier_mail: "none" | "sending" | "sent" | "failed";
+  carrier_mail_at: string | null;
+  carrier_mail_first_at: string | null;
   shipped_mails: number;
   mailed_tracking: string | null;
   shipped_mail_first_at: Date | string | null;

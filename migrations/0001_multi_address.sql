@@ -92,6 +92,10 @@ create table if not exists builder_multi_gifts (
   shipped_mail_first_at timestamptz,               -- first try of the shipped email now owed (same key from then on)
   shipped_mail_hold   text,                        -- set: not sent automatically any more; staff decide
   shipped_mail_resends integer not null default 0, -- deliberate re-sends by staff (each gets a new key)
+  carrier_changed_at  timestamptz,                 -- Paper moved it from FedEx to USPS Priority after payment
+  carrier_mail        text not null default 'none' check (carrier_mail in ('none', 'sending', 'sent', 'failed')),
+  carrier_mail_at     timestamptz,
+  carrier_mail_first_at timestamptz,               -- first try of that email (same key from then on)
   tax_txn_status      text not null default 'none' check (tax_txn_status in ('none', 'recorded', 'failed')),
   tax_txn_attempts    integer not null default 0,
   tax_txn_claimed_at  timestamptz,

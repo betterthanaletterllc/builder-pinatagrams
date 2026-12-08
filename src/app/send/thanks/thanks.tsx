@@ -144,6 +144,7 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
             <br />
             Arrives {g.arrives} · {g.carrier}
           </p>
+          {g.notice && <p className={s.notice}>{g.notice}</p>}
           {paid && (
             <p className={s.giftMeta}>
               {g.refunded ? (

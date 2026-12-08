@@ -1,0 +1,239 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PGlite } from "@electric-sql/pglite";
+import { startMultiCheckout } from "@/lib/multi/checkout";
+import type { Db } from "@/lib/multi/db";
+import type { PaperNotice } from "@/lib/multi/paper";
+import { intakeProblem } from "@/lib/multi/paper-contract";
+import { handlePaperNotice } from "@/lib/multi/paper-notice";
+import { loadWorld, quoteCart } from "@/lib/multi/quote";
+import { recordPayment, settleCart } from "@/lib/multi/settle";
+import { staffCart } from "@/lib/multi/staff-view";
+import { cartStatus } from "@/lib/multi/status";
+import { cartById, giftsOf } from "@/lib/multi/store";
+import { sweep } from "@/lib/multi/sweep";
+import type { CartRow, GiftInput } from "@/lib/multi/types";
+import { ADDRESS_A, ADDRESS_B, NOW } from "../helpers/fixtures";
+import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
+
+/**
+ * The owner's rule (2026-12-08): FedEx can't deliver to a PO box or a
+ * military address. Such a piñata is not refused: it goes by USPS Priority
+ * Mail at the price the buyer chose, and the buyer is told why — beside that
+ * recipient before paying, or by email when Paper makes the switch after.
+ * (Made-up addresses only.)
+ */
+
+let db: Db;
+let pg: PGlite;
+let f: Fakes;
+beforeAll(async () => {
+  ({ db, pg } = await freshDb());
+});
+beforeEach(async () => {
+  await wipe(pg);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  f = await install();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const HOST = "builder.pinatagrams.com";
+const PO_BOX = { ...ADDRESS_A, address1: "PO Box 12" };
+// The address form's state list has no AA/AE/AP (shared with the one-person
+// checkout), so a military address reaches the cart as an APO/FPO city.
+const MILITARY = { ...ADDRESS_A, address1: "Unit 2050", city: "APO", zip: "09021" };
+const PO_NOTICE =
+  "FedEx can't deliver to PO boxes, so this piñata will ship by USPS Priority Mail. Priority isn't a guaranteed delivery date.";
+
+async function quoteOne(g: GiftInput) {
+  const w = await loadWorld(HOST, null);
+  if ("error" in w) throw new Error(w.error);
+  return (await quoteCart([g], w, null)).quote.gifts[0];
+}
+
+async function paidCart(first: GiftInput = gift({ id: "a" })) {
+  const r = await startMultiCheckout(db, {
+    gifts: [first, gift({ id: "b", address: ADDRESS_B })],
+    email: "buyer@example.com",
+    phone: "512-555-0100",
+    clientKey: clientKey(),
+    expectedTotalCents: 4871 + 4499,
+    reqHost: HOST,
+    origin: `https://${HOST}`,
+    flow: "v2",
+    previewVariant: null,
+  });
+  if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+  let cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+  f.stripe.pay(cart.stripe_session_id!);
+  await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+  await settleCart(db, cart.id);
+  cart = (await cartById(db, cart.id))!;
+  return { cart, token: r.token };
+}
+
+const carrierChanged = (over: Partial<PaperNotice> = {}): PaperNotice => ({
+  event: "unit.carrier_changed",
+  eventId: "evt-carrier-MA-1001-1",
+  reference: "MA-1001",
+  unitRef: "MA-1001-1",
+  carrier: "usps",
+  trackingNumber: "",
+  trackingUrl: "",
+  shippedAt: "",
+  ...over,
+});
+
+describe("before payment: a FedEx piñata to a PO box or military address", () => {
+  it("is not refused: it goes by USPS Priority at the same price, with the owner's notice beside it", async () => {
+    const street = await quoteOne(gift({ id: "a" }));
+    const po = await quoteOne(gift({ id: "a", address: PO_BOX }));
+    expect(po.problems).toEqual([]);
+    expect(po.carrier).toBe("usps");
+    expect(po.notice).toBe(PO_NOTICE);
+    expect(po.rows).toEqual([
+      { label: "Googly piñata", cents: street.rows[0].cents },
+      { label: "USPS Priority Mail", cents: street.rows[1].cents }, // FedEx's price, unchanged
+    ]);
+    expect(po.shippingCents).toBe(street.shippingCents);
+    expect(street.notice).toBe("");
+  });
+
+  it("a military address says so", async () => {
+    const q = await quoteOne(gift({ id: "a", address: MILITARY }));
+    expect(q.problems).toEqual([]);
+    expect(q.notice).toBe(
+      "FedEx can't deliver to military addresses, so this piñata will ship by USPS Priority Mail. Priority isn't a guaranteed delivery date.",
+    );
+  });
+
+  it("a USPS piñata to a PO box is plain USPS — no notice", async () => {
+    f = await install({ variant: "version-b" });
+    const w = await loadWorld("builder2.pinatagrams.com", null);
+    if ("error" in w) throw new Error(w.error);
+    const q = (await quoteCart([gift({ id: "a", carrier: "usps", deliveryDate: "2026-12-15", address: PO_BOX })], w, null)).quote.gifts[0];
+    expect(q.problems).toEqual([]);
+    expect(q.notice).toBe("");
+  });
+
+  // (A Chonky — which only FedEx carries — would still be stopped, but the
+  // builder doesn't sell Chonky at all: lib/hub styleOffered.)
+
+  it("the paid guaranteed date is not charged on a piñata going by Priority (Priority has no guaranteed date)", async () => {
+    f = await install({ variant: "all-in" });
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const { quote } = await quoteCart([gift({ id: "a", guaranteed: true, address: PO_BOX })], w, null);
+    expect(quote.gifts[0].rows.map((r) => r.label)).toEqual(["Googly piñata", "USPS Priority Mail"]);
+    expect(quote.gifts[0].shippingCents).toBe(1000);
+  });
+});
+
+describe("after payment: what Paper, the buyer and staff see", () => {
+  it("Paper gets carrier usps with a USPS Priority title; the receipt, confirmation page and staff page all say Priority and why", async () => {
+    const { cart, token } = await paidCart(gift({ id: "a", address: PO_BOX }));
+    const body = f.paper.intakeCalls[0].body;
+    expect(body.units[0]).toMatchObject({
+      carrier: "usps",
+      shippingTitle: "USPS Priority Mail — not a guaranteed delivery date",
+    });
+    expect(body.units[1]).toMatchObject({ carrier: "fedex" });
+    // within Paper's contract (a PO box by USPS is fine)
+    expect(intakeProblem(body, { key: f.paper.intakeCalls[0].key, today: "2026-12-08", nowMs: NOW.getTime() })).toBeNull();
+
+    const receipt = f.mail.sent[0].mail;
+    expect(receipt.text).toContain("(USPS Priority Mail)");
+    expect(receipt.text).toContain(PO_NOTICE);
+    expect(receipt.html).toContain("USPS Priority Mail");
+
+    const page = (await cartStatus(db, token, { nudge: false }))!;
+    expect(page.gifts[0]).toMatchObject({ carrier: "USPS Priority Mail", notice: PO_NOTICE });
+    expect(page.gifts[1]).toMatchObject({ carrier: "FedEx", notice: "" });
+    expect((await staffCart(db, cart.id))!.gifts[0].summary.carrierLabel).toBe("USPS Priority Mail");
+  });
+
+  it("Paper's carrier_changed notice for a piñata the cart ALREADY switched sends no second explanation", async () => {
+    await paidCart(gift({ id: "a", address: PO_BOX }));
+    const before = f.mail.sent.length;
+    expect(await handlePaperNotice(db, carrierChanged())).toEqual({ status: 200, outcome: "carrier changed" });
+    expect(f.mail.sent.length).toBe(before);
+  });
+});
+
+describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", () => {
+  it("saves the switch and emails the buyer the explanation for THAT recipient, once", async () => {
+    const { cart, token } = await paidCart();
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    expect(await handlePaperNotice(db, carrierChanged())).toEqual({ status: 200, outcome: "carrier changed" });
+
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(a).toMatchObject({ carrier: "usps", carrier_mail: "sent" });
+    expect(a.summary).toMatchObject({ carrierLabel: "USPS Priority Mail" });
+    expect(b).toMatchObject({ carrier: "fedex", carrier_changed_at: null });
+
+    const mails = f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"));
+    expect(mails).toHaveLength(1);
+    expect(mails[0].to).toBe("buyer@example.com");
+    expect(mails[0].key).toBe(`ma-carrier-${a.id}`);
+    expect(mails[0].mail.subject).toBe("Your piñata for Sam Rivera will ship by USPS Priority Mail");
+    // Paper caught something the cart didn't (a street address it knows is a box)
+    expect(mails[0].mail.text).toContain(
+      "FedEx can't deliver to this address, so this piñata will ship by USPS Priority Mail. Priority isn't a guaranteed delivery date.",
+    );
+    expect(mails[0].mail.text).toContain("Order reference: MA-1001 (MA-1001-1)");
+    expect(mails[0].mail.text + mails[0].mail.html).not.toContain("100 Example St");
+
+    // the same notice again (Paper retries), and a second notice: nothing new
+    expect(await handlePaperNotice(db, carrierChanged())).toEqual({ status: 200, outcome: "duplicate" });
+    expect(await handlePaperNotice(db, carrierChanged({ eventId: "evt-other" }))).toEqual({ status: 200, outcome: "carrier changed" });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+
+    const page = (await cartStatus(db, token, { nudge: false }))!;
+    expect(page.gifts[0]).toMatchObject({ carrier: "USPS Priority Mail" });
+    expect(page.gifts[0].notice).toMatch(/USPS Priority Mail/);
+    expect((await staffCart(db, cart.id))!.log.map((l) => l.action)).toEqual(
+      expect.arrayContaining(["carrier_changed", "carrier_email_sent"]),
+    );
+  });
+
+  it("the email fails: Paper is asked to send the notice again, and the retry sends it", async () => {
+    const { cart } = await paidCart();
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    f.mail.fail = "refuse";
+    expect(await handlePaperNotice(db, carrierChanged())).toEqual({ status: 500, outcome: "email pending" });
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ carrier: "usps", carrier_mail: "failed" });
+    f.mail.fail = null;
+    expect(await handlePaperNotice(db, carrierChanged())).toEqual({ status: 200, outcome: "carrier changed" });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+  });
+
+  it("a notice that never arrives: the daily sweep sees Paper's status say USPS and catches up", async () => {
+    const { cart } = await paidCart();
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    await sweep(db);
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ carrier: "usps", carrier_mail: "sent" });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+    await sweep(db);
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+  });
+
+  it("a switch to anything other than USPS: no email to the buyer; staff are told", async () => {
+    const { cart } = await paidCart();
+    expect(await handlePaperNotice(db, carrierChanged({ carrier: "ups" }))).toEqual({ status: 200, outcome: "unexpected carrier" });
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ carrier: "fedex" });
+    expect(f.mail.sent.filter((m) => m.to === "buyer@example.com" && m.key.startsWith("ma-carrier-"))).toHaveLength(0);
+    expect((await staffCart(db, cart.id))!.log.map((l) => l.action)).toContain("carrier_change_unexpected");
+  });
+
+  it("a notice about a cart that isn't ours is acknowledged and ignored", async () => {
+    await paidCart();
+    expect(await handlePaperNotice(db, carrierChanged({ reference: "MA-9999" }))).toEqual({ status: 200, outcome: "not ours" });
+  });
+});

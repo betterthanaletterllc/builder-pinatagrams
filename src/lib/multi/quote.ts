@@ -14,6 +14,7 @@ import {
 } from "../order-core";
 import { validateAddress } from "../../v2/lib/address";
 import { MULTI_MAX_GIFTS } from "./config";
+import { PRIORITY_LABEL, priorityNotice } from "./carrier-label";
 import { fedexCannotDeliver } from "./paper-contract";
 import { applyCodes, type Described, type GiftDiscount } from "./discount";
 import { TaxUnavailable, type TaxAnswer, type TaxRequest } from "./tax";
@@ -53,11 +54,24 @@ export async function loadWorld(
   return { ctx, price, catalog };
 }
 
+/**
+ * The owner's rule (2026-12-08): FedEx can't deliver to a PO box or a
+ * military address, so such a piñata is NOT refused — it ships by USPS
+ * Priority Mail instead, at the price the buyer chose (the owner's to
+ * revisit), and the buyer is told why, beside that recipient, before paying.
+ */
+export { PRIORITY_LABEL, priorityNotice };
+
 /** A gift that passed every check, with its price worked out (no tax yet). */
 export type PricedGift = {
   id: string;
   line: CleanLine;
+  /** How it actually travels ("usps" for a switched FedEx piñata). */
   carrier: Carrier;
+  /** Switched from FedEx to USPS Priority (a PO box or military address). */
+  priority: boolean;
+  /** What the buyer is told about it ("" = nothing). */
+  notice: string;
   unitCents: number;
   merchCents: number;
   shipRateCents: number;
@@ -104,35 +118,39 @@ export function priceGift(
     return { ok: false, id, carrier, problems };
   }
   const line = checked.line;
-  // The form's own checks (5-digit ZIP, a real state, no PO box by FedEx),
-  // here too: a pasted list never went through the form.
-  const addr = validateAddress(line.address, carrier, ctx.uspsOffered);
+  // FedEx to a PO box or military address: goes by USPS Priority instead.
+  const a = line.address;
+  const noFedex = carrier === "fedex" ? fedexCannotDeliver({ ...a, state: a.province }) : null;
+  const priority = noFedex !== null;
+  const travels: Carrier = priority ? "usps" : carrier;
+  // The form's own checks (5-digit ZIP, a real state), here too: a pasted
+  // list never went through the form. (Checked for how it really travels,
+  // so a PO box by Priority is fine.)
+  const addr = validateAddress(line.address, travels, ctx.uspsOffered);
   for (const message of Object.values(addr)) {
     if (message) problems.push({ code: "address_invalid", message });
   }
   // What the workshop could not put a label on (docs/overnight/
   // intake-orders.md) — said here, before anyone pays.
-  const a = line.address;
   if (a.address1.length > 100 || a.address2.length > 100) {
     problems.push({ code: "address_invalid", message: "That address line is too long for a shipping label — shorten it to 100 characters." });
   }
-  if (carrier === "fedex" && fedexCannotDeliver({ ...a, state: a.province }) === "military") {
+  if (travels === "usps" && /chonky/i.test(`${line.styleId} ${line.styleName}`)) {
     problems.push({
-      code: "address_invalid",
-      message: ctx.uspsOffered
-        ? "FedEx can't deliver to a military address — choose USPS for this one."
-        : "FedEx can't deliver to a military address.",
+      code: "carrier_unavailable",
+      message: priority
+        ? "The Chonky piñata can only go by FedEx, and FedEx can't deliver to a PO box or military address — use a street address."
+        : "The Chonky piñata can't go by USPS — choose FedEx.",
     });
-  }
-  if (carrier === "usps" && /chonky/i.test(`${line.styleId} ${line.styleName}`)) {
-    problems.push({ code: "carrier_unavailable", message: "The Chonky piñata can't go by USPS — choose FedEx." });
   }
   if (problems.length) return { ok: false, id, carrier, problems };
 
   const unitCents = lineUnitCents(line, price);
   const addonCents = line.addons.reduce((s, a) => s + a.priceCents, 0);
+  // The price is the one the buyer chose (FedEx), even when it goes by Priority.
   const rate = shipRateCents(carrier, ctx, price);
-  const guarantee = line.guaranteed ? (ctx.guaranteeCents ?? 0) : 0;
+  // Priority has no guaranteed date, so a guarantee can't be sold with it.
+  const guarantee = line.guaranteed && !priority ? (ctx.guaranteeCents ?? 0) : 0;
   const cents = [unitCents, addonCents, rate, guarantee, ...line.addons.map((a) => a.priceCents)];
   if (!cents.every((c) => Number.isInteger(c) && c >= 0)) {
     // A hub number that isn't whole cents must never become a charge.
@@ -146,7 +164,7 @@ export function priceGift(
   const rows: PriceRow[] = [
     { label: `${line.styleName} piñata`, cents: unitCents },
     ...line.addons.map((a) => ({ label: a.label, cents: a.priceCents })),
-    { label: carrier === "usps" ? "USPS First Class" : "FedEx delivery", cents: rate },
+    { label: priority ? PRIORITY_LABEL : carrier === "usps" ? "USPS First Class" : "FedEx delivery", cents: rate },
     ...(guarantee > 0 ? [{ label: "Guaranteed delivery date", cents: guarantee }] : []),
   ];
   return {
@@ -154,7 +172,9 @@ export function priceGift(
     gift: {
       id,
       line,
-      carrier,
+      carrier: travels,
+      priority,
+      notice: noFedex ? priorityNotice(noFedex) : "",
       unitCents,
       merchCents: unitCents + addonCents,
       shipRateCents: rate,
@@ -276,6 +296,7 @@ export async function quoteCart(
         taxCents: null,
         taxLabel: "",
         totalCents: null,
+        notice: "",
       };
     }
     const g = r.gift;
@@ -284,6 +305,7 @@ export async function quoteCart(
       id: g.id,
       title: g.line.title,
       carrier: g.carrier,
+      notice: g.notice,
       arrives: g.arrives,
       rows: g.rows,
       merchCents: g.merchCents,

@@ -84,6 +84,14 @@
   color: #9a3412;
   font-weight: 600;
 }
+.notice {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: #7c4a03;
+  background: #fff7e6;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
 .edit {
   margin-top: 12px;
   padding-top: 12px;

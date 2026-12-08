@@ -14,7 +14,17 @@ import { artHash } from "./art-hash";
 import { refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
-import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
+import { carrierLabel } from "./carrier-label";
+import {
+  giftsProblem,
+  loadWorld,
+  PRIORITY_LABEL,
+  quoteCart,
+  taxRequest,
+  TaxUnavailable,
+  type PricedGift,
+  type World,
+} from "./quote";
 import { intakeProblem, unitProblem } from "./paper-contract";
 import { phoneOk } from "./phone";
 import { oneLine } from "./receipt";
@@ -128,7 +138,7 @@ export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["ite
   const items: SessionInput["items"] = gifts.map((g) => ({
     name: oneLine(`Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`).slice(0, 200),
     description: `${g.summary.title} · arrives ${g.summary.arrives} · ${
-      g.carrier === "usps" ? "USPS First Class" : "FedEx"
+      carrierLabel(g.carrier, g.summary)
     }${g.discount_cents > 0 ? ` · ${g.summary.discountLabel || "discount"} applied` : ""}`.slice(0, 400),
     cents: g.merch_cents + g.shipping_cents - g.discount_cents,
   }));
@@ -208,7 +218,12 @@ export function paperUnit(o: {
     requestedDate: l.deliveryDate,
     carrier: gift.carrier,
     // The same titles Shopify orders carry: Paper reads the speed off them.
-    shippingTitle: shippingTitle({
+    // A FedEx piñata switched to Priority (PO box / military) says so.
+    shippingTitle: gift.priority
+      ? `USPS Priority Mail — not a guaranteed delivery date${
+          gift.shippingCents > 0 && off.shippingCents === gift.shippingCents ? " — free shipping" : ""
+        }`
+      : shippingTitle({
       carrier: gift.carrier,
       guaranteeCents: o.world.ctx.guaranteeCents,
       guaranteedUnits: l.guaranteed ? 1 : 0,
@@ -690,6 +705,7 @@ export async function startMultiCheckout(
           discountLabel: off.totalCents > 0 ? discountLabel : "",
           taxLabel: tax.label,
           message: gift.line.message,
+          ...(gift.priority ? { carrierLabel: PRIORITY_LABEL, notice: gift.notice } : {}),
         };
         await tx.query(
           `insert into builder_multi_gifts

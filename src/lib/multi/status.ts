@@ -1,3 +1,4 @@
+import { carrierLabel } from "./carrier-label";
 import type { Db } from "./db";
 import { checkPayment, settleCart } from "./settle";
 import { cartByToken, giftsOf } from "./store";
@@ -30,6 +31,8 @@ export type PublicGift = {
   trackingNumber: string | null;
   trackingUrl: string | null;
   refunded: boolean;
+  /** What the buyer was told about how it travels ("" = nothing). */
+  notice: string;
 };
 
 export type PublicCart = {
@@ -70,7 +73,8 @@ export function publicCart(cart: CartRow, gifts: GiftRow[]): PublicCart {
       where: `${g.recipient.city}, ${g.recipient.province}`,
       title: g.summary.title,
       arrives: g.summary.arrives,
-      carrier: g.carrier === "usps" ? "USPS First Class" : "FedEx",
+      carrier: carrierLabel(g.carrier, g.summary),
+      notice: g.summary.notice ?? "",
       rows: g.summary.rows,
       discountCents: g.discount_cents,
       discountLabel: g.summary.discountLabel,

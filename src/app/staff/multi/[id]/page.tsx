@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { formatCents } from "@/lib/hub";
 import { getDb } from "@/lib/multi/db";
+import { carrierLabel } from "@/lib/multi/carrier-label";
 import { staffCart } from "@/lib/multi/staff-view";
 import type { GiftRow } from "@/lib/multi/types";
 import { StaffGate } from "../gate";
@@ -132,7 +133,7 @@ async function Detail({ id }: { id: string }) {
             <p className={s.small} style={{ margin: "0 0 6px" }}>
               {a.address1}
               {a.address2 ? `, ${a.address2}` : ""}, {a.city}, {a.province} {a.zip} · {g.summary.title} · arrives{" "}
-              {g.summary.arrives} · {g.carrier === "usps" ? "USPS First Class" : "FedEx"} · tag <code>{g.ref}</code>
+              {g.summary.arrives} · {carrierLabel(g.carrier, g.summary)} · tag <code>{g.ref}</code>
             </p>
             <p style={{ margin: "0 0 4px" }}>
               {cart.fulfillment === "shopify" ? "Shopify order" : "Workshop (Paper)"}:{" "}

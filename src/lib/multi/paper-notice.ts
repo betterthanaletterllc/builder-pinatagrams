@@ -1,8 +1,10 @@
 import { alertStaff, staffUrl } from "./alert";
 import { KEY_MEMORY_MS } from "./settle";
 import type { Db } from "./db";
+import { PRIORITY_LABEL, priorityNotice } from "./carrier-label";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
-import { mail, shippedEmail } from "./receipt";
+import { fedexCannotDeliver } from "./paper-contract";
+import { carrierChangedEmail, mail, shippedEmail } from "./receipt";
 import { cartById, giftsOf, logEvent, nowIso } from "./store";
 import type { CartRow, GiftRow } from "./types";
 
@@ -151,6 +153,81 @@ async function notePaperStatus(db: Db, cart: CartRow, gift: GiftRow, status: str
  * Make one piñata agree with what Paper says about it now, then send any
  * email that is due. Returns what was found.
  */
+/* --- Paper moved a FedEx piñata to USPS Priority ------------------------------ */
+
+/**
+ * The owner's rule (2026-12-08): FedEx can't reach a PO box or a military
+ * address, so Paper ships such a piñata by USPS Priority Mail and says so
+ * ("unit.carrier_changed"). The cart page already switches the ones it can
+ * see before payment; this is for the ones Paper catches after. Saved on the
+ * gift (so the confirmation page and staff page say Priority) and the buyer
+ * gets ONE email for that recipient. Returns false only when that email is
+ * still owed (it is tried again by the next notice or the daily sweep).
+ */
+export async function noteCarrierChange(db: Db, cart: CartRow, gift: GiftRow): Promise<boolean> {
+  let row = gift;
+  if (gift.carrier === "fedex") {
+    const a = gift.recipient;
+    const why = fedexCannotDeliver({ ...a, state: a.province }) ?? "other";
+    const switched = await db.query<GiftRow>(
+      `update builder_multi_gifts
+          set carrier = 'usps', carrier_changed_at = $2, updated_at = $2,
+              summary = summary || $3::jsonb
+        where id = $1 and carrier = 'fedex'
+        returning *`,
+      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why) })],
+    );
+    if (switched.rows[0]) {
+      row = switched.rows[0];
+      await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_changed", detail: { to: "usps", why } });
+    } else {
+      row = (await giftsOf(db, cart.id)).find((g) => g.id === gift.id) ?? gift;
+    }
+  }
+  // Told before payment (the cart switched it) or told already: nothing to send.
+  if (!row.carrier_changed_at || row.carrier_mail === "sent") return true;
+  if (row.order_status === "canceled" || row.refund_status === "refunded") return true;
+  const now = nowIso();
+  // Same rule as every other email: one key, and only within the mailer's
+  // memory. Past that, a person is told and the builder stops trying
+  // ('sent' here means "no longer the builder's to send").
+  const held = await db.query(
+    `update builder_multi_gifts set carrier_mail = 'sent', updated_at = $3
+      where id = $1 and carrier_mail in ('sending', 'failed') and carrier_mail_first_at < $2::timestamptz
+      returning id`,
+    [row.id, new Date(Date.now() - KEY_MEMORY_MS).toISOString(), now],
+  );
+  if (held.rows[0]) {
+    await alertStaff(`ma-carrier-mail-${row.id}`, `Group order ${cart.ref}: Priority email may not have gone`, [
+      `Paper moved piñata ${row.ref} from FedEx to USPS Priority, and the builder couldn't tell whether the email telling the buyer went out.`,
+      `Check the mailer's log and, if needed, write to the buyer yourself: ${staffUrl(cart.host, cart.id)}`,
+    ]);
+    await logEvent(db, { cartId: cart.id, giftId: row.id, actor: "system", action: "carrier_email_unclear" });
+    return true;
+  }
+  const claim = await db.query<GiftRow>(
+    `update builder_multi_gifts
+        set carrier_mail = 'sending', carrier_mail_at = $2, updated_at = $2,
+            carrier_mail_first_at = coalesce(carrier_mail_first_at, $2)
+      where id = $1 and (carrier_mail in ('none', 'failed')
+                         or (carrier_mail = 'sending' and carrier_mail_at < $3::timestamptz))
+      returning *`,
+    [row.id, now, new Date(Date.now() - 10 * 60_000).toISOString()],
+  );
+  const mine = claim.rows[0];
+  if (!mine) return false;
+  try {
+    await mail().send(cart.buyer_email, carrierChangedEmail(cart, mine), `ma-carrier-${mine.id}`);
+    await db.query(`update builder_multi_gifts set carrier_mail = 'sent', carrier_mail_at = $2 where id = $1`, [mine.id, nowIso()]);
+    await logEvent(db, { cartId: cart.id, giftId: mine.id, actor: "system", action: "carrier_email_sent" });
+    return true;
+  } catch (e) {
+    console.error(`multi: Priority email for ${mine.ref} failed: ${e instanceof Error ? e.message : e}`);
+    await db.query(`update builder_multi_gifts set carrier_mail = 'failed', carrier_mail_at = $2 where id = $1`, [mine.id, nowIso()]);
+    return false;
+  }
+}
+
 async function syncGift(
   db: Db,
   cart: CartRow,
@@ -160,6 +237,13 @@ async function syncGift(
 ): Promise<"shipped" | "not shipped" | "email pending"> {
   const tracking = (unit.trackingNumber ?? "").slice(0, 80);
   await notePaperStatus(db, cart, gift, unit.status);
+  // Paper says it goes USPS while the cart says FedEx: Paper switched it.
+  // (Also catches up a "unit.carrier_changed" notice that never arrived,
+  // and an email about it that didn't go.)
+  if ((gift.carrier === "fedex" && unit.carrier === "usps") || (gift.carrier_changed_at && gift.carrier_mail !== "sent")) {
+    await noteCarrierChange(db, cart, gift);
+    gift = (await giftsOf(db, cart.id)).find((g) => g.id === gift.id) ?? gift;
+  }
   if (unit.status !== SHIPPED) {
     // Not shipped at Paper now (scheduled, being made, labelled ahead of
     // its day, held, cancelled — or shipped and then un-shipped by a voided
@@ -207,6 +291,7 @@ async function syncGift(
 }
 
 export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeResult> {
+  if (n.event === "unit.carrier_changed" && n.unitRef && n.reference) return handleCarrierChanged(db, n);
   if (n.event !== "unit.shipped" || !n.unitRef || !n.reference) return { status: 200, outcome: "ignored" };
   const found = await db.query<GiftRow>(
     `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
@@ -245,6 +330,43 @@ export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeR
   // The shipment is saved either way; an email that didn't go is retried
   // by the daily sweep, so Paper needn't keep re-sending.
   return { status: 200, outcome: state === "shipped" ? "shipped" : "shipped, email pending" };
+}
+
+/** "unit.carrier_changed": Paper moved a FedEx piñata to USPS Priority. */
+async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResult> {
+  const found = await db.query<GiftRow>(
+    `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
+      where g.ref = $1 and c.ref = $2 and c.fulfillment = 'paper' and c.status = 'paid'`,
+    [n.unitRef, n.reference],
+  );
+  const gift = found.rows[0];
+  if (!gift) return { status: 200, outcome: "not ours" };
+  const cart = (await cartById(db, gift.cart_id))!;
+  // The same notice twice (Paper retries until it hears 200) does nothing new.
+  const id = `paper:${n.eventId}`.slice(0, 200);
+  const seen = await db.query<{ outcome: string }>(`select outcome from builder_multi_events where id = $1`, [id]);
+  if (seen.rows[0]?.outcome === "handled") return { status: 200, outcome: "duplicate" };
+  await db.query(
+    `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ($1, $2, $3, $4, 'received')
+     on conflict (id) do nothing`,
+    [id, n.event, cart.id, nowIso()],
+  );
+  // Only the switch the owner allows: FedEx → USPS. Anything else is a
+  // person's business, not an email.
+  const to = (n.carrier || "usps").toLowerCase();
+  if (to !== "usps") {
+    await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_change_unexpected", detail: { to } });
+    await alertStaff(`ma-carrier-odd-${gift.id}`, `Group order ${cart.ref}: Paper changed a carrier unexpectedly`, [
+      `Paper says piñata ${gift.ref} now goes by "${to.slice(0, 40)}". The builder only expects FedEx → USPS Priority and sent no email.`,
+      staffUrl(cart.host, cart.id),
+    ]);
+    await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
+    return { status: 200, outcome: "unexpected carrier" };
+  }
+  const done = await noteCarrierChange(db, cart, gift);
+  if (!done) return { status: 500, outcome: "email pending" };
+  await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
+  return { status: 200, outcome: "carrier changed" };
 }
 
 /**

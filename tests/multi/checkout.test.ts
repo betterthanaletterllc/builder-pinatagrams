@@ -341,7 +341,7 @@ describe("what Paper would refuse is refused before payment", () => {
     expect(usps.ok).toBe(true);
   });
 
-  it("an address line too long for a label, FedEx to a military address, and a Chonky by USPS are stopped on the cart page", async () => {
+  it("an address line too long for a label, and a Chonky by USPS are stopped (FedEx to a military address switches to Priority) on the cart page", async () => {
     const { quoteCart, loadWorld } = await import("@/lib/multi/quote");
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
@@ -349,9 +349,8 @@ describe("what Paper would refuse is refused before payment", () => {
     expect(await problems(gift({ address: { ...ADDRESS_A, address1: `${"1 Very Long Street Name ".repeat(5)}Apt 2` } }))).toEqual([
       "That address line is too long for a shipping label — shorten it to 100 characters.",
     ]);
-    expect(await problems(gift({ carrier: "fedex", address: { ...ADDRESS_A, city: "APO", zip: "09021" } }))).toEqual([
-      "FedEx can't deliver to a military address — choose USPS for this one.",
-    ]);
+    // FedEx to a military address goes by USPS Priority instead (priority.test.ts)
+    expect(await problems(gift({ carrier: "fedex", address: { ...ADDRESS_A, city: "APO", zip: "09021" } }))).toEqual([]);
     expect(await problems(gift({ carrier: "usps", deliveryDate: USPS_DATE, address: { ...ADDRESS_A, city: "APO", zip: "09021" } }))).toEqual([]);
     expect(await problems(TWO[0])).toEqual([]);
   });

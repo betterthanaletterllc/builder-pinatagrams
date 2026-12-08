@@ -16,6 +16,8 @@ import {
 import { formatCents, type HubFilling } from "@/lib/hub";
 import { CORPORATE_URL } from "@/lib/links";
 import { ADDRESS_LIST_MAX, parseAddressList, type ParsedRow } from "@/lib/multi/address-list";
+import { PRIORITY_LABEL, priorityNotice } from "@/lib/multi/carrier-label";
+import { fedexCannotDeliver } from "@/lib/multi/paper-contract";
 import {
   cartSignature,
   discountCodeProblem,
@@ -115,6 +117,18 @@ function todo(g: MultiGift): string | null {
 
 /** FedEx won't take a piñata without a phone number on its label; USPS will. */
 const needsPhone = (gifts: MultiGift[]) => gifts.some((g) => g.carrier !== "usps");
+
+/** The owner's rule: a FedEx piñata whose address FedEx can't reach (a PO
+ *  box, a military address) goes by USPS Priority instead — except a Chonky,
+ *  which only FedEx carries. Returns what the buyer is told, or null. */
+function priorityNote(a: DeliveryAddress, carrier: Carrier, styleName: string): string | null {
+  if (carrier !== "fedex" || /chonky/i.test(styleName)) return null;
+  const why = fedexCannotDeliver({ ...a, state: a.province });
+  return why ? priorityNotice(why) : null;
+}
+/** The carrier the address is checked against (Priority takes PO boxes). */
+const checkedCarrier = (a: DeliveryAddress, carrier: Carrier, styleName: string): Carrier =>
+  priorityNote(a, carrier, styleName) ? "usps" : carrier;
 
 /** The buyer's phone as it goes to checkout: what was typed — or nothing,
  *  when no piñata needs one and what was typed isn't a phone number. */
@@ -351,7 +365,7 @@ export default function SendCart(p: Props) {
     );
   };
   const editErrors: AddressErrors = editing
-    ? validateAddress(editing.address, editing.carrier, p.uspsOffered)
+    ? validateAddress(editing.address, checkedCarrier(editing.address, editing.carrier, editing.styleName), p.uspsOffered)
     : {};
   const editDateProblem = editing ? dateProblemText(editing.deliveryDate, p.cfg, editing.carrier) : null;
   const editMessageProblem = editing && !editing.message.trim() ? "Write a message for the card." : null;
@@ -737,13 +751,21 @@ export default function SendCart(p: Props) {
                       )}
                       <p className={`${s.giftMeta} ${s.muted}`}>
                         {g.deliveryDate
-                          ? `Arrives ${arrivalText(g.deliveryDate, g.carrier, p.cfg)} · ${g.carrier === "usps" ? "USPS First Class" : "FedEx"}`
+                          ? `Arrives ${arrivalText(g.deliveryDate, g.carrier, p.cfg)} · ${
+                              g.carrier === "usps" ? "USPS First Class" : q?.notice ? PRIORITY_LABEL : "FedEx"
+                            }`
                           : "No delivery date yet"}
                         {g.message ? ` · ${excerpt(g.message, 40)}` : ""}
                       </p>
                     </div>
                   </div>
                 </div>
+
+                {!open && !need && q?.notice && (
+                  <p className={s.notice} role="status">
+                    {q.notice}
+                  </p>
+                )}
 
                 {!open && problems.map((m) => (
                   <p key={m} className={s.problem} role="status">
@@ -839,6 +861,14 @@ export default function SendCart(p: Props) {
                         onChange={(a) => patch({ address: { ...editing.address, ...a } })}
                         onBlurField={(f) => setTouched((t) => ({ ...t, [f]: true }))}
                       />
+                      {(() => {
+                        const note = priorityNote(editing.address, editing.carrier, editing.styleName);
+                        return note ? (
+                          <p className={s.notice} role="status">
+                            {note}
+                          </p>
+                        ) : null;
+                      })()}
                     </div>
 
                     {/* also shown when a saved USPS piñata can no longer go USPS, so it can be moved to FedEx */}
@@ -1352,7 +1382,13 @@ function PasteList({
                   {rows.map((r) => {
                     const errs = r.problem
                       ? [r.problem]
-                      : Object.values(validateAddress(r.address, template?.carrier ?? "fedex", uspsOffered));
+                      : Object.values(
+                          validateAddress(
+                            r.address,
+                            checkedCarrier(r.address, template?.carrier ?? "fedex", template?.styleName ?? ""),
+                            uspsOffered,
+                          ),
+                        );
                     return (
                       <tr key={r.line}>
                         <td>
