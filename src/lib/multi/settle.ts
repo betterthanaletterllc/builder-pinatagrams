@@ -167,7 +167,26 @@ export type SettleResult = {
   created: number;
 };
 
+/**
+ * Resend remembers an email's key for 24 hours: inside that, sending the
+ * same email again with the same key can't deliver it twice. A send that
+ * was cut off with no answer (the server stopped mid-send) is retried with
+ * the same key only inside 23 hours. After that nobody can know whether it
+ * went, so it is NOT retried: it is left for a person ("receipt not sent"
+ * on the staff page, where "Send the receipt again" is a deliberate choice).
+ */
+export const KEY_MEMORY_MS = 23 * 60 * 60_000;
+
 async function sendReceipt(db: Db, cart: CartRow, gifts: GiftRow[], force: boolean): Promise<void> {
+  // A send cut off too long ago to retry safely: hand it to a person.
+  await db.query(
+    `update builder_multi_carts
+        set receipt_status = 'failed', receipt_attempts = greatest(receipt_attempts, $3::int),
+            receipt_error = 'not sure whether it was sent (the server stopped mid-send) — check before sending again',
+            updated_at = $4
+      where id = $1 and receipt_status = 'sending' and receipt_claimed_at < $2::timestamptz`,
+    [cart.id, new Date(Date.now() - KEY_MEMORY_MS).toISOString(), MAX_AUTO_ATTEMPTS, nowIso()],
+  );
   const now = nowIso();
   const stale = new Date(Date.now() - UNKNOWN_WAIT_MS).toISOString();
   const claim = await db.query<CartRow>(
@@ -179,9 +198,11 @@ async function sendReceipt(db: Db, cart: CartRow, gifts: GiftRow[], force: boole
              or (receipt_status = 'failed'
                  and ($5::boolean or (receipt_attempts < $4::int
                                       and (receipt_claimed_at is null or receipt_claimed_at < $6::timestamptz))))
-             or (receipt_status = 'sending' and receipt_claimed_at < $3::timestamptz))
+             or (receipt_status = 'sending' and receipt_claimed_at < $3::timestamptz
+                 and receipt_claimed_at > $7::timestamptz))
       returning *`,
-    [cart.id, now, stale, MAX_AUTO_ATTEMPTS, force, new Date(Date.now() - RETRY_GAP_MS).toISOString()],
+    [cart.id, now, stale, MAX_AUTO_ATTEMPTS, force, new Date(Date.now() - RETRY_GAP_MS).toISOString(),
+      new Date(Date.now() - KEY_MEMORY_MS).toISOString()],
   );
   const mine = claim.rows[0];
   if (!mine) return;

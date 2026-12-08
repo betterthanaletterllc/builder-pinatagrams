@@ -316,3 +316,38 @@ describe("Paper's rules are checked again before every send", () => {
     expect(f.stripe.sessions.size).toBe(0);
   });
 });
+
+describe("an email cut off mid-send is never sent twice, however late it is retried", () => {
+  it("the receipt: retried with the same key inside 23 hours; after that left for a person, not re-sent", async () => {
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    // a server stopped mid-send: the row says "sending", nobody knows whether it went
+    await db.query(`update builder_multi_carts set receipt_status = 'sending', receipt_attempts = 1, receipt_claimed_at = $2 where id = $1`, [cart.id, new Date().toISOString()]);
+    later(24 * 60 * 60_000);
+    await settleCart(db, cart.id);
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-receipt-"))).toHaveLength(0);
+    const after = (await cartById(db, cart.id))!;
+    expect(after.receipt_status).toBe("failed");
+    expect(after.receipt_error).toMatch(/not sure whether it was sent/);
+    const { staffCart } = await import("@/lib/multi/staff-view");
+    expect((await staffCart(db, cart.id))!.attention).toMatch(/receipt not sent/);
+  });
+
+  it("a shipped email cut off mid-send a day ago is not re-sent by the catch-up", async () => {
+    const { cart } = await paidCart(1);
+    await handlePaperNotice(db, f.paper.ship(cart.ref, `${cart.ref}-1`));
+    const before = f.mail.sent.length;
+    await db.query(`update builder_multi_gifts set shipped_mail = 'sending', shipped_mails = 0, shipped_mail_at = $2 where cart_id = $1`, [cart.id, new Date().toISOString()]);
+    later(24 * 60 * 60_000);
+    await reconcileShipping(db);
+    expect(f.mail.sent).toHaveLength(before);
+    const { staffCart } = await import("@/lib/multi/staff-view");
+    expect((await staffCart(db, cart.id))!.attention).toMatch(/shipped email didn't go out/);
+  });
+});

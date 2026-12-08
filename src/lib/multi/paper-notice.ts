@@ -1,4 +1,5 @@
 import { alertStaff, staffUrl } from "./alert";
+import { KEY_MEMORY_MS } from "./settle";
 import type { Db } from "./db";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { mail, shippedEmail } from "./receipt";
@@ -40,9 +41,14 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
   const claim = await db.query<GiftRow>(
     `update builder_multi_gifts set shipped_mail = 'sending', shipped_mail_at = $2, updated_at = $2
       where id = $1 and (shipped_mail in ('none', 'failed')
-                         or (shipped_mail = 'sending' and shipped_mail_at < $3::timestamptz))
+                         or (shipped_mail = 'sending' and shipped_mail_at < $3::timestamptz
+                             and shipped_mail_at > $4::timestamptz))
       returning *`,
-    [gift.id, now, new Date(Date.now() - 10 * 60_000).toISOString()],
+    // A send cut off with no answer is retried (same key) only while Resend
+    // still remembers the key; after that it is left for a person — the
+    // staff page says "a shipped email didn't go out" (lib/multi/settle
+    // KEY_MEMORY_MS).
+    [gift.id, now, new Date(Date.now() - 10 * 60_000).toISOString(), new Date(Date.now() - KEY_MEMORY_MS).toISOString()],
   );
   const mine = claim.rows[0];
   if (!mine) return false;

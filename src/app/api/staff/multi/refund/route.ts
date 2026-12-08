@@ -9,9 +9,11 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 /**
- * Refund one piñata of a Stripe-paid cart (lib/multi/refund): cancel its
- * Shopify order, refund through Stripe, record the refund in Shopify,
- * reverse its tax record. Signed-in staff only; name and reason required.
+ * Refund one piñata of a Stripe-paid group order (lib/multi/refund): cancel
+ * it at Paper (refused once labelled or shipped, unless staff tick "refund
+ * even if it has shipped"), refund it through Stripe, reverse its Stripe
+ * Tax record, email the buyer. Signed-in staff only; name and reason
+ * required.
  */
 export async function POST(req: Request) {
   if (!multiBackendReady()) return NextResponse.json({ error: "Not found." }, { status: 404 });
