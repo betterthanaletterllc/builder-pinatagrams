@@ -181,15 +181,20 @@ export const PAPER_SKU_SPELLING: "hyphen" | "store" = "store";
 
 export function paperSkuFor(
   styleId: string,
-  /** The hub's style (its `sku`); see order-core customSkuFor. */
-  style?: { sku?: unknown } | null,
+  /** The hub's style: its `sku` (order-core customSkuFor) and its `name`. */
+  style?: { sku?: unknown; name?: unknown } | null,
   spelling: "hyphen" | "store" = PAPER_SKU_SPELLING,
 ): { sku: string; bodyStyle: string } {
   const storeSku = customSkuFor(styleId, style); // "CUSTOM-PINK UNICORN"
   const body = storeSku.replace(/^CUSTOM-/, "").trim(); // "PINK UNICORN"
+  // Paper's list of bodies is the hub catalog's bodyStyles[].name, compared
+  // on letters only — so the body is named by the hub's NAME for this style
+  // ("Pink Uni"), never worked out from the SKU or the id (an id like "grad"
+  // need not match its name). Without a name: the SKU's body, as before.
+  const name = typeof style?.name === "string" ? style.name.replace(/\s+/g, " ").trim().slice(0, 40) : "";
   return {
     sku: spelling === "store" ? storeSku : `CUSTOM-${body.replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
-    bodyStyle: body.toLowerCase(), // "pink unicorn"
+    bodyStyle: name || body.toLowerCase(),
   };
 }
 

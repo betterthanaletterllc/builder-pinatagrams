@@ -243,7 +243,7 @@ describe("what Paper will be sent, decided at payment time", () => {
     expect(unit(a)).toEqual({
       unitRef: "MA-1001-1",
       sku: "CUSTOM-GOOGLY",
-      bodyStyle: "googly",
+      bodyStyle: "Googly", // the hub's name for the style
       fillings: ["Candy"],
       addOns: ["Double Candy"],
       art: { frontUrl: LIBRARY_GRAPHIC.art, hash: expect.stringMatching(/^[a-f0-9]{64}$/) },
@@ -296,8 +296,8 @@ describe("what Paper will be sent, decided at payment time", () => {
     const [cart] = await carts();
     const [g] = await giftsOf(db, cart.id);
     expect(unit(g).art).toEqual({ frontUrl: CUSTOM_REAL.art, hash: artSha(CUSTOM_REAL.art) });
-    // the store's own SKU, and a body style naming the same body
-    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
+    // the store's own SKU, and the body named as the hub's catalog names it
+    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" });
     expect(f.hub.artRequests).toEqual([CUSTOM_REAL.art]);
 
     // the file at that address is NOT the one the design was saved with: Paper would refuse the
@@ -390,9 +390,9 @@ describe("what Paper would refuse is refused before payment", () => {
       discount: { code: "SAVE 10,SHIP#FREE" },
     });
     expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
-      ["MA-1001-1", "CUSTOM-GOOGLY", "googly", "78701", undefined, "fedex"],
-      ["MA-1001-2", "CUSTOM-GOOGLY", "googly", "74103-1234", undefined, "usps"],
-      ["MA-1001-3", "CUSTOM-PINK UNICORN", "pink unicorn", "78701", "(737) 555-0142", "fedex"],
+      ["MA-1001-1", "CUSTOM-GOOGLY", "Googly", "78701", undefined, "fedex"],
+      ["MA-1001-2", "CUSTOM-GOOGLY", "Googly", "74103-1234", undefined, "usps"],
+      ["MA-1001-3", "CUSTOM-PINK UNICORN", "Pink Uni", "78701", "(737) 555-0142", "fedex"],
     ]);
     expect(body.units[1].message).toBe("");
 
@@ -425,8 +425,8 @@ describe("what Paper would refuse is refused before payment", () => {
       ["units[1].unitRef", (b) => (b.units[1].unitRef = b.units[0].unitRef)],
       ["units[0].unitRef", (b) => (b.units[0].unitRef = " MA-1001-1")],
       ["units[2].sku", (b) => (b.units[2].sku = "CUSTOM-PINK  UNICORN")],
-      ["units[2].bodyStyle", (b) => (b.units[2].bodyStyle = "unicorn")],
-      ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "standard")],
+      ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "")],
+      ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "B".repeat(41))],
       ["units[0].fillings", (b) => (b.units[0].fillings = "Candy")],
       ["units[0].addOns", (b) => (b.units[0].addOns = [""])],
       ["units[0].art.frontUrl", (b) => (b.units[0].art.frontUrl = "https://evil.example/x.png")],

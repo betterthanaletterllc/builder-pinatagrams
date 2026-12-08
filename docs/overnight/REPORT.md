@@ -586,6 +586,14 @@ the night) added two read-only calls. The builder uses both.
 - **The store's own SKU** (`CUSTOM-PINK UNICORN`, with its space) is sent now. Paper's
   updated contract takes it and files the piñata exactly as a Shopify order for the same
   body.
+- **The body is named by the hub's name for the style** (`bodyStyle` = the hub catalog's
+  `bodyStyles[].name`, e.g. "Pink Unicorn"), because Paper's list of bodies is now that same
+  list, compared on letters only. It is never worked out from the id or the SKU: an id like
+  `grad` need not match its name. Without a name it falls back to the SKU's body. The
+  builder's copy of Paper's rules no longer insists that the SKU spells the same body as the
+  name, because the hub's name and the store's SKU need not agree letter for letter. Paper's
+  own rule is checked by its dry run before every payment. Tests run the dry run over four
+  bodies in the hub's catalog shape (`tests/multi/hub-bodies.test.ts`).
 - The builder's copy of Paper's rules was updated to the new document: no control
   characters in any text (line breaks and tabs only in the message), a reference may not
   start with `B-`/`S-` or be four or more digits only, a phone extension is 1 to 6 digits,
@@ -755,7 +763,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 348 of 348 in 25 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 352 of 352 in 26 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |

@@ -187,6 +187,7 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     const { paperSkuFor, PAPER_SKU_SPELLING } = await import("@/lib/multi/checkout");
     const { unitProblem } = await import("@/lib/multi/paper-contract");
     expect(PAPER_SKU_SPELLING).toBe("store");
+    // without the hub's style: the body as the SKU spells it
     expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
     expect(paperSkuFor("pink-uni", null, "hyphen")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
     expect(paperSkuFor("googly")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
@@ -203,7 +204,11 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", null, "hyphen") }, "units[0]")).toBeNull();
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", null, "store") }, "units[0]")).toBeNull();
     expect(unitProblem({ ...base, sku: "CUSTOM-PINK  UNICORN", bodyStyle: "pink unicorn" }, "units[0]")?.field).toBe("units[0].sku");
-    expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "unicorn" }, "units[0]")?.field).toBe("units[0].bodyStyle");
+    // the body is the hub's NAME for the style (Paper's list is those names), not the SKU's spelling
+    expect(paperSkuFor("pink-uni", { name: "Pink Uni", sku: "CUSTOM-PINK UNICORN" })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" });
+    expect(paperSkuFor("grad", { name: "Graduation Cap", sku: "CUSTOM-GRAD CAP" })).toEqual({ sku: "CUSTOM-GRAD CAP", bodyStyle: "Graduation Cap" });
+    expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" }, "units[0]", undefined, { bodies: ["Pink Uni"] })).toBeNull();
+    expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "Unicorn" }, "units[0]", undefined, { bodies: ["Pink Uni"] })?.field).toBe("units[0].sku");
     // the hub's catalog states the SKU (one catalog, the owner's decision); the
     // builder's old spelling is only the fallback while the hub lacks it
     expect(paperSkuFor("pink-uni", { sku: "CUSTOM-PINK UNICORN" })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });

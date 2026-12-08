@@ -162,7 +162,7 @@ describe("the phone: nobody is asked; FedEx labels carry Paper's company number"
 
 describe("a body the hub sells that Paper doesn't know", () => {
   it("is refused before payment, beside that piñata and at Pay, and staff are told the two catalogs disagree", async () => {
-    f.paper.bodies = ["STANDARD", "PINK UNICORN"]; // no Googly
+    f.paper.bodies = ["Standard", "Pink Uni"]; // no Googly
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
     const { quote } = await quoteCart(TWO, w, null);
@@ -180,8 +180,8 @@ describe("a body the hub sells that Paper doesn't know", () => {
     // one alert a day per body, however many buyers meet it
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0].mail.subject).toBe("Group orders: the hub sells a body Paper doesn't know");
-    expect(alerts()[0].mail.text).toContain('body "googly"');
-    expect(alerts()[0].mail.text).toContain("Paper knows: STANDARD, PINK UNICORN.");
+    expect(alerts()[0].mail.text).toContain('body "Googly"');
+    expect(alerts()[0].mail.text).toContain("Paper knows: Standard, Pink Uni.");
   });
 
   it("a made-up style sent to the price check raises no staff alert (only bodies the hub offers are compared)", async () => {
@@ -195,8 +195,8 @@ describe("a body the hub sells that Paper doesn't know", () => {
     expect(quote.gifts.every((g) => g.problems.some((p) => p.code === "style_unavailable"))).toBe(true);
   });
 
-  it("bodies are compared on letters and digits only (Pink Unicorn = PINK-UNICORN)", async () => {
-    f.paper.bodies = ["GOOGLY", "PINK-UNICORN"];
+  it("bodies are compared on letters and digits only (Pink Uni = PINK-UNI)", async () => {
+    f.paper.bodies = ["GOOGLY", "PINK-UNI"];
     const r = await start({ gifts: [gift({ id: "a" }), gift({ id: "b", styleId: "pink-uni", styleName: "Pink Uni", address: ADDRESS_B })], expectedTotalCents: 1 });
     // (the total is wrong on purpose: getting as far as the total check means the body passed)
     expect(r).toMatchObject({ ok: false, code: "total_changed" });

@@ -32,6 +32,8 @@ export type World = {
   /** Print files downloaded from the store's CDN (to fingerprint them). */
   artRequests: string[];
   artDown: boolean;
+  /** The hub catalog's bodyStyles, when a test wants its own list. */
+  bodyStyles?: unknown[];
 };
 
 export function newWorld(over: Partial<World> = {}): World {
@@ -70,7 +72,9 @@ export function fakeFetch(world: World): typeof fetch {
       world.hubRequests.push(url.replace(/fresh=\d+/, "fresh=<now>"));
       if (world.hubDown) return json({ error: "down" }, 503);
       const u = new URL(url);
-      if (u.pathname === "/api/public/catalog") return json(catalog(world.variant));
+      if (u.pathname === "/api/public/catalog") {
+        return json(world.bodyStyles ? { ...catalog(world.variant), bodyStyles: world.bodyStyles } : catalog(world.variant));
+      }
       if (u.pathname === "/api/public/price") return json(PRICE);
       if (u.pathname === "/api/public/discount") {
         const code = u.searchParams.get("code") ?? "";

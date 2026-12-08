@@ -346,7 +346,8 @@ export class FakePaper implements PaperPort {
   cancelDown = false;
   /** GET /api/intake/catalog: the bodies Paper knows and whether a FedEx
    *  piñata must carry a phone (false = Paper has a number of its own). */
-  bodies = ["CAMO", "CHONKY", "GOOGLY", "PINK UNICORN", "STANDARD", "WHITE UNICORN"];
+  // (Paper's list is the hub catalog's bodyStyles[].name, compared on letters only)
+  bodies = ["Camo", "Chonky", "Googly", "Pink Uni", "Standard"];
   // (false: the owner's set-up — the company number on every FedEx label)
   fedexNeedsRecipientPhone = false;
   catalogDown = false;
