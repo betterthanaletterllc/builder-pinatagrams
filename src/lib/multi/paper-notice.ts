@@ -1,4 +1,4 @@
-import { alertStaff } from "./alert";
+import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { mail, shippedEmail } from "./receipt";
@@ -91,6 +91,39 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
 }
 
 /**
+ * Keep what Paper says about a unit, and tell a person when it needs one:
+ *   - "cancelled" by someone in Paper while the buyer was NOT refunded —
+ *     the buyer paid for something that won't be made;
+ *   - "held": Paper couldn't copy its design file, so it won't be printed
+ *     until that is sorted out (Paper retries hourly; it is on Paper's own
+ *     Home page too).
+ * The staff page shows both, with the refund button beside them.
+ */
+async function notePaperStatus(db: Db, cart: CartRow, gift: GiftRow, status: string): Promise<void> {
+  const st = status.slice(0, 40);
+  if (gift.paper_status === st) return;
+  await db.query(`update builder_multi_gifts set paper_status = $2, updated_at = $3 where id = $1`, [gift.id, st, nowIso()]);
+  gift.paper_status = st;
+  const unrefunded = gift.refund_status === "none" && gift.order_status === "created";
+  if (st === "cancelled" && unrefunded) {
+    await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "cancelled_in_paper_not_refunded" });
+    await alertStaff(`ma-paper-cancelled-${gift.id}`, `Group order ${cart.ref}: a piñata was cancelled in Paper but not refunded`, [
+      `${gift.ref} was cancelled in Paper, so it won't be made — but the buyer has NOT been refunded.`,
+      "Refund it (or ask Paper why it was cancelled) on its staff page:",
+      staffUrl(cart.host, cart.id),
+    ]);
+  }
+  if (st === "held" && unrefunded) {
+    await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "held_in_paper" });
+    await alertStaff(`ma-paper-held-${gift.id}`, `Group order ${cart.ref}: a piñata is held at Paper`, [
+      `${gift.ref} is held at Paper: it couldn't copy its design file, so it won't be printed until that is sorted out. Paper tries again every hour.`,
+      "Its staff page:",
+      staffUrl(cart.host, cart.id),
+    ]);
+  }
+}
+
+/**
  * Make one piñata agree with what Paper says about it now, then send any
  * email that is due. Returns what was found.
  */
@@ -102,6 +135,7 @@ async function syncGift(
   shippedAtHint?: string,
 ): Promise<"shipped" | "not shipped" | "email pending"> {
   const tracking = (unit.trackingNumber ?? "").slice(0, 80);
+  await notePaperStatus(db, cart, gift, unit.status);
   if (unit.status !== SHIPPED) {
     // Not shipped at Paper now (scheduled, being made, labelled ahead of
     // its day, held, cancelled — or shipped and then un-shipped by a voided

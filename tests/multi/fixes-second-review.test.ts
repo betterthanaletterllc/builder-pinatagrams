@@ -233,3 +233,38 @@ describe("one recipient goes through the regular checkout", () => {
     expect(f.stripe.sessions.size).toBe(0);
   });
 });
+
+describe("a piñata cancelled or held INSIDE Paper", () => {
+  it("cancelled by a person in Paper while the buyer was not refunded: on the staff page, an alert, and the refund still works", async () => {
+    vi.stubEnv("MULTI_ALERT_EMAIL", "owner@example.com");
+    const { cart } = await paidCart();
+    f.paper.unit(cart.ref, `${cart.ref}-2`).status = "cancelled";
+    await reconcileShipping(db);
+    await reconcileShipping(db); // asked again: no second alert
+    const { staffCart } = await import("@/lib/multi/staff-view");
+    const seen = (await staffCart(db, cart.id))!;
+    expect(seen.attention).toMatch(/CANCELLED in Paper but NOT refunded/);
+    expect(seen.gifts[1].paper_status).toBe("cancelled");
+    const alerts = f.mail.sent.filter((m) => m.to === "owner@example.com");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].mail.subject).toMatch(/cancelled in Paper but not refunded/);
+    // the refund goes through (cancelling an already-cancelled piñata is fine at Paper)
+    const { refundGift } = await import("@/lib/multi/refund");
+    expect(await refundGift(db, seen.gifts[1].id, { actor: "Kelsey", reason: "cancelled in Paper" })).toMatchObject({ ok: true, done: true });
+    expect((await staffCart(db, cart.id))!.attention).toBe("");
+  });
+
+  it("held at Paper (its design file couldn't be copied): on the staff page, one alert; cleared when Paper moves on", async () => {
+    vi.stubEnv("MULTI_ALERT_EMAIL", "owner@example.com");
+    const { cart } = await paidCart();
+    f.paper.unit(cart.ref, `${cart.ref}-1`).status = "held";
+    await reconcileShipping(db);
+    const { staffCart } = await import("@/lib/multi/staff-view");
+    expect((await staffCart(db, cart.id))!.attention).toMatch(/HELD at Paper/);
+    expect(f.mail.sent.filter((m) => m.to === "owner@example.com")).toHaveLength(1);
+    f.paper.unit(cart.ref, `${cart.ref}-1`).status = "scheduled";
+    later(60_000);
+    await reconcileShipping(db);
+    expect((await staffCart(db, cart.id))!.attention).toBe("");
+  });
+});

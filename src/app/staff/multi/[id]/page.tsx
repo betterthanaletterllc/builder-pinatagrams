@@ -148,6 +148,18 @@ async function Detail({ id }: { id: string }) {
               )}
             </p>
             {g.order_error && g.order_status !== "created" && <p className={s.err}>{g.order_error}</p>}
+            {g.paper_status && g.order_status === "created" && cart.fulfillment !== "shopify" && (
+              <p className={(g.paper_status === "cancelled" || g.paper_status === "held") && g.refund_status === "none" ? s.err : s.small} style={{ margin: "0 0 4px" }}>
+                Paper says:{" "}
+                {g.paper_status === "cancelled"
+                  ? g.refund_status === "none"
+                    ? "CANCELLED in Paper — it won't be made, and the buyer has NOT been refunded. Refund it below, or ask Paper why."
+                    : "cancelled."
+                  : g.paper_status === "held"
+                    ? "HELD — Paper couldn't copy its design file, so it won't be printed yet. Paper tries again every hour; check it on Paper's Home page."
+                    : ({ scheduled: "scheduled", in_production: "being made", labelled: "label bought", shipped: "shipped" } as Record<string, string>)[g.paper_status] ?? g.paper_status}
+              </p>
+            )}
             {g.shipped_at && (
               <p style={{ margin: "0 0 4px" }}>
                 <span className={`${s.pill} ${s.pillGood}`}>Shipped {when(g.shipped_at)} CT</span>{" "}

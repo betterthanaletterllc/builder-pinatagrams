@@ -79,6 +79,7 @@ create table if not exists builder_multi_gifts (
   order_id            text unique,                 -- Paper's unit id / the Shopify order id
   order_name          text,                        -- the Shopify order number (Shopify route only)
   ship_day            text,                        -- the day Paper plans to ship it
+  paper_status        text,                        -- what Paper last said about it: held, scheduled, in_production, labelled, shipped, cancelled
   paper_cancel        text check (paper_cancel in ('cancelled', 'too_late')),  -- what Paper said when asked to cancel it
   tracking_carrier    text,
   tracking_number     text,
