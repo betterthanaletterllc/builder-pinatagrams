@@ -1,4 +1,5 @@
 import type { Db } from "./db";
+import { needsPaperCancel } from "./deliver";
 import { cartProgress } from "./settle";
 import { cartById, giftsOf } from "./store";
 import type { CartRow, GiftRow } from "./types";
@@ -18,7 +19,7 @@ function attentionFor(cart: CartRow, gifts: GiftRow[]): string {
   if (cart.status !== "paid") return "";
   if (cart.needs_review) return cart.needs_review;
   const p = cartProgress(cart, gifts);
-  const mailStuck = gifts.some((g) => g.shipped_at && g.refund_status === "none" && g.shipped_mail !== "sent");
+  const mailStuck = gifts.some((g) => g.shipped_at && g.order_status === "created" && g.shipped_mail !== "sent");
   const started = gifts.filter((g) => g.refund_status === "started").length;
   if (p.complete && !mailStuck && !started) return "";
   const live = gifts.filter((g) => g.refund_status === "none" && g.order_status !== "canceled");
@@ -33,13 +34,29 @@ function attentionFor(cart: CartRow, gifts: GiftRow[]): string {
     cart.receipt_status !== "sent" ? "receipt not sent" : "",
     mailStuck ? "a shipped email didn't go out" : "",
     started ? `${started} refund${started === 1 ? "" : "s"} not finished` : "",
+    gifts.some(needsPaperCancel) ? "a refunded piñata is still in Paper — being cancelled there" : "",
   ].filter(Boolean);
   return parts.join(" · ") || "not finished";
 }
 
-/** Recent carts, the ones needing a person first. */
+/** Every paid cart that isn't finished (however old), then recent carts. */
 export async function staffCarts(db: Db, limit = 60): Promise<CartLine[]> {
-  const carts = (
+  const unfinished = (
+    await db.query<CartRow>(
+      `select c.* from builder_multi_carts c
+        where c.status = 'paid'
+          and (c.needs_review is not null or c.receipt_status <> 'sent'
+               or exists (select 1 from builder_multi_gifts g
+                           where g.cart_id = c.id
+                             and (g.refund_status = 'started'
+                                  or (g.order_status not in ('created', 'canceled'))
+                                  or (g.refund_status = 'none' and g.tax_txn_status <> 'recorded')
+                                  or (g.shipped_at is not null and g.shipped_mail <> 'sent' and g.order_status = 'created')
+                                  or (g.order_status = 'created' and g.paper_cancel is null and g.refund_status = 'refunded'))))
+        order by c.paid_at limit 500`,
+    )
+  ).rows;
+  const recent = (
     await db.query<CartRow>(
       `select * from builder_multi_carts
         where status = 'paid' or created_at > $1
@@ -47,8 +64,11 @@ export async function staffCarts(db: Db, limit = 60): Promise<CartLine[]> {
       [new Date(Date.now() - 2 * 24 * 60 * 60_000).toISOString(), limit],
     )
   ).rows;
+  const seen = new Set<string>();
   const out: CartLine[] = [];
-  for (const cart of carts) {
+  for (const cart of [...unfinished, ...recent]) {
+    if (seen.has(cart.id)) continue;
+    seen.add(cart.id);
     const gifts = await giftsOf(db, cart.id);
     out.push({
       cart,

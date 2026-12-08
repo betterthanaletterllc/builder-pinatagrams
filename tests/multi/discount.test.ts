@@ -90,14 +90,36 @@ describe("what codes take off a cart", () => {
     expect(short.codes).toEqual([{ code: "SAVE", cents: 0, note: "Needs $113.97 of piñatas." }]);
   });
 
-  it("free delivery covers every piñata's delivery — unless the code only covers delivery under a cap the cart reaches", () => {
+  it("free delivery covers every piñata's delivery; a 'delivery under $X' code is compared with EACH piñata's own delivery", () => {
     const free = applyCodes(cart, described([shipping()]), ["SHIP"]);
     expect(free.perGift.map((g) => [g.shippingCents, g.totalCents])).toEqual([[1000, 1000], [650, 650], [1000, 1000]]);
     expect(free.codes).toEqual([{ code: "SHIP", cents: 2650, note: "" }]);
-    const capped = applyCodes(cart, described([shipping({ maxShippingCents: 2650 })]), ["SHIP"]);
-    expect(capped.totalCents).toBe(0);
-    expect(capped.codes[0].note).toBe("Only covers delivery under $26.50.");
-    expect(applyCodes(cart, described([shipping({ maxShippingCents: 2651 })]), ["SHIP"]).totalCents).toBe(2650);
+    // "free delivery under $10": the $6.50 one is covered, the two $10.00 ones are not —
+    // the same answer each would get as a one-address order at Shopify
+    const some = applyCodes(cart, described([shipping({ maxShippingCents: 1000 })]), ["SHIP"]);
+    expect(some.perGift.map((g) => g.shippingCents)).toEqual([0, 650, 0]);
+    expect(some.codes).toEqual([{ code: "SHIP", cents: 650, note: "" }]);
+    // three piñatas' delivery adds up to $26.50, but no single one reaches $10.01: all free
+    expect(applyCodes(cart, described([shipping({ maxShippingCents: 1001 })]), ["SHIP"]).totalCents).toBe(2650);
+    const none = applyCodes(cart, described([shipping({ maxShippingCents: 650 })]), ["SHIP"]);
+    expect(none.totalCents).toBe(0);
+    expect(none.codes[0].note).toBe("Only covers delivery under $6.50.");
+  });
+
+  it("a money-off code that also frees delivery, plus a separate delivery code: delivery is counted once", () => {
+    const pair = order({ code: "PAIR", freeShipping: true });
+    for (const sent of [["PAIR", "SHIP"], ["SHIP", "PAIR"]]) {
+      const rules = sent.map((c) => (c === "PAIR" ? pair : shipping()));
+      const r = applyCodes(cart, described(rules), sent);
+      expect(r.totalCents).toBe(1140 + 2650);
+      // the lines add up to the discount — no code is shown (or recorded) as saving what another already saved
+      expect(r.codes.reduce((s, c) => s + c.cents, 0)).toBe(r.totalCents);
+    }
+    const r = applyCodes(cart, described([pair, shipping()]), ["PAIR", "SHIP"]);
+    expect(r.codes).toEqual([
+      { code: "PAIR", cents: 1140 + 2650, note: "" },
+      { code: "SHIP", cents: 0, note: "Only one code of each kind can be used at a time." },
+    ]);
   });
 
   it("one order code and one delivery code at most; the first of each kind wins and the other says why", () => {
@@ -204,7 +226,14 @@ describe("asking the hub what a code is", () => {
     const use = (code: string, cart: string, email: string, status: string) =>
       db.query(`insert into builder_multi_redemptions (code, cart_id, buyer_email, cents, status, at) values ($1, $2, $3, 100, $4, now())`, [code, cart, email, status]);
     await use("CAP2", "mc_1", "a@example.com", "used");
+    expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).rules).toHaveLength(1);
+    // a payment page someone else opened a moment ago HOLDS a use: two buyers can't both take the last one
     await use("CAP2", "mc_2", "b@example.com", "held");
+    expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).refused).toEqual([{ code: "CAP2", note: "That code has been used up." }]);
+    // …but your own open page doesn't count against you
+    expect((await describeCodes(["CAP2"], { db, email: "b@example.com" })).rules).toHaveLength(1);
+    // …and a page abandoned over 70 minutes ago holds nothing
+    await db.query(`update builder_multi_redemptions set at = now() - interval '2 hours' where cart_id = 'mc_2'`);
     expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).rules).toHaveLength(1);
     await use("CAP2", "mc_3", "b@example.com", "used");
     expect((await describeCodes(["CAP2"], { db, email: "c@example.com" })).refused).toEqual([{ code: "CAP2", note: "That code has been used up." }]);

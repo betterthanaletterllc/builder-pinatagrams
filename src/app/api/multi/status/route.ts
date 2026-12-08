@@ -19,11 +19,19 @@ export async function GET(req: Request) {
   if (!rateLimit(`multi-status:${ip}`, 60, 60_000)) {
     return NextResponse.json({ error: "Too many requests." }, { status: 429 });
   }
-  const token = new URL(req.url).searchParams.get("c") ?? "";
+  // The private token travels in a header (kept out of server logs and
+  // anything that records addresses); the query is still read for older pages.
+  const token = req.headers.get("x-cart-token") ?? new URL(req.url).searchParams.get("c") ?? "";
   // Asking Stripe / Shopify on the buyer's behalf is rationed harder than
   // reading our own tables.
   const nudge = rateLimit(`multi-nudge:${ip}`, 6, 60_000);
-  const cart = await cartStatus(await getDb(), token, { nudge });
+  let cart;
+  try {
+    cart = await cartStatus(await getDb(), token, { nudge });
+  } catch (e) {
+    console.error(`multi status failed: ${e instanceof Error ? e.message : e}`);
+    return NextResponse.json({ error: "Try again in a moment." }, { status: 503 });
+  }
   if (!cart) return NextResponse.json({ error: "Not found." }, { status: 404 });
   return NextResponse.json({ cart }, { headers: { "Cache-Control": "no-store" } });
 }

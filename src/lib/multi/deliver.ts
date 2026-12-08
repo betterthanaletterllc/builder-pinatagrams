@@ -1,3 +1,4 @@
+import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
 import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
@@ -73,21 +74,57 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
  *  two servers from posting at the same instant. */
 const PAPER_CLAIM_MS = 2 * 60_000;
 
+/** A refunded piñata that Paper still holds and hasn't been asked to
+ *  cancel (it was refunded before the cart reached Paper, or the server
+ *  stopped between the two). */
+export function needsPaperCancel(g: GiftRow): boolean {
+  return (
+    g.order_status === "created" &&
+    g.paper_cancel === null &&
+    (g.refund_status === "refunded" || (g.refund_status === "started" && (g.refund_step ?? "claimed") !== "claimed"))
+  );
+}
+
 async function deliverToPaper(db: Db, cart: CartRow, opts: DeliverOpts): Promise<number> {
+  // A Stripe TEST payment must never become a real piñata. On the live site
+  // it can only mean a test key was configured there by mistake.
+  if (cart.livemode === false && process.env.VERCEL_ENV === "production") {
+    await flagForReview(db, cart.id, "This was a Stripe TEST payment on the live site — it has NOT been sent to the workshop");
+    return 0;
+  }
   const gifts = await giftsOf(db, cart.id);
+  const made = await sendToPaper(db, cart, gifts, opts);
+  await cancelRefundedAtPaper(db, cart, opts.deadline);
+  return made;
+}
+
+async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: DeliverOpts): Promise<number> {
   const open = gifts.filter((g) => g.order_status !== "created" && g.order_status !== "canceled");
   if (open.length === 0) return 0;
-  // Every piñata was refunded before the cart ever reached Paper: there is
-  // nothing to make, so nothing is sent.
-  if (gifts.every((g) => g.refund_status !== "none")) {
+  // Every piñata was refunded before the cart was EVER sent: there is
+  // nothing to make, so nothing is sent. (If a send was tried, Paper may
+  // hold the order even though no answer came back — then it is sent again,
+  // which returns that same order, and the refunded units are cancelled.)
+  if (gifts.every((g) => g.refund_status === "refunded" && g.order_attempts === 0)) {
     await db.query(
       `update builder_multi_gifts set order_status = 'canceled', updated_at = $2
-        where cart_id = $1 and order_status not in ('created', 'canceled')`,
+        where cart_id = $1 and order_status not in ('created', 'canceled') and order_attempts = 0`,
       [cart.id, nowIso()],
     );
     return 0;
   }
-  if (!opts.force && open.some((g) => g.order_attempts >= MAX_PAPER_ATTEMPTS)) return 0;
+  const stale = new Date(Date.now() - PAPER_CLAIM_MS).toISOString();
+  if (!opts.force && open.some((g) => g.order_attempts >= MAX_PAPER_ATTEMPTS)) {
+    // Out of automatic tries. A send that was cut off mid-way must not sit
+    // at "being sent" for ever: say plainly that it didn't finish.
+    await db.query(
+      `update builder_multi_gifts
+          set order_status = 'failed', order_error = coalesce(order_error, 'the last try was cut off'), updated_at = $2
+        where cart_id = $1 and order_status = 'creating' and order_claimed_at < $3::timestamptz`,
+      [cart.id, nowIso(), stale],
+    );
+    return 0;
+  }
 
   const now = nowIso();
   const claim = await db.query<{ id: string }>(
@@ -99,10 +136,9 @@ async function deliverToPaper(db: Db, cart: CartRow, opts: DeliverOpts): Promise
                  and ($5::boolean or order_claimed_at is null or order_claimed_at < $4::timestamptz))
              or (order_status = 'creating' and order_claimed_at < $3::timestamptz))
       returning id`,
-    [cart.id, now, new Date(Date.now() - PAPER_CLAIM_MS).toISOString(),
-      new Date(Date.now() - RETRY_GAP_MS).toISOString(), opts.force],
+    [cart.id, now, stale, new Date(Date.now() - RETRY_GAP_MS).toISOString(), opts.force],
   );
-  if (claim.rows.length === 0) return 0; // another server is sending it
+  if (claim.rows.length === 0) return 0; // another server is sending it, or it is too soon to try again
 
   const settle = (status: "failed", error: string, giveUp = false) =>
     db.query(
@@ -129,6 +165,13 @@ async function deliverToPaper(db: Db, cart: CartRow, opts: DeliverOpts): Promise
       detail: { error: result.error },
     });
     console.error(`multi: Paper ${result.refused ? "refused" : "didn't take"} ${cart.ref}: ${result.error}`);
+    if (result.refused) {
+      await alertStaff(`ma-refused-${cart.id}-${gifts[0]?.order_attempts ?? 0}`, `Group order ${cart.ref} is PAID but was refused by Paper`, [
+        `Group order ${cart.ref} is paid, and Paper refused to take it. It will not be retried automatically.`,
+        "Paper's reason is on its staff page:",
+        staffUrl(cart.host, cart.id),
+      ]);
+    }
     return 0;
   }
 
@@ -154,24 +197,36 @@ async function deliverToPaper(db: Db, cart: CartRow, opts: DeliverOpts): Promise
     cartId: cart.id, actor: "system", action: "sent_to_paper",
     detail: { orderId: result.orderId, units: result.units.length },
   });
+  return made;
+}
 
-  // A piñata refunded BEFORE the cart reached Paper was still sent (the
-  // order must be the same on every try) — take it back out now.
-  // (Read again: a refund may have begun between the first read and the claim.)
-  for (const g of (await giftsOf(db, cart.id)).filter((x) => x.refund_status !== "none" && x.order_status === "created")) {
+/**
+ * A piñata refunded BEFORE its cart reached Paper was still sent (the order
+ * must be the same on every try) — take it back out. Checked on every pass,
+ * not only the one that delivered the cart, so a server that stopped in
+ * between is caught up. If Paper can't or won't cancel it, a person is told.
+ */
+async function cancelRefundedAtPaper(db: Db, cart: CartRow, deadline: number): Promise<void> {
+  for (const g of (await giftsOf(db, cart.id)).filter(needsPaperCancel)) {
+    if (Date.now() > deadline) return; // the next pass carries on
     const c = await paper().cancelUnit(cart.ref, g.ref).catch((e) => ({ ok: false as const, tooLate: false, error: errText(e) }));
     if (c.ok) {
-      await db.query(`update builder_multi_gifts set order_status = 'canceled', updated_at = $2 where id = $1`, [
-        g.id,
-        nowIso(),
-      ]);
-    } else {
-      const why = `${g.ref} was refunded before the order reached Paper, and Paper could not cancel it (${c.error}) — cancel it in Paper by hand`;
-      await flagForReview(db, cart.id, why);
-      await logEvent(db, { cartId: cart.id, giftId: g.id, actor: "system", action: "needs_review", detail: { why } });
+      await db.query(
+        `update builder_multi_gifts set order_status = 'canceled', paper_cancel = 'cancelled', updated_at = $2 where id = $1`,
+        [g.id, nowIso()],
+      );
+      await logEvent(db, { cartId: cart.id, giftId: g.id, actor: "system", action: "cancelled_at_paper" });
+      continue;
     }
+    if (c.tooLate) {
+      await db.query(`update builder_multi_gifts set paper_cancel = 'too_late', updated_at = $2 where id = $1`, [g.id, nowIso()]);
+    }
+    const why = c.tooLate
+      ? `${g.ref} was refunded, but Paper had already labelled or shipped it — it will still arrive`
+      : `${g.ref} was refunded before the order reached Paper, and Paper could not cancel it — cancel it in Paper by hand, then clear this flag`;
+    await flagForReview(db, cart.id, why);
+    await logEvent(db, { cartId: cart.id, giftId: g.id, actor: "system", action: "needs_review", detail: { why, paper: c.error } });
   }
-  return made;
 }
 
 /* --- Shopify orders (NOT wired in) ------------------------------------------- */

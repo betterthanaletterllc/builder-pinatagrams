@@ -131,6 +131,8 @@ export type CartAnalytics = {
   phDistinctId?: string;
   phSessionId?: string;
   flow?: string;
+  /** The part of the discount that came off delivery, cents. */
+  shipOffCents?: number;
   variant?: string;
   /** classic | library | custom, one per gift. */
   tiers?: string[];
@@ -176,6 +178,10 @@ export type GiftRow = {
   tracking_url: string | null;
   shipped_at: Date | null;
   shipped_mail: "none" | "sending" | "sent" | "failed";
+  shipped_mails: number;
+  /** What Paper said when asked to cancel this unit (null = never asked). */
+  paper_cancel: "cancelled" | "too_late" | null;
+  refund_claimed_at: Date | string | null;
   shipped_mail_at: Date | null;
   tax_txn_status: "none" | "recorded" | "failed";
   tax_txn_attempts: number;

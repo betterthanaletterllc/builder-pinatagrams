@@ -1,6 +1,6 @@
 import type { Db } from "./db";
 import { recordPayment, settleCart } from "./settle";
-import { cartById, cartByPaymentIntent, flagForReview, logEvent, nowIso } from "./store";
+import { cartById, cartByPaymentIntent, flagForReview, logEvent, nowIso, releaseCodes } from "./store";
 import { stripe, type StripeEvent, type StripeSession } from "./stripe";
 
 /**
@@ -63,6 +63,7 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
         `update builder_multi_carts set status = 'expired', updated_at = $2 where id = $1 and status = 'awaiting_payment'`,
         [cart.id, nowIso()],
       );
+      await releaseCodes(db, cart.id);
       return done(cart.id, "expired");
     }
 
@@ -74,7 +75,7 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
       if (!cart) return done(null, "not ours");
       const ours = await db.query<{ cents: string | number | null }>(
         `select coalesce(sum(refund_cents), 0) as cents from builder_multi_gifts
-          where cart_id = $1 and refund_status in ('started', 'refunded')`,
+          where cart_id = $1 and stripe_refund_id is not null`,
         [cart.id],
       );
       const known = Number(ours.rows[0]?.cents ?? 0);

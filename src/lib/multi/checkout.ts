@@ -11,14 +11,15 @@ import {
 } from "../order-core";
 import { splitRecipientName } from "../shopify";
 import { artHash } from "./art-hash";
-import type { Fulfillment } from "./config";
+import { refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, type GiftDiscount } from "./discount";
-import { giftsProblem, loadWorld, quoteCart, TaxUnavailable, type PricedGift, type World } from "./quote";
+import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
+import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
-import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso } from "./store";
+import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso, releaseCodes } from "./store";
 import { stripe, type SessionInput } from "./stripe";
-import { freshGiftTax } from "./tax";
+import { forgetQuotedTax, freshGiftTax } from "./tax";
 import type {
   CartAnalytics,
   CartQuote,
@@ -56,6 +57,11 @@ import type {
  *  were checked a moment ago, and a page left open in a tab is a way to
  *  pay twice. (Stripe's minimum is 30 minutes.) */
 const SESSION_MINUTES = 60;
+/** A saved cart that never got its payment page is only good for this long:
+ *  after that its prices, dates and tax are stale and it is priced afresh. */
+const UNOPENED_CART_MS = 10 * 60_000;
+/** Stripe takes no payment under 50 cents. */
+const MIN_TOTAL_CENTS = 50;
 
 export type StartInput = {
   gifts: GiftInput[];
@@ -115,7 +121,7 @@ function shortName(name: string): string {
  *  discount), then one for all sales tax. */
 export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["items"] {
   const items: SessionInput["items"] = gifts.map((g) => ({
-    name: `Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`.slice(0, 200),
+    name: oneLine(`Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`).slice(0, 200),
     description: `${g.summary.title} · arrives ${g.summary.arrives} · ${
       g.carrier === "usps" ? "USPS First Class" : "FedEx"
     }${g.discount_cents > 0 ? ` · ${g.summary.discountLabel || "discount"} applied` : ""}`.slice(0, 400),
@@ -157,7 +163,8 @@ export function paperUnit(o: {
       ...(a.address2 ? { address2: a.address2 } : {}),
       city: a.city,
       state: a.province,
-      zip: a.zip,
+      // "787011234" and "78701-1234" are the same ZIP+4; send the usual form
+      zip: /^\d{9}$/.test(a.zip) ? `${a.zip.slice(0, 5)}-${a.zip.slice(5)}` : a.zip,
       country: "US",
       ...(a.phone ? { phone: a.phone } : {}),
     },
@@ -275,7 +282,9 @@ const fail = (status: number, code: string, error: string, extra: Partial<StartR
 
 async function openSession(db: Db, cart: CartRow, origin: string): Promise<StartResult> {
   const gifts = await giftsOf(db, cart.id);
-  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60;
+  // Counted from when the cart was saved, not from now: a retry of this
+  // call must send Stripe exactly the same request (same key, same page).
+  const expiresAt = Math.floor(new Date(cart.created_at).getTime() / 1000) + SESSION_MINUTES * 60;
   try {
     const session = await stripe().createSession({
       cartId: cart.id,
@@ -306,18 +315,37 @@ async function openSession(db: Db, cart: CartRow, origin: string): Promise<Start
   }
 }
 
-/** A retry of a key we've already seen. */
-async function resume(db: Db, cart: CartRow, hash: string, origin: string): Promise<StartResult> {
+/** A retry of a key we've already seen. Only ever hands back the SAME
+ *  payment page for the SAME total the buyer is looking at; anything else
+ *  sends the browser round again with a new key, which prices afresh. */
+async function resume(
+  db: Db,
+  cart: CartRow,
+  hash: string,
+  origin: string,
+  expectedTotalCents: number,
+): Promise<StartResult> {
   if (cart.status === "paid") {
     return fail(409, "already_paid", "This order is already paid.", { token: cart.token });
   }
-  if (cart.content_hash !== hash) {
+  if (cart.content_hash !== hash || cart.total_cents !== expectedTotalCents) {
     return fail(409, "cart_changed", "Your cart changed — review the total and try again.");
   }
   if (cart.status === "expired") {
     return fail(409, "expired", "That payment page has closed — review the total and try again.");
   }
-  if (!cart.stripe_session_id) return openSession(db, cart, origin);
+  if (!cart.stripe_session_id) {
+    if (Date.now() - new Date(cart.created_at).getTime() > UNOPENED_CART_MS) {
+      await db.query(
+        `update builder_multi_carts set status = 'expired', updated_at = $2
+          where id = $1 and status = 'awaiting_payment' and stripe_session_id is null`,
+        [cart.id, nowIso()],
+      );
+      await releaseCodes(db, cart.id);
+      return fail(409, "expired", "That took too long — review the total and try again.");
+    }
+    return openSession(db, cart, origin);
+  }
   const stillOpen =
     cart.stripe_session_url &&
     cart.stripe_expires_at &&
@@ -338,7 +366,18 @@ async function retire(db: Db, token: string): Promise<StartResult | null> {
   if (old.status === "paid") {
     return fail(409, "already_paid", "Your earlier order is already paid.", { token: old.token });
   }
-  if (old.status !== "awaiting_payment" || !old.stripe_session_id) return null;
+  if (old.status !== "awaiting_payment") return null;
+  if (!old.stripe_session_id) {
+    // Saved, but its payment page was never opened: close it for good, so a
+    // late retry of its key can't open one.
+    await db.query(
+      `update builder_multi_carts set status = 'expired', updated_at = $2
+        where id = $1 and status = 'awaiting_payment' and stripe_session_id is null`,
+      [old.id, nowIso()],
+    );
+    await releaseCodes(db, old.id);
+    return null;
+  }
   try {
     await stripe().expireSession(old.stripe_session_id);
   } catch {
@@ -361,6 +400,7 @@ async function retire(db: Db, token: string): Promise<StartResult | null> {
     `update builder_multi_carts set status = 'expired', updated_at = $2 where id = $1 and status = 'awaiting_payment'`,
     [old.id, nowIso()],
   );
+  await releaseCodes(db, old.id);
   await logEvent(db, { cartId: old.id, actor: "buyer", action: "replaced" });
   return null;
 }
@@ -392,7 +432,7 @@ export async function startMultiCheckout(
 
   const hash = contentHash(input.gifts, email, codes);
   const seen = await cartByClientKey(db, input.clientKey);
-  if (seen) return resume(db, seen, hash, input.origin);
+  if (seen) return resume(db, seen, hash, input.origin, input.expectedTotalCents);
 
   const world = await loadWorld(input.reqHost, input.previewVariant);
   if ("error" in world) return fail(world.status, "unavailable", world.error);
@@ -415,7 +455,16 @@ export async function startMultiCheckout(
     return fail(400, "not_ready", "Some piñatas need a look before you can pay.", { quote });
   }
   if (quote.totalCents !== input.expectedTotalCents) {
+    // The cart page showed a remembered tax answer that no longer holds:
+    // forget it, so the page shows today's from now on.
+    await forgetQuotedTax(
+      db,
+      (result.priced as PricedGift[]).map((g, i) => taxRequest(g, result.discounts[i])),
+    );
     return fail(409, "total_changed", "The total changed since you last looked — check the new total, then pay.", { quote });
+  }
+  if (quote.totalCents < MIN_TOTAL_CENTS) {
+    return fail(400, "not_ready", "This order is too small to pay for online — remove the discount code to continue.", { quote });
   }
   const priced = result.priced as PricedGift[];
   const taxes = result.taxes as GiftTax[];
@@ -445,6 +494,8 @@ export async function startMultiCheckout(
     // Paper takes every print file with its fingerprint. Library designs
     // have none yet: work it out from the file itself (lib/multi/art-hash).
     const need = [...new Set(priced.filter((g) => !g.line.frontGraphicSha256).map((g) => g.line.frontGraphic))];
+    // (A file outside the store's own CDN folder gets no fingerprint, so a
+    // cart naming one stops here — before any payment.)
     for (const url of need) {
       const sha = await artHash(db, url);
       if (!sha) {
@@ -455,13 +506,15 @@ export async function startMultiCheckout(
     }
   }
 
+  // Close the payment page this cart replaces BEFORE opening another: the
+  // buyer must never have two pages that can both take money.
   if (input.replacesToken && TOKEN_RE.test(input.replacesToken)) {
     const stop = await retire(db, input.replacesToken);
     if (stop) return stop;
   }
 
   const seq = (await db.query<{ n: string | number }>("select nextval('builder_multi_ref_seq') as n")).rows[0].n;
-  const cartRef = `MA-${seq}`;
+  const cartRef = `${refPrefix()}-${seq}`;
   const cartId = newId("mc");
   const token = newToken();
   const now = nowIso();
@@ -473,6 +526,7 @@ export async function startMultiCheckout(
     variant: world.ctx.variant.name,
     tiers: input.gifts.map((g) => graphicTier(g.graphic) ?? "library"),
     addonGifts: priced.filter((g) => g.line.addons.length > 0).length,
+    shipOffCents: offs.reduce((s, o) => s + o.shippingCents, 0),
   };
   const discountLabel = usedCodes.length ? `Discount (${usedCodes.map((c) => c.code).join(", ")})` : "";
   try {
@@ -544,7 +598,7 @@ export async function startMultiCheckout(
   } catch (e) {
     // Two requests with the same key raced: the other one made the cart.
     const other = await cartByClientKey(db, input.clientKey);
-    if (other) return resume(db, other, hash, input.origin);
+    if (other) return resume(db, other, hash, input.origin, input.expectedTotalCents);
     throw e;
   }
   await logEvent(db, {

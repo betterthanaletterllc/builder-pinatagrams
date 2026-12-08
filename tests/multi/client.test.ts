@@ -47,7 +47,7 @@ describe("a pasted list of addresses", () => {
     expect(rows[0].address).toMatchObject({ name: "Sam Rivera", city: "Austin", zip: "78701" });
   });
 
-  it("says which lines it couldn't read, keeps what a person can fix, and stops at twenty", () => {
+  it("says which lines it couldn't read, keeps what a person can fix, and reads every line (the page decides what fits)", () => {
     const { rows } = parseAddressList("Sam Rivera 100 Example St Austin TX\nPat Lee, 22 Sample Ave, Tulsa, Oklahoma City\nJo, 1 A St, Reno, ZZ 89501");
     expect(rows[0].problem).toMatch(/Couldn't read this line/);
     expect(rows[1].problem).toMatch(/Couldn't read this line/);
@@ -55,8 +55,11 @@ describe("a pasted list of addresses", () => {
     expect(rows[2]).toMatchObject({ problem: "", address: { province: "ZZ" } });
     const many = Array.from({ length: 25 }, (_, i) => `P${i}, ${i} Main St, Austin, TX 78701`).join("\n");
     const big = parseAddressList(many);
-    expect(big.rows).toHaveLength(20);
-    expect(big.tooMany).toBe(true);
+    expect(big.rows).toHaveLength(25);
+    expect(big).toMatchObject({ tooMany: false, unread: 0 });
+    const huge = parseAddressList(Array.from({ length: 205 }, (_, i) => `P${i}, ${i} Main St, Austin, TX 78701`).join("\n"));
+    expect(huge).toMatchObject({ tooMany: true, unread: 5 });
+    expect(huge.rows).toHaveLength(200);
     expect(parseAddressList("  \n ").rows).toEqual([]);
   });
 });

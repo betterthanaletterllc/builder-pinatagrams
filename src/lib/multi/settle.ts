@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto";
 import { POSTHOG_HOST, POSTHOG_KEY } from "../analytics-config";
 import type { Db } from "./db";
-import { deliverPaidCart, MAX_AUTO_ATTEMPTS, MAX_PAPER_ATTEMPTS, RETRY_GAP_MS, UNKNOWN_WAIT_MS } from "./deliver";
+import { alertStaff, staffUrl } from "./alert";
+import {
+  deliverPaidCart,
+  MAX_AUTO_ATTEMPTS,
+  MAX_PAPER_ATTEMPTS,
+  needsPaperCancel,
+  RETRY_GAP_MS,
+  UNKNOWN_WAIT_MS,
+} from "./deliver";
 import { mail, receiptEmail } from "./receipt";
-import { cartById, flagForReview, giftsOf, logEvent, nowIso } from "./store";
+import { cartById, giftsOf, logEvent, nowIso, releaseCodes } from "./store";
 import { stripe, type StripeSession } from "./stripe";
 import type { CartRow, GiftRow } from "./types";
 
@@ -27,6 +35,10 @@ import type { CartRow, GiftRow } from "./types";
 export { MAX_AUTO_ATTEMPTS, MAX_PAPER_ATTEMPTS, RETRY_GAP_MS, UNKNOWN_WAIT_MS };
 /** Leave time to answer before the platform's 60-second limit. */
 const DEFAULT_BUDGET_MS = 40_000;
+/** A payment page lives an hour; card payments land within it. A payment
+ *  that arrives much later came by a slow method (a bank debit), and the
+ *  delivery dates chosen at checkout may no longer be possible. */
+const LATE_PAYMENT_MS = 6 * 60 * 60_000;
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500);
 
@@ -53,6 +65,23 @@ export async function recordPayment(
   if (session.payment_status !== "paid") return { cart, proceed: false };
   if (cart.status === "paid") return { cart, proceed: !cart.needs_review };
 
+  // The money must be exactly what the cart says, in dollars, with a
+  // payment to point at, and paid while the cart was still fresh. Anything
+  // else waits for a person: nothing is made on a payment that doesn't add
+  // up. Decided BEFORE the cart is marked paid and written in the same
+  // statement, so "paid" never exists without its flag.
+  const ageMs = Date.now() - new Date(cart.created_at).getTime();
+  const problem =
+    session.amount_total !== cart.total_cents
+      ? `Stripe took ${session.amount_total} cents but the cart total is ${cart.total_cents}`
+      : (session.currency ?? "usd").toLowerCase() !== "usd"
+        ? `paid in ${session.currency}, not USD`
+        : !session.payment_intent
+          ? "Stripe sent no payment reference"
+          : ageMs > LATE_PAYMENT_MS
+            ? `the payment arrived ${Math.round(ageMs / 3_600_000)} hours after checkout (a slow payment method) — check the delivery dates are still possible, then clear this flag`
+            : null;
+
   const updated = await db.query<CartRow>(
     `update builder_multi_carts
         set status = 'paid',
@@ -62,6 +91,7 @@ export async function recordPayment(
             paid_at = $5,
             livemode = $6,
             buyer_name = $7,
+            needs_review = coalesce(needs_review, $8),
             updated_at = $5
       where id = $1 and status <> 'paid'
       returning *`,
@@ -72,7 +102,8 @@ export async function recordPayment(
       session.amount_total,
       nowIso(),
       session.livemode === true,
-      (session.customer_details?.name ?? "").trim().slice(0, 120) || null,
+      (session.customer_details?.name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) || null,
+      problem,
     ],
   );
   const paid = updated.rows[0];
@@ -92,21 +123,14 @@ export async function recordPayment(
     action: "paid",
     detail: { source, paidCents: session.amount_total, livemode: session.livemode },
   });
-  // The money must be exactly what the cart says, in dollars, with a
-  // payment to point at. Anything else waits for a person: no orders are
-  // made on a payment that doesn't add up.
-  const problem =
-    session.amount_total !== paid.total_cents
-      ? `Stripe took ${session.amount_total} cents but the cart total is ${paid.total_cents}`
-      : (session.currency ?? "usd").toLowerCase() !== "usd"
-        ? `paid in ${session.currency}, not USD`
-        : !session.payment_intent
-          ? "Stripe sent no payment reference"
-          : null;
   if (problem) {
-    await flagForReview(db, paid.id, problem);
     await logEvent(db, { cartId: paid.id, actor: "system", action: "needs_review", detail: { problem } });
-    return { cart: { ...paid, needs_review: problem }, proceed: false };
+    await alertStaff(`ma-flag-${paid.id}-paid`, `Group order ${paid.ref} is paid but needs a person`, [
+      `Group order ${paid.ref} was paid, but something about the payment doesn't add up, so nothing has been sent to the workshop.`,
+      "The reason is on its staff page:",
+      staffUrl(paid.host, paid.id),
+    ]);
+    return { cart: paid, proceed: false };
   }
   return { cart: paid, proceed: true };
 }
@@ -124,6 +148,7 @@ export async function checkPayment(db: Db, cart: CartRow, source: string): Promi
       `update builder_multi_carts set status = 'expired', updated_at = $2 where id = $1 and status = 'awaiting_payment'`,
       [cart.id, nowIso()],
     );
+    await releaseCodes(db, cart.id);
     return { ...cart, status: "expired" };
   }
   return cart;
@@ -245,8 +270,12 @@ export function paidEvent(cart: CartRow, gifts: GiftRow[]): Record<string, unkno
     properties: {
       revenue: cart.total_cents / 100,
       currency: "USD",
-      subtotal: (cart.merch_cents + cart.shipping_cents - cart.discount_cents) / 100,
-      discounts: cart.discount_cents / 100,
+      // as Shopify counts them on a one-address order: the piñatas after
+      // their discount, without delivery or tax; and the discount without
+      // delivery that was made free
+      subtotal: (cart.merch_cents - (cart.discount_cents - (a.shipOffCents ?? 0))) / 100,
+      discounts: (cart.discount_cents - (a.shipOffCents ?? 0)) / 100,
+      shipping: (cart.shipping_cents - (a.shipOffCents ?? 0)) / 100,
       has_discount_code: cart.discount_cents > 0,
       units: gifts.length,
       lines: gifts.length,
@@ -317,6 +346,11 @@ export function cartProgress(cart: CartRow, gifts: GiftRow[]): { complete: boole
       cart.receipt_attempts < MAX_AUTO_ATTEMPTS);
   for (const g of gifts) {
     if (g.order_status === "canceled") continue;
+    // refunded, still at Paper, and Paper hasn't been asked to cancel it yet
+    if (needsPaperCancel(g)) {
+      complete = false;
+      retryLater = true;
+    }
     // A refunded piñata still has to reach Paper's books when the rest of
     // its cart does (it is sent, then cancelled there) — until the whole
     // cart is delivered it counts as unfinished.
@@ -363,9 +397,12 @@ export async function settleCart(
     if (Date.now() > deadline) break;
     await recordTax(db, cart, g, force);
   }
-  await reportPaid(db, cart, gifts);
+  // (not for a cart that was flagged on this pass — e.g. a test payment)
+  if (!(await cartById(db, cart.id))?.needs_review) await reportPaid(db, cart, gifts);
 
   cart = (await cartById(db, cart.id))!;
   gifts = await giftsOf(db, cart.id);
+  // Flagged along the way: it now waits for a person, not for another try.
+  if (cart.needs_review) return { complete: false, retryLater: false, created };
   return { ...cartProgress(cart, gifts), created };
 }

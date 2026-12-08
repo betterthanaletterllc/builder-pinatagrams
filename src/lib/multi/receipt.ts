@@ -19,6 +19,10 @@ const esc = (s: string) =>
 
 export type ReceiptEmail = { subject: string; text: string; html: string };
 
+/** A name on one line: nothing typed into a form can break an email's
+ *  subject (or a payment page's line) across lines. */
+export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s{2,}/g, " ").trim();
+
 export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string): ReceiptEmail {
   const n = gifts.length;
   const subject = `Your Piñatagrams order ${cart.ref} — ${n} piñata${n === 1 ? "" : "s"} on the way`;
@@ -89,8 +93,8 @@ ${cart.discount_cents > 0 ? `<tr><td ${cell}>Discount (${esc(cart.discount_codes
   return { subject, text, html };
 }
 
-export function shippedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
-  const a = gift.recipient;
+export function shippedEmail(cart: CartRow, gift: GiftRow, opts: { replaced?: boolean } = {}): ReceiptEmail {
+  const a = { ...gift.recipient, name: oneLine(gift.recipient.name), city: oneLine(gift.recipient.city) };
   const carrier = gift.tracking_carrier
     ? /usps/i.test(gift.tracking_carrier)
       ? "USPS"
@@ -100,8 +104,12 @@ export function shippedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
     : gift.carrier === "usps"
       ? "USPS"
       : "FedEx";
-  const subject = `Your piñata for ${a.name} has shipped`;
-  const line = `The piñata for ${a.name} in ${a.city}, ${a.province} is on its way with ${carrier}.`;
+  const subject = opts.replaced
+    ? `New tracking number for your piñata for ${a.name}`
+    : `Your piñata for ${a.name} has shipped`;
+  const line = opts.replaced
+    ? `The tracking number for the piñata for ${a.name} in ${a.city}, ${a.province} has changed. Please use this one (${carrier}); the earlier one no longer works.`
+    : `The piñata for ${a.name} in ${a.city}, ${a.province} is on its way with ${carrier}.`;
   const track = gift.tracking_number ? `Tracking number: ${gift.tracking_number}` : "";
   const url = gift.tracking_url && /^https:\/\//.test(gift.tracking_url) ? gift.tracking_url : "";
   return {
@@ -109,13 +117,13 @@ export function shippedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
     text: [line, `Expected: ${gift.summary.arrives}`, track, url ? `Track it: ${url}` : "", "", `Order reference: ${cart.ref} (${gift.ref})`]
       .filter((l, i) => l !== "" || i === 4)
       .join("\n"),
-    html: `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><h1 style="font-size:22px;margin:0 0 8px">It's on its way!</h1><p style="font-size:15px">${esc(line)}</p><p style="font-size:14px">Expected: ${esc(gift.summary.arrives)}</p>${track ? `<p style="font-size:14px">${esc(track)}</p>` : ""}${url ? `<p style="font-size:15px"><a href="${esc(url)}" style="color:#3b4cca">Track this piñata</a></p>` : ""}<p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+    html: `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><h1 style="font-size:22px;margin:0 0 8px">${opts.replaced ? "New tracking number" : "It's on its way!"}</h1><p style="font-size:15px">${esc(line)}</p><p style="font-size:14px">Expected: ${esc(gift.summary.arrives)}</p>${track ? `<p style="font-size:14px">${esc(track)}</p>` : ""}${url ? `<p style="font-size:15px"><a href="${esc(url)}" style="color:#3b4cca">Track this piñata</a></p>` : ""}<p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
   };
 }
 
 export function refundEmail(cart: CartRow, gift: GiftRow, cents: number): ReceiptEmail {
   const subject = `Refund for your Piñatagrams order ${cart.ref}`;
-  const line = `We've refunded ${usd(cents)} for the piñata for ${gift.recipient.name} (${gift.summary.title}).`;
+  const line = `We've refunded ${usd(cents)} for the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}).`;
   const tail = "It goes back to the card you paid with; banks usually show it within 5–10 business days.";
   return {
     subject,
@@ -155,7 +163,13 @@ export const realMail: MailPort = {
     });
     const json = (await res.json().catch(() => null)) as { id?: string; message?: string } | null;
     if (!res.ok || !json?.id) {
-      throw new Error(`Resend refused the email (HTTP ${res.status}): ${json?.message ?? "no detail"}`);
+      // "refused" = Resend read it and said no (the same send would be
+      // refused again). A busy or broken Resend is "not accepted": the same
+      // send, with the same key, is simply tried again.
+      const definite = res.status >= 400 && res.status < 500 && ![408, 409, 425, 429].includes(res.status);
+      throw new Error(
+        `Resend ${definite ? "refused" : "did not accept"} the email (HTTP ${res.status}): ${json?.message ?? "no detail"}`,
+      );
     }
     return json.id;
   },

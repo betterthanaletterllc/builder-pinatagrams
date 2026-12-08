@@ -56,6 +56,9 @@ export type PaperPort = {
 const TIMEOUT_MS = 15_000;
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+/** An id or a tracking number: text, or a number written as text. */
+const idOf = (v: unknown) =>
+  typeof v === "string" && v ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : null;
 
 async function call(method: "GET" | "POST", path: string, body?: unknown, key?: string): Promise<Response> {
   const base = paperUrl();
@@ -76,7 +79,16 @@ async function call(method: "GET" | "POST", path: string, body?: unknown, key?: 
 async function errorOf(res: Response): Promise<string> {
   const j = (await res.json().catch(() => null)) as { error?: unknown; field?: unknown } | null;
   const field = typeof j?.field === "string" ? ` (${j.field})` : "";
-  return `${typeof j?.error === "string" ? j.error : `Paper answered HTTP ${res.status}`}${field}`.slice(0, 400);
+  const e = j?.error;
+  const said =
+    typeof e === "string" && e
+      ? e
+      : e && typeof e === "object" && typeof (e as { message?: unknown }).message === "string"
+        ? (e as { message: string }).message
+        : e && typeof e === "object"
+          ? JSON.stringify(e)
+          : "";
+  return `${said ? `${said} — ` : ""}Paper answered HTTP ${res.status}${field}`.replace(/^(.*) — Paper answered HTTP \d+/, "$1").slice(0, 400);
 }
 
 export const realPaper: PaperPort = {
@@ -94,19 +106,22 @@ export const realPaper: PaperPort = {
       } | null;
       const units = Array.isArray(j?.units)
         ? j!.units.flatMap((u) =>
-            str(u?.unitRef) && str(u?.paperUnitId)
-              ? [{ unitRef: str(u.unitRef)!, paperUnitId: str(u.paperUnitId)!, shipDay: str(u.shipDay) }]
+            str(u?.unitRef) && idOf(u?.paperUnitId)
+              ? [{ unitRef: str(u.unitRef)!, paperUnitId: idOf(u.paperUnitId)!, shipDay: str(u.shipDay) }]
               : [],
           )
         : [];
-      if (!str(j?.orderId) || units.length === 0) {
-        return { ok: false, refused: false, error: "Paper answered, but not with an order" };
+      if (!idOf(j?.orderId) || units.length === 0) {
+        return { ok: false, refused: false, error: "Paper answered OK, but not with an order this code can read" };
       }
-      return { ok: true, orderId: str(j!.orderId)!, units };
+      return { ok: true, orderId: idOf(j!.orderId)!, units };
     }
     return {
       ok: false,
-      refused: res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429,
+      // Refused = Paper READ the order and said no. A wrong token (401/403),
+      // a wrong address (404) or "slow down" (408/425/429) is a set-up or
+      // traffic problem: the same order will go through once it is fixed.
+      refused: res.status >= 400 && res.status < 500 && ![401, 403, 404, 408, 425, 429].includes(res.status),
       error: await errorOf(res),
     };
   },
@@ -116,7 +131,10 @@ export const realPaper: PaperPort = {
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(await errorOf(res));
     const j = (await res.json().catch(() => null)) as { units?: Record<string, unknown>[] } | Record<string, unknown>[] | null;
-    const list = Array.isArray(j) ? j : Array.isArray(j?.units) ? j!.units : [];
+    const list = Array.isArray(j) ? j : Array.isArray(j?.units) ? j!.units : null;
+    // An answer in a shape this code doesn't know is "couldn't ask", never
+    // "nothing has shipped".
+    if (!list) throw new Error("Paper's status answer wasn't a list of units");
     return list.flatMap((u) =>
       str(u?.unitRef)
         ? [
@@ -125,7 +143,7 @@ export const realPaper: PaperPort = {
               status: str(u.status) ?? "",
               shipDay: str(u.shipDay),
               carrier: str(u.carrier),
-              trackingNumber: str(u.trackingNumber),
+              trackingNumber: idOf(u.trackingNumber),
               trackingUrl: str(u.trackingUrl),
             },
           ]
@@ -159,8 +177,11 @@ export function paper(): PaperPort {
 
 /* --- "a unit shipped" notices from Paper -------------------------------------- */
 
-export type PaperShipped = {
-  event: "unit.shipped";
+/** A signed message from Paper. Only "unit.shipped" means anything here;
+ *  any other event is acknowledged and ignored (never refused — Paper
+ *  would keep re-sending it). */
+export type PaperNotice = {
+  event: string;
   eventId: string;
   reference: string;
   unitRef: string;
@@ -169,35 +190,36 @@ export type PaperShipped = {
   trackingUrl: string;
   shippedAt: string;
 };
+/** @deprecated the old name */
+export type PaperShipped = PaperNotice;
 
 /**
  * Check a notice really came from Paper: `X-Paper-Signature: sha256=<hex>`,
  * the HMAC-SHA256 of the RAW body with the channel's notify secret
- * (PAPER_NOTIFY_SECRET — not the intake token). Throws on anything wrong.
+ * (PAPER_NOTIFY_SECRET — not the intake token). Throws on a bad signature
+ * or a body that isn't JSON; a well-signed message of any shape is returned
+ * for the handler to act on or ignore.
  */
-export function verifyPaperNotice(rawBody: string, header: string | null, secret: string): PaperShipped {
+export function verifyPaperNotice(rawBody: string, header: string | null, secret: string): PaperNotice {
   if (!secret) throw new Error("notify secret not configured");
   const m = /^sha256=([a-f0-9]{64})$/i.exec((header ?? "").trim());
   if (!m) throw new Error("missing or malformed X-Paper-Signature");
   const expected = createHmac("sha256", secret).update(rawBody, "utf8").digest();
   if (!timingSafeEqual(Buffer.from(m[1], "hex"), expected)) throw new Error("signature does not match");
-  const j = JSON.parse(rawBody) as Record<string, unknown>;
-  const need = (k: string) => {
-    const v = j?.[k];
-    if (typeof v !== "string" || !v) throw new Error(`notice has no ${k}`);
-    return v;
-  };
+  const parsed = JSON.parse(rawBody) as unknown;
+  const j = (parsed && typeof parsed === "object" ? parsed : {}) as Record<string, unknown>;
+  const text = (k: string) => idOf(j[k]) ?? "";
   return {
-    event: need("event") as "unit.shipped",
-    // older senders may omit eventId: the unit and its tracking number say
+    event: text("event"),
+    // a sender that omits eventId: the unit and its tracking number say
     // which shipment this is just as well
-    eventId: typeof j.eventId === "string" && j.eventId ? j.eventId : `${need("unitRef")}:${String(j.trackingNumber ?? "")}`,
-    reference: need("reference"),
-    unitRef: need("unitRef"),
-    carrier: typeof j.carrier === "string" ? j.carrier : "",
-    trackingNumber: typeof j.trackingNumber === "string" ? j.trackingNumber : "",
-    trackingUrl: typeof j.trackingUrl === "string" ? j.trackingUrl : "",
-    shippedAt: typeof j.shippedAt === "string" ? j.shippedAt : "",
+    eventId: text("eventId") || `${text("unitRef")}:${text("trackingNumber")}`,
+    reference: text("reference"),
+    unitRef: text("unitRef"),
+    carrier: text("carrier"),
+    trackingNumber: text("trackingNumber"),
+    trackingUrl: text("trackingUrl"),
+    shippedAt: text("shippedAt"),
   };
 }
 

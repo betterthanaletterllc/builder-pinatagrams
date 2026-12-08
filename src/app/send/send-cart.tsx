@@ -17,10 +17,12 @@ import { CORPORATE_URL } from "@/lib/links";
 import { ADDRESS_LIST_MAX, parseAddressList, type ParsedRow } from "@/lib/multi/address-list";
 import {
   cartSignature,
+  discountCodeProblem,
   duplicateGift,
   EMPTY_MULTI,
   giftsFromLine,
   loadMultiCart,
+  MULTI_KEY,
   newClientKey,
   saveMultiCart,
   wireGifts,
@@ -74,6 +76,21 @@ type Props = {
 
 const MESSAGE_LIMIT = 300;
 
+/** Asks whether the payment page last opened from this browser was paid
+ *  (the token goes in a header, not the address). */
+async function wasPaid(token: string): Promise<boolean> {
+  try {
+    const r = await fetch(`/api/multi/status?c=${encodeURIComponent(token)}`, {
+      headers: { "x-cart-token": token },
+      cache: "no-store",
+    });
+    const j = (r.ok ? await r.json() : null) as { cart?: { status?: string } } | null;
+    return j?.cart?.status === "paid";
+  } catch {
+    return false;
+  }
+}
+
 function addressLine(a: DeliveryAddress): string {
   return `${a.address1}${a.address2 ? `, ${a.address2}` : ""}, ${a.city}, ${a.province} ${a.zip}`;
 }
@@ -103,30 +120,86 @@ export default function SendCart(p: Props) {
   const [emailTouched, setEmailTouched] = useState(false);
   const [saveProblem, setSaveProblem] = useState(false);
   const [codeInput, setCodeInput] = useState("");
+  const [codeError, setCodeError] = useState<string | null>(null);
+  const [bringNote, setBringNote] = useState<string | null>(null);
+  /** Which cart (its wireKey) the quote on screen was worked out for. */
+  const [quoteKey, setQuoteKey] = useState<string | null>(null);
+  const [quoteFailed, setQuoteFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   const inFlight = useRef(false);
+  // The cart as it is on screen. Storage is only for keeping it: "Pay" sends
+  // THIS, so a save the browser refused can never pay for an older cart.
+  const cartRef = useRef<MultiCart>(EMPTY_MULTI);
+  const saveFailed = useRef(false);
+  const editingRef = useRef<MultiGift | null>(null);
+  // Another tab changed the cart while the editor was open: take it on close.
+  const otherTab = useRef(false);
+
+  const show = useCallback((c: MultiCart) => {
+    cartRef.current = c;
+    setCart(c);
+  }, []);
+
+  // A payment page was opened from this browser: if it was PAID (the tab
+  // was closed before the thank-you page), never offer to pay again.
+  const leaveIfPaid = useCallback((c: MultiCart) => {
+    const token = c.lastToken;
+    if (!token) return;
+    void wasPaid(token).then((paid) => {
+      if (paid) window.location.replace(`/send/thanks?c=${token}`);
+    });
+  }, []);
 
   useEffect(() => {
     const c = loadMultiCart();
-    setCart(c);
+    show(c);
     setSingle(loadCart().reduce((n, l) => n + l.qty, 0));
     setReady(true);
-    // A payment page was opened from this browser: if it was PAID (the tab
-    // was closed before the thank-you page), never offer to pay again.
-    if (c.lastToken) {
-      fetch(`/api/multi/status?c=${encodeURIComponent(c.lastToken)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((j: { cart?: { status?: string } } | null) => {
-          if (j?.cart?.status === "paid") window.location.replace(`/send/thanks?c=${c.lastToken}`);
-        })
-        .catch(() => {});
-    }
-  }, []);
+    leaveIfPaid(c);
+  }, [show, leaveIfPaid]);
 
   const commit = useCallback((next: MultiCart) => {
+    cartRef.current = next;
     setCart(next);
-    setSaveProblem(!saveMultiCart(next));
+    saveFailed.current = !saveMultiCart(next);
+    setSaveProblem(saveFailed.current);
   }, []);
-  const setGifts = (gifts: MultiGift[]) => commit({ ...cart, gifts });
+  const setGifts = (gifts: MultiGift[]) => commit({ ...cartRef.current, gifts });
+
+  // Back from Stripe's page, the browser may show this page exactly as it
+  // was left — mid-payment. Wake it up with the saved cart (unless the last
+  // save failed: then what's on screen is newer).
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      inFlight.current = false;
+      setBusy(false);
+      if (!saveFailed.current) show(loadMultiCart());
+      setSingle(loadCart().reduce((n, l) => n + l.qty, 0));
+      leaveIfPaid(cartRef.current);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [show, leaveIfPaid]);
+
+  // Another tab changed the cart: show its version (after the editor closes,
+  // if one is open here).
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== null && e.key !== MULTI_KEY) return;
+      if (editingRef.current) otherTab.current = true;
+      else show(loadMultiCart());
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [show]);
+  useEffect(() => {
+    editingRef.current = editing;
+    if (!editing && otherTab.current) {
+      otherTab.current = false;
+      show(loadMultiCart());
+    }
+  }, [editing, show]);
 
   /* --- prices: always the server's ---------------------------------------- */
 
@@ -143,11 +216,16 @@ export default function SendCart(p: Props) {
     if (wire.length === 0) {
       setQuote(null);
       setQuoteNote(null);
+      setQuoteFailed(false);
+      setPricing(false);
+      setQuoteKey(wireKey);
       return;
     }
+    const forKey = wireKey;
     const ctrl = new AbortController();
     const timer = setTimeout(async () => {
       setPricing(true);
+      setQuoteFailed(false);
       try {
         const preview = previewVariantName();
         const r = await fetch("/api/multi/quote", {
@@ -165,17 +243,23 @@ export default function SendCart(p: Props) {
           error?: string;
           taxError?: string;
         } | null;
+        if (ctrl.signal.aborted) return;
         if (r.ok && j?.quote) {
           setQuote(j.quote);
           setQuoteNote(j.taxError ?? null);
+          setQuoteFailed(!!j.taxError);
         } else {
           setQuote(null);
-          setQuoteNote(j?.error ?? "We couldn't price your order just now — try again in a moment.");
+          setQuoteNote(j?.error ?? "We couldn't work out your total just now.");
+          setQuoteFailed(r.status >= 500 || r.status === 429 || !j?.error);
         }
+        setQuoteKey(forKey);
       } catch {
         if (!ctrl.signal.aborted) {
           setQuote(null);
-          setQuoteNote("We couldn't price your order just now — check your connection.");
+          setQuoteNote("We couldn't work out your total just now — check your connection.");
+          setQuoteFailed(true);
+          setQuoteKey(forKey);
         }
       } finally {
         if (!ctrl.signal.aborted) setPricing(false);
@@ -187,7 +271,9 @@ export default function SendCart(p: Props) {
     };
     // wireKey stands for `wire`
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wireKey, ready]);
+  }, [wireKey, ready, retry]);
+  // The total on screen is for the cart on screen, and nothing is being re-asked.
+  const quoteCurrent = quoteKey === wireKey && !pricing;
 
   const quoteFor = (id: string): GiftQuote | undefined => quote?.gifts.find((g) => g.id === id);
 
@@ -221,7 +307,10 @@ export default function SendCart(p: Props) {
       el?.scrollIntoView({ block: "center", behavior: "smooth" });
       return;
     }
-    setGifts(cart.gifts.map((g) => (g.id === editing.id ? editing : g)));
+    // If another tab changed the cart meanwhile, the edit goes onto its version.
+    const base = otherTab.current ? loadMultiCart() : cartRef.current;
+    otherTab.current = false;
+    commit({ ...base, gifts: base.gifts.map((g) => (g.id === editing.id ? editing : g)) });
     setEditing(null);
   };
   const patch = (x: Partial<MultiGift>) => setEditing((e) => (e ? { ...e, ...x } : e));
@@ -236,16 +325,29 @@ export default function SendCart(p: Props) {
   const duplicate = (g: MultiGift) => {
     if (room <= 0) return;
     const d = duplicateGift(g);
-    commit({ ...cart, gifts: [...cart.gifts, d] });
+    commit({ ...cartRef.current, gifts: [...cartRef.current.gifts, d] });
     openEdit(d);
   };
   const bringSingle = () => {
-    const lines = loadCart();
-    const add = lines.flatMap(giftsFromLine).slice(0, Math.max(0, room));
+    // Only what fits comes over; the rest stays in the one-person order.
+    let space = Math.max(0, p.max - cartRef.current.gifts.length);
+    const add: MultiGift[] = [];
+    const stay = loadCart().flatMap((l) => {
+      const take = Math.min(space, l.qty, 25); // giftsFromLine makes 25 at most
+      space -= take;
+      add.push(...giftsFromLine({ ...l, qty: take }).slice(0, take));
+      return take >= l.qty ? [] : [{ ...l, qty: l.qty - take }];
+    });
     if (!add.length) return;
-    commit({ ...cart, gifts: [...cart.gifts, ...add] });
-    saveCart([]);
-    setSingle(0);
+    commit({ ...cartRef.current, gifts: [...cartRef.current.gifts, ...add] });
+    saveCart(stay);
+    const left = stay.reduce((n, l) => n + l.qty, 0);
+    setSingle(left);
+    setBringNote(
+      left > 0
+        ? `Brought in ${add.length}. The other ${left} stayed in your other order — one order for several people holds ${p.max} piñatas at most.`
+        : null,
+    );
   };
 
   /* --- pay --------------------------------------------------------------------- */
@@ -253,10 +355,12 @@ export default function SendCart(p: Props) {
   const emailBad = !cart.email.trim()
     ? "Enter your email — your receipt and shipping updates go there."
     : emailProblem(cart.email);
-  const canPay = !!quote?.ready && quote.totalCents !== null && !editing;
+  const canPay = !!quote?.ready && quote.totalCents !== null && !editing && quoteCurrent;
 
   const pay = async () => {
-    if (inFlight.current || !quote || quote.totalCents === null) return;
+    if (inFlight.current || !quote || quote.totalCents === null || !quoteCurrent) return;
+    const total = quote.totalCents;
+    const keyNow = wireKey;
     setEmailTouched(true);
     if (emailBad) {
       document.getElementById("send-email")?.focus();
@@ -266,17 +370,19 @@ export default function SendCart(p: Props) {
     setBusy(true);
     setPayError(null);
     const attempt = async (again: boolean): Promise<void> => {
-      const current = loadMultiCart();
+      let current = cartRef.current;
       const sig = cartSignature(current.gifts, current.email, current.codes);
       // The same cart re-sends the same key (one payment page, however many
-      // taps); a changed cart gets a new key and closes the old page.
+      // taps); a changed cart gets a new key.
       let key = current.clientKey;
-      let replaces: string | null = null;
       if (!key || current.keyFor !== sig || again) {
         key = newClientKey();
-        replaces = current.lastToken;
-        saveMultiCart({ ...current, clientKey: key, keyFor: sig });
+        current = { ...current, clientKey: key, keyFor: sig };
+        commit(current);
       }
+      // Always name the last payment page opened, so the server closes it
+      // before opening another (it ignores it when it's this same cart).
+      const replaces = current.lastToken;
       const preview = previewVariantName();
       const analytics = readAnalyticsIds();
       let res: Response;
@@ -288,7 +394,7 @@ export default function SendCart(p: Props) {
             gifts: wireGifts(current.gifts),
             email: current.email.trim(),
             clientKey: key,
-            expectedTotalCents: quote.totalCents,
+            expectedTotalCents: total,
             ...(current.codes.length ? { discountCodes: current.codes } : {}),
             ...(replaces ? { replacesToken: replaces } : {}),
             ...(Object.keys(analytics).length ? { analytics } : {}),
@@ -307,9 +413,8 @@ export default function SendCart(p: Props) {
         quote?: CartQuote;
       } | null;
       if (res.ok && j?.url && j.token && /^https:\/\//.test(j.url)) {
-        const now = loadMultiCart();
-        saveMultiCart({ ...now, lastToken: j.token, lastIds: current.gifts.map((g) => g.id) });
-        trackBeginCheckout(quote.totalCents);
+        commit({ ...cartRef.current, lastToken: j.token, lastIds: current.gifts.map((g) => g.id) });
+        trackBeginCheckout(total);
         window.location.assign(j.url);
         return new Promise(() => {}); // the page is leaving: stay busy
       }
@@ -318,7 +423,10 @@ export default function SendCart(p: Props) {
         return new Promise(() => {});
       }
       if ((j?.code === "cart_changed" || j?.code === "expired") && !again) return attempt(true);
-      if (j?.quote) setQuote(j.quote);
+      if (j?.quote) {
+        setQuote(j.quote);
+        setQuoteKey(keyNow);
+      }
       setPayError(j?.error ?? "We couldn't start your payment just now — nothing was charged. Please try again.");
     };
     await attempt(false);
@@ -360,6 +468,11 @@ export default function SendCart(p: Props) {
               <strong>“Sending to several people?”</strong> — it lands here, ready for its recipient.
             </p>
           </Callout>
+          {bringNote && (
+            <p className={s.note} role="status">
+              {bringNote}
+            </p>
+          )}
           {single > 0 && (
             <p>
               <Button variant="secondary" onClick={bringSingle}>
@@ -463,7 +576,7 @@ export default function SendCart(p: Props) {
                         className={steps.linkBtn}
                         onClick={() => {
                           setConfirmRemove(null);
-                          setGifts(cart.gifts.filter((x) => x.id !== g.id));
+                          setGifts(cartRef.current.gifts.filter((x) => x.id !== g.id));
                         }}
                       >
                         Remove
@@ -501,10 +614,12 @@ export default function SendCart(p: Props) {
                       />
                     </div>
 
-                    {p.uspsOffered && (
+                    {/* also shown when a saved USPS piñata can no longer go USPS, so it can be moved to FedEx */}
+                    {(p.uspsOffered || editing.carrier === "usps") && (
                       <div>
                         <h3>How should it travel?</h3>
                         <fieldset className={`${steps.options} ${steps.twoUp}`}>
+                          <legend className={steps.srOnly}>How should it travel?</legend>
                           <OptionCard
                             name={`carrier-${g.id}`}
                             value="fedex"
@@ -522,6 +637,8 @@ export default function SendCart(p: Props) {
                             title="USPS First Class"
                             description="Arrives within 2–3 business days of your selected date"
                             aside={formatCents(p.uspsCents)}
+                            disabled={!p.uspsOffered}
+                            disabledReason="Not available right now — choose FedEx"
                           />
                         </fieldset>
                       </div>
@@ -649,11 +766,17 @@ export default function SendCart(p: Props) {
               </button>
             )}
           </div>
+          {bringNote && (
+            <p className={s.note} role="status">
+              {bringNote}
+            </p>
+          )}
 
           {pasteOpen && !editing && (
             <PasteList
               gifts={cart.gifts}
               room={room}
+              max={p.max}
               uspsOffered={p.uspsOffered}
               onAdd={(next) => {
                 setGifts(next);
@@ -664,7 +787,7 @@ export default function SendCart(p: Props) {
           )}
 
           <h2 className={s.h2}>Your total</h2>
-          <div className={s.totals} aria-live="polite" aria-busy={pricing}>
+          <div className={s.totals} aria-live="polite" aria-busy={!quoteCurrent}>
             <dl style={{ margin: 0 }}>
               <div className={s.kv}>
                 <dt>Piñatas ({count})</dt>
@@ -690,24 +813,45 @@ export default function SendCart(p: Props) {
               </div>
             </dl>
             <p className={s.note}>
-              {quote?.ready
-                ? "Sales tax is worked out for each delivery address, and only where we collect it."
+              {!quoteCurrent
+                ? "Working out your total…"
                 : quoteNote ??
-                  (pricing
-                    ? "Working out your total…"
+                  (quote?.ready
+                    ? "Sales tax is worked out for each delivery address, and only where we collect it."
                     : "The total and sales tax appear once every piñata has its recipient, date and message.")}
             </p>
+            {quoteCurrent && quoteFailed && (
+              <p className={s.rowBtns} style={{ marginTop: 10 }}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setPricing(true);
+                    setRetry((n) => n + 1);
+                  }}
+                >
+                  Try again
+                </Button>
+              </p>
+            )}
           </div>
 
           <form
             className={s.codeBox}
             onSubmit={(e) => {
               e.preventDefault();
-              const code = codeInput.trim().toUpperCase().slice(0, 64);
-              if (!code || cart.codes.includes(code)) return setCodeInput("");
-              // newest first, two at most (one for the piñatas, one for delivery)
-              commit({ ...cart, codes: [code, ...cart.codes].slice(0, 2) });
+              const code = codeInput.trim().toUpperCase();
+              const now = cartRef.current;
+              if (!code || now.codes.includes(code)) {
+                setCodeError(null);
+                return setCodeInput("");
+              }
+              const problem = discountCodeProblem(code);
+              if (problem) return setCodeError(problem);
+              // two at most (one for the piñatas, one for delivery)
+              if (now.codes.length >= 2) return setCodeError("Two codes at most — remove one first.");
+              commit({ ...now, codes: [code, ...now.codes] });
               setCodeInput("");
+              setCodeError(null);
             }}
           >
             <TextField
@@ -718,7 +862,11 @@ export default function SendCart(p: Props) {
               autoCapitalize="characters"
               maxLength={64}
               value={codeInput}
-              onChange={(e) => setCodeInput(e.target.value)}
+              error={codeError ?? undefined}
+              onChange={(e) => {
+                setCodeInput(e.target.value);
+                setCodeError(null);
+              }}
             />
             <Button type="submit" variant="secondary" disabled={!codeInput.trim()}>
               Apply
@@ -741,7 +889,10 @@ export default function SendCart(p: Props) {
                 <button
                   type="button"
                   className={steps.linkBtn}
-                  onClick={() => commit({ ...cart, codes: cart.codes.filter((c) => c !== code) })}
+                  onClick={() => {
+                    commit({ ...cartRef.current, codes: cartRef.current.codes.filter((c) => c !== code) });
+                    setCodeError(null);
+                  }}
                 >
                   Remove<span className={steps.srOnly}> code {code}</span>
                 </button>
@@ -760,7 +911,7 @@ export default function SendCart(p: Props) {
               value={cart.email}
               error={emailTouched && emailBad ? emailBad : undefined}
               onBlur={() => setEmailTouched(true)}
-              onChange={(e) => commit({ ...cart, email: e.target.value })}
+              onChange={(e) => commit({ ...cartRef.current, email: e.target.value })}
             />
             {payError && (
               <Callout tone="error" role="alert">
@@ -768,10 +919,14 @@ export default function SendCart(p: Props) {
               </Callout>
             )}
             <Button size="lg" block busy={busy} disabled={!canPay || busy} onClick={pay}>
-              {quote?.ready && quote.totalCents !== null ? `Pay ${formatCents(quote.totalCents)}` : "Pay"}
+              {!quoteCurrent
+                ? "Working out your total…"
+                : quote?.ready && quote.totalCents !== null
+                  ? `Pay ${formatCents(quote.totalCents)}`
+                  : "Pay"}
             </Button>
             <p className={s.note}>
-              You pay on Stripe&apos;s secure page, by card. Gift cards and Shop Pay can&apos;t be used on an order for
+              You pay on Stripe&apos;s secure payment page. Gift cards and Shop Pay can&apos;t be used on an order for
               several people — to use one, send to one person at a time. Sending 15 or more?{" "}
               <a href={CORPORATE_URL}>See corporate orders.</a>
             </p>
@@ -786,12 +941,14 @@ export default function SendCart(p: Props) {
 function PasteList({
   gifts,
   room,
+  max,
   uspsOffered,
   onAdd,
   onClose,
 }: {
   gifts: MultiGift[];
   room: number;
+  max: number;
   uspsOffered: boolean;
   onAdd: (next: MultiGift[]) => void;
   onClose: () => void;
@@ -799,7 +956,8 @@ function PasteList({
   const [templateId, setTemplateId] = useState(gifts[0]?.id ?? "");
   const [text, setText] = useState("");
   const [rows, setRows] = useState<ParsedRow[] | null>(null);
-  const [tooMany, setTooMany] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const [fileNote, setFileNote] = useState<string | null>(null);
   const template = gifts.find((g) => g.id === templateId) ?? gifts[0];
   const emptyTemplate = template && !template.address.name.trim() && !template.address.address1.trim();
   const capacity = room + (emptyTemplate ? 1 : 0);
@@ -807,10 +965,12 @@ function PasteList({
   const read = (t: string) => {
     const r = parseAddressList(t);
     setRows(r.rows);
-    setTooMany(r.tooMany);
+    setUnread(r.unread);
   };
   const good = (rows ?? []).filter((r) => !r.problem);
   const taking = good.slice(0, capacity);
+  const takingLines = new Set(taking.map((r) => r.line));
+  const leftOut = good.length - taking.length;
 
   const add = () => {
     if (!template || !taking.length) return;
@@ -849,6 +1009,7 @@ function PasteList({
             onChange={(e) => {
               setText(e.target.value);
               setRows(null);
+              setFileNote(null);
             }}
           />
         </div>
@@ -865,7 +1026,12 @@ function PasteList({
               onChange={async (e) => {
                 const f = e.target.files?.[0];
                 e.target.value = "";
-                if (!f || f.size > 200_000) return;
+                if (!f) return;
+                if (f.size > 200_000) {
+                  setFileNote("That file is too big to read (200 KB at most). Save just the address columns, or paste the rows instead.");
+                  return;
+                }
+                setFileNote(null);
                 const t = await f.text();
                 setText(t);
                 read(t);
@@ -876,6 +1042,11 @@ function PasteList({
             Close
           </button>
         </div>
+        {fileNote && (
+          <p className={s.problem} role="alert">
+            {fileNote}
+          </p>
+        )}
 
         {rows && (
           <div className="ph-sensitive" data-ph-mask>
@@ -904,6 +1075,9 @@ function PasteList({
                               {!r.problem && " (you can fix it after adding)"}
                             </div>
                           ))}
+                          {!r.problem && !takingLines.has(r.line) && (
+                            <div className={s.problem}>Won&apos;t be added — this order is full.</div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -911,9 +1085,12 @@ function PasteList({
                 </tbody>
               </table>
             )}
-            {(tooMany || good.length > taking.length) && (
+            {(leftOut > 0 || unread > 0) && (
               <p className={s.problem}>
-                Only {taking.length} more {taking.length === 1 ? "person fits" : "people fit"} in this order.
+                {leftOut > 0 &&
+                  `Only ${capacity} more ${capacity === 1 ? "person fits" : "people fit"} in this order (${max} piñatas at most), so ${leftOut} ${leftOut === 1 ? "person was" : "people were"} left out. `}
+                {unread > 0 && `The last ${unread} line${unread === 1 ? " was" : "s were"} not read — the list is too long. `}
+                Send the rest in another order.
               </p>
             )}
             {taking.length > 0 && (
@@ -923,7 +1100,8 @@ function PasteList({
             )}
             <p className={s.note}>
               Each gets the same piñata, delivery date, speed and message as the one chosen above — change any of them
-              afterwards.
+              afterwards. If that message starts with a name (like &ldquo;Sam,&rdquo;), each card starts with its own
+              person&apos;s first name instead. Check each message before you pay.
             </p>
           </div>
         )}

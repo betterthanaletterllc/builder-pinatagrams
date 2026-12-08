@@ -31,8 +31,9 @@ import type { CodeLine } from "./types";
  * (lib/hub discountAmountCents), over the WHOLE cart:
  *   - a code needs the cart's piñatas (before delivery) to reach its minimum;
  *   - an order code takes a percentage or a fixed amount off the piñatas;
- *   - a shipping code makes delivery free — every piñata's — unless the
- *     code only covers delivery under a cap and the cart's delivery reaches it;
+ *   - a shipping code makes delivery free — every piñata's — except, when
+ *     the code only covers delivery under a cap, a piñata whose own delivery
+ *     reaches it;
  *   - at most one order code and one shipping code; the first of each wins.
  */
 
@@ -148,10 +149,14 @@ export async function describeCodes(
         if (found.usageLimit !== null || found.oncePerCustomer) {
           // The ledger decides; without it, a limited code can't be honoured.
           if (!opts.db) return void out.refused.push({ code, note: REFUSE_UNKNOWN });
+          // Paid uses, plus uses held by payment pages opened in the last
+          // 70 minutes (a page lives 60): two buyers can't both take the
+          // last use by paying at the same moment.
           const uses = await opts.db.query<{ n: string | number; mine: string | number }>(
-            `select count(*) as n, count(*) filter (where buyer_email = $2) as mine
-               from builder_multi_redemptions where code = $1 and status = 'used'`,
-            [code, email],
+            `select count(*) filter (where status = 'used' or (at > $3 and buyer_email <> $2)) as n,
+                    count(*) filter (where buyer_email = $2 and status = 'used') as mine
+               from builder_multi_redemptions where code = $1`,
+            [code, email, new Date(nowMs - 70 * 60_000).toISOString()],
           );
           const n = Number(uses.rows[0]?.n ?? 0);
           const mine = Number(uses.rows[0]?.mine ?? 0);
@@ -216,11 +221,24 @@ export function applyCodes(
 ): { perGift: GiftDiscount[]; codes: CodeLine[]; totalCents: number } {
   const merch = gifts.map((g) => g.lines.reduce((s, c) => s + c, 0));
   const M = merch.reduce((s, c) => s + c, 0);
-  const S = gifts.reduce((s, g) => s + g.shippingCents, 0);
   const lines = new Map<string, CodeLine>();
   let merchOff = 0;
-  let freeShip = false;
-  const shipCovered = (d: HubDiscount) => d.maxShippingCents == null || S < d.maxShippingCents;
+  /** Which piñatas' delivery is free (each piñata is its own shipment, so
+   *  a "delivery under $X" limit is compared with ITS delivery — as
+   *  Shopify compares it with the one rate of a one-address order). */
+  const freeShip = gifts.map(() => false);
+  const covers = (d: HubDiscount, g: GiftAmounts) => d.maxShippingCents == null || g.shippingCents < d.maxShippingCents;
+  /** Make delivery free where this code covers it; returns what that saved. */
+  const free = (d: HubDiscount): number => {
+    let saved = 0;
+    gifts.forEach((g, i) => {
+      if (!freeShip[i] && g.shippingCents > 0 && covers(d, g)) {
+        freeShip[i] = true;
+        saved += g.shippingCents;
+      }
+    });
+    return saved;
+  };
   let order = false;
   let shipping = false;
 
@@ -235,7 +253,12 @@ export function applyCodes(
       continue;
     }
     if (d.kind === "shipping") {
-      if (!shipCovered(d)) {
+      if (freeShip.every((f, i) => f || gifts[i].shippingCents === 0)) {
+        lines.set(d.code, { code: d.code, cents: 0, note: "Delivery is already free on this order." });
+        continue;
+      }
+      const saved = free(d);
+      if (saved === 0) {
         lines.set(d.code, {
           code: d.code,
           cents: 0,
@@ -244,16 +267,16 @@ export function applyCodes(
         continue;
       }
       shipping = true;
-      freeShip = true;
-      lines.set(d.code, { code: d.code, cents: S, note: "" });
+      lines.set(d.code, { code: d.code, cents: saved, note: "" });
       continue;
     }
     order = true;
     const off = Math.min(d.type === "percent" ? Math.round((M * d.value) / 100) : d.value, M);
     merchOff += off;
-    // a paired code: the piñatas off AND free delivery
-    const ship = d.freeShipping && shipCovered(d) && !freeShip ? S : 0;
-    if (ship) freeShip = true;
+    // a paired code: the piñatas off AND free delivery — which then counts
+    // as the cart's delivery code too
+    const ship = d.freeShipping ? free(d) : 0;
+    if (ship > 0) shipping = true;
     lines.set(d.code, { code: d.code, cents: off + ship, note: "" });
   }
   for (const c of described.unknown) lines.set(c, { code: c, cents: 0, note: "That code isn't valid." });
@@ -265,7 +288,7 @@ export function applyCodes(
   const perMerch = allocate(merchOff, merch);
   const perGift = gifts.map((g, i) => {
     const l = allocate(perMerch[i], g.lines);
-    const ship = freeShip ? g.shippingCents : 0;
+    const ship = freeShip[i] ? g.shippingCents : 0;
     return { lines: l, shippingCents: ship, totalCents: perMerch[i] + ship };
   });
   return {

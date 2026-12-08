@@ -146,6 +146,17 @@ export async function freshGiftTax(req: TaxRequest): Promise<TaxAnswer> {
 }
 
 const CACHE_MS = 24 * 60 * 60 * 1000;
+/**
+ * Every tax answer the cart PAGE doesn't already remember costs a paid
+ * Stripe call, and the page can be asked by anyone. So besides the
+ * per-visitor limit on the route, the whole site makes at most this many
+ * new ones an hour (MULTI_TAX_PREVIEWS_PER_HOUR); past it the page says tax
+ * can't be worked out just now. Paying for a cart is not held to this.
+ */
+function previewCap(): number {
+  const n = Number((process.env.MULTI_TAX_PREVIEWS_PER_HOUR ?? "").trim());
+  return Number.isInteger(n) && n > 0 ? n : 1500;
+}
 
 function cacheKey(req: TaxRequest): string {
   return createHash("sha256")
@@ -172,6 +183,20 @@ export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now())
   } catch (e) {
     console.error(`multi: tax cache read failed: ${e instanceof Error ? e.message : e}`);
   }
+  let recent = 0;
+  try {
+    const r = await db.query<{ n: string | number }>(
+      `select count(*) as n from builder_multi_tax_cache where created_at > $1 and key not like 'art:%'`,
+      [new Date(nowMs - 60 * 60_000).toISOString()],
+    );
+    recent = Number(r.rows[0]?.n ?? 0);
+  } catch {
+    /* can't count: let this one through */
+  }
+  if (recent >= previewCap()) {
+    console.error(`multi: tax preview limit reached (${recent} new answers in the last hour) — cart pages are not showing tax`);
+    throw new TaxUnavailable("too many tax look-ups this hour");
+  }
   const answer = await freshGiftTax(req);
   try {
     await db.query(
@@ -183,4 +208,15 @@ export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now())
     console.error(`multi: tax cache write failed: ${e instanceof Error ? e.message : e}`);
   }
   return answer;
+}
+
+/** Drop remembered answers (the charge found one of them out of date). */
+export async function forgetQuotedTax(db: Db, reqs: TaxRequest[]): Promise<void> {
+  try {
+    for (const req of reqs) {
+      await db.query("delete from builder_multi_tax_cache where key = $1", [cacheKey(req)]);
+    }
+  } catch (e) {
+    console.error(`multi: tax cache clear failed: ${e instanceof Error ? e.message : e}`);
+  }
 }

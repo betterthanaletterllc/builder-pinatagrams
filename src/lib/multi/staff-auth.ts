@@ -64,7 +64,9 @@ export function staffActionAllowed(req: Request): boolean {
   const host = req.headers.get("host");
   if (!origin || !host) return false;
   try {
-    return new URL(origin).host === host;
+    const o = new URL(origin);
+    const local = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
+    return o.host === host && (o.protocol === "https:" || local);
   } catch {
     return false;
   }

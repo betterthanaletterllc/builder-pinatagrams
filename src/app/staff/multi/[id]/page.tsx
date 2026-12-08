@@ -33,12 +33,12 @@ const ORDER_WORDS: Record<GiftRow["order_status"], [string, string]> = {
   created: ["Paper has it", "pillGood"],
   unknown: ["No answer — checking again 10 minutes after the try", "pillWait"],
   failed: ["Not delivered — Paper didn't take the order", "pillBad"],
-  canceled: ["Cancelled (refunded)", "pill"],
+  canceled: ["Not being made (refunded)", "pill"],
 };
 
 const REFUND_STEPS: Record<string, string> = {
   claimed: "started; the piñata is NOT cancelled in Paper yet and no money has moved",
-  canceled: "cancelled in Paper; money NOT refunded yet",
+  canceled: "money NOT refunded yet",
   money: "money refunded; Stripe Tax record not reversed yet",
   recorded: "money refunded; Stripe Tax record not reversed yet",
   tax: "finishing",
@@ -174,6 +174,19 @@ async function Detail({ id }: { id: string }) {
               {g.tax_txn_status === "recorded" ? "recorded" : g.tax_txn_status === "failed" ? "failed" : "not yet"}
               {g.tax_txn_error && g.tax_txn_status !== "recorded" ? ` — ${g.tax_txn_error}` : ""}
             </p>
+            {g.refund_status !== "none" && cart.fulfillment !== "shopify" && (
+              <p className={g.order_status === "created" ? s.err : s.small} style={{ margin: "0 0 4px" }}>
+                {g.order_status === "canceled"
+                  ? g.paper_cancel === "cancelled"
+                    ? "Cancelled in Paper — it will not be made."
+                    : "Never sent to Paper — it will not be made."
+                  : g.paper_cancel === "too_late"
+                    ? "NOT cancelled in Paper: it was already labelled or shipped, so it will still arrive."
+                    : g.order_status === "created"
+                      ? "Still in Paper — it has not been cancelled there yet."
+                      : "Not at Paper yet; it will be cancelled there when the order arrives."}
+              </p>
+            )}
             {g.refund_status === "refunded" ? (
               <p>
                 <span className={s.pill}>Refunded {formatCents(g.refund_cents ?? 0)}</span>{" "}

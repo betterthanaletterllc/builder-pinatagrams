@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { alertEmail } from "./config";
 import type { Db } from "./db";
-import { retryShippedEmails } from "./paper-notice";
+import { reconcileShipping } from "./paper-notice";
 import { mail } from "./receipt";
 import { staffCarts } from "./staff-view";
 import { checkPayment, settleCart } from "./settle";
@@ -16,9 +16,11 @@ import type { CartRow } from "./types";
  *     arrived) and, if so, finish it;
  *   - a paid cart that isn't finished (not yet at Paper, no receipt, no
  *     tax record): try again;
- *   - a shipped email that didn't go out: send it;
- *   - an unpaid cart older than a week: delete it. It holds recipients'
- *     names and addresses, and nobody is coming back for it;
+ *   - every cart with a piñata still to ship: ask Paper where it stands, save
+ *     new tracking, send any shipped email that is owed;
+ *   - an unpaid cart older than a week whose payment page has closed:
+ *     delete it. It holds recipients' names and addresses, and nobody is
+ *     coming back for it;
  *   - if MULTI_ALERT_EMAIL is set: one email listing the paid carts that
  *     still need a person (paid but not delivered, flagged, a refund left
  *     half-done). References and reasons only — no names or addresses.
@@ -76,14 +78,17 @@ export async function sweep(db: Db, opts: { budgetMs?: number } = {}): Promise<S
   const deadline = Date.now() + (opts.budgetMs ?? 45_000);
   const out: SweepResult = { checked: 0, settled: 0, incomplete: 0, purged: 0, shippedEmails: 0, alerted: 0 };
   const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+  /** Every cart gets its turn: the one swept longest ago goes first. */
+  const stamp = (id: string) =>
+    db.query(`update builder_multi_carts set swept_at = $2 where id = $1`, [id, nowIso()]).catch(() => {});
 
   // Still "awaiting payment", with a payment page made more than ten
-  // minutes ago. ("expired" is only ever set once Stripe has said so, and
-  // an expired page can't be paid — those need no second look.)
+  // minutes ago: ask Stripe. ("expired" is only ever set once Stripe has
+  // said so, and an expired page can't be paid — those need no second look.)
   const waiting = await db.query<CartRow>(
     `select * from builder_multi_carts
       where status = 'awaiting_payment' and stripe_session_id is not null and created_at < $1
-      order by created_at limit 50`,
+      order by swept_at nulls first, created_at limit 50`,
     [ago(10 * 60_000)],
   );
   for (const cart of waiting.rows) {
@@ -97,37 +102,65 @@ export async function sweep(db: Db, opts: { budgetMs?: number } = {}): Promise<S
     } catch (e) {
       console.error(`multi sweep: couldn't check ${cart.ref}: ${e instanceof Error ? e.message : e}`);
     }
+    await stamp(cart.id);
   }
 
   // Paid and not finished (and not waiting on a person).
-  const open = await db.query<{ id: string }>(
-    `select c.id from builder_multi_carts c
+  const open = await db.query<{ id: string; ref: string }>(
+    `select c.id, c.ref from builder_multi_carts c
       where c.status = 'paid' and c.needs_review is null
         and (c.receipt_status <> 'sent' or c.paid_event <> 'sent'
              or exists (select 1 from builder_multi_gifts g
                          where g.cart_id = c.id
                            and (g.order_status not in ('created', 'canceled')
-                                or (g.refund_status = 'none' and g.tax_txn_status <> 'recorded'))))
-      order by c.paid_at limit 50`,
+                                or (g.refund_status = 'none' and g.tax_txn_status <> 'recorded')
+                                or (g.order_status = 'created' and g.paper_cancel is null
+                                    and (g.refund_status = 'refunded'
+                                         or (g.refund_status = 'started' and coalesce(g.refund_step, 'claimed') <> 'claimed'))))))
+      order by c.swept_at nulls first, c.paid_at limit 50`,
   );
-  for (const { id } of open.rows) {
+  for (const { id, ref } of open.rows) {
     if (Date.now() > deadline) break;
-    const r = await settleCart(db, id, { budgetMs: Math.max(1_000, deadline - Date.now()) });
-    if (r.complete) out.settled++;
-    else out.incomplete++;
+    try {
+      const r = await settleCart(db, id, { budgetMs: Math.max(1_000, deadline - Date.now()) });
+      if (r.complete) out.settled++;
+      else out.incomplete++;
+    } catch (e) {
+      // One cart going wrong must not stop the rest of the sweep.
+      out.incomplete++;
+      console.error(`multi sweep: ${ref} failed: ${e instanceof Error ? e.message : e}`);
+    }
+    await stamp(id);
   }
 
-  out.shippedEmails = await retryShippedEmails(db);
+  // Shipping news Paper's notices didn't deliver, and shipped emails owed.
+  try {
+    out.shippedEmails = await reconcileShipping(db, { deadline });
+  } catch (e) {
+    console.error(`multi sweep: shipping catch-up failed: ${e instanceof Error ? e.message : e}`);
+  }
 
+  // Unpaid carts older than a week go — but ONLY ones that cannot have been
+  // paid: Stripe said the page expired, or no page was ever opened. A cart
+  // still "awaiting payment" with a page (a slow bank payment, or a week of
+  // not being able to ask Stripe) is never deleted on age alone.
   const purged = await db.query<{ id: string }>(
-    `delete from builder_multi_carts where status in ('awaiting_payment', 'expired') and created_at < $1 returning id`,
+    `delete from builder_multi_carts
+      where created_at < $1
+        and (status = 'expired' or (status = 'awaiting_payment' and stripe_session_id is null))
+      returning id`,
     [ago(UNPAID_KEEP_DAYS * 24 * 60 * 60_000)],
   );
   out.purged = purged.rows.length;
-  // tax answers go stale; a design file's fingerprint doesn't
+  // tax answers go stale in two days; a design file's fingerprint is kept
+  // half a year; the record of messages handled, three months
   await db.query(`delete from builder_multi_tax_cache where created_at < $1 and key not like 'art:%'`, [
     ago(2 * 24 * 60 * 60_000),
   ]);
+  await db.query(`delete from builder_multi_tax_cache where created_at < $1 and key like 'art:%'`, [
+    ago(180 * 24 * 60 * 60_000),
+  ]);
+  await db.query(`delete from builder_multi_events where received_at < $1`, [ago(90 * 24 * 60 * 60_000)]);
   out.alerted = await alertStaff(db);
   if (out.purged) console.log(`multi sweep: deleted ${out.purged} unpaid carts older than ${UNPAID_KEEP_DAYS} days at ${nowIso()}`);
   return out;

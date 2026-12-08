@@ -3,7 +3,7 @@ import { UNKNOWN_WAIT_MS } from "./deliver";
 import { paper } from "./paper";
 import { mail, refundEmail } from "./receipt";
 import { shopifyOrders } from "./shopify-orders";
-import { cartById, giftById, logEvent, nowIso } from "./store";
+import { cartById, flagForReview, giftById, logEvent, nowIso } from "./store";
 import { stripe } from "./stripe";
 import type { CartRow, GiftRow } from "./types";
 
@@ -27,7 +27,9 @@ import type { CartRow, GiftRow } from "./types";
  *
  * It can stop part-way (Paper or Stripe down): the staff page shows how far
  * it got and the same button carries on from there. Nothing is done twice —
- * each step checks what already exists before acting.
+ * each step checks what already exists before acting — and only ONE call
+ * works on a piñata at a time (a second press while the first is still
+ * running is told to wait).
  *
  * (On the unused Shopify route the order is cancelled in Shopify instead,
  * and the refund is also recorded on the Shopify order.)
@@ -55,19 +57,39 @@ async function setStep(db: Db, gift: GiftRow, step: Step, extra: Record<string, 
       returning *`,
     [gift.id, step, extra.stripeRefundId ?? null, extra.taxReversalId ?? null, nowIso()],
   );
-  return r.rows[0] ?? gift;
+  // The row is no longer a started refund: someone else changed it. Stop —
+  // never carry on with a step on a piñata this call doesn't hold.
+  if (!r.rows[0]) throw new LostClaim();
+  return r.rows[0];
 }
 
+class LostClaim extends Error {}
+/** How long one call may hold a piñata's refund before another may take over
+ *  (a server that died mid-refund). Longer than any call can run. */
+const REFUND_LEASE_MS = 2 * 60_000;
+
 async function stop(db: Db, gift: GiftRow, error: string): Promise<RefundResult> {
-  await db.query(`update builder_multi_gifts set refund_error = $2, updated_at = $3 where id = $1`, [
-    gift.id,
-    error,
-    nowIso(),
-  ]);
+  await db.query(
+    `update builder_multi_gifts set refund_error = $2, refund_claimed_at = null, updated_at = $3 where id = $1`,
+    [gift.id, error, nowIso()],
+  );
   return { ok: false, code: "stopped", error };
 }
 
 export async function refundGift(
+  db: Db,
+  giftId: string,
+  opts: { actor: string; reason: string; evenIfShipped?: boolean },
+): Promise<RefundResult> {
+  try {
+    return await refundGiftInner(db, giftId, opts);
+  } catch (e) {
+    if (!(e instanceof LostClaim)) throw e;
+    return { ok: false, code: "busy", error: "This refund was changed by someone else while it was running — reload the page to see where it stands." };
+  }
+}
+
+async function refundGiftInner(
   db: Db,
   giftId: string,
   opts: { actor: string; reason: string; evenIfShipped?: boolean },
@@ -121,7 +143,8 @@ export async function refundGift(
     const claim = await db.query<GiftRow>(
       `update builder_multi_gifts
           set refund_status = 'started', refund_step = 'claimed', refund_reason = $2, refund_by = $3,
-              refund_started_at = $4, refund_cents = total_cents, refund_error = null, updated_at = $4
+              refund_started_at = $4, refund_claimed_at = $4, refund_cents = total_cents, refund_error = null,
+              updated_at = $4
         where id = $1 and refund_status = 'none'
           and (order_status in ('pending', 'failed', 'created', 'canceled')
                or (order_status in ('creating', 'unknown') and order_claimed_at < $5::timestamptz))
@@ -137,6 +160,20 @@ export async function refundGift(
       cartId: cart.id, giftId: gift.id, actor, action: "refund_started",
       detail: { reason, cents: gift.refund_cents, evenIfShipped: opts.evenIfShipped === true },
     });
+  } else {
+    // Carrying on a refund someone started: take it over only if nobody is
+    // working on it right now.
+    const lease = await db.query<GiftRow>(
+      `update builder_multi_gifts set refund_claimed_at = $2, updated_at = $2
+        where id = $1 and refund_status = 'started'
+          and (refund_claimed_at is null or refund_claimed_at < $3::timestamptz)
+        returning *`,
+      [gift.id, nowIso(), new Date(Date.now() - REFUND_LEASE_MS).toISOString()],
+    );
+    if (!lease.rows[0]) {
+      return { ok: false, code: "busy", error: "This refund is already being worked on — give it a couple of minutes, then reload." };
+    }
+    gift = lease.rows[0];
   }
   const cents = gift.refund_cents ?? gift.total_cents;
   const note = `Refunded by ${gift.refund_by ?? actor}: ${gift.refund_reason ?? reason}`.slice(0, 255);
@@ -149,17 +186,19 @@ export async function refundGift(
           .cancelUnit(cart.ref, gift.ref)
           .catch((e) => ({ ok: false as const, tooLate: false, error: errText(e) }));
         if (c.ok) {
-          await db.query(`update builder_multi_gifts set order_status = 'canceled', updated_at = $2 where id = $1`, [
-            gift.id,
-            nowIso(),
-          ]);
+          await db.query(
+            `update builder_multi_gifts set order_status = 'canceled', paper_cancel = 'cancelled', updated_at = $2 where id = $1`,
+            [gift.id, nowIso()],
+          );
+          await logEvent(db, { cartId: cart.id, giftId: gift.id, actor, action: "cancelled_at_paper" });
         } else if (c.tooLate && !opts.evenIfShipped) {
           // Nothing has been done: give the piñata back untouched.
           await db.query(
             `update builder_multi_gifts
                 set refund_status = 'none', refund_step = null, refund_reason = null, refund_by = null,
-                    refund_started_at = null, refund_cents = null, refund_error = null, updated_at = $2
-              where id = $1 and refund_status = 'started' and stripe_refund_id is null`,
+                    refund_started_at = null, refund_claimed_at = null, refund_cents = null, refund_error = null,
+                    updated_at = $2
+              where id = $1 and refund_status = 'started' and refund_step = 'claimed' and stripe_refund_id is null`,
             [gift.id, nowIso()],
           );
           return {
@@ -167,7 +206,18 @@ export async function refundGift(
             code: "shipped",
             error: "Paper has already labelled or shipped this piñata. Refund it anyway only if that is what you mean.",
           };
-        } else if (!c.tooLate) {
+        } else if (c.tooLate) {
+          // Refunding on purpose although it ships: say so, for good.
+          await db.query(`update builder_multi_gifts set paper_cancel = 'too_late', updated_at = $2 where id = $1`, [
+            gift.id,
+            nowIso(),
+          ]);
+          await logEvent(db, {
+            cartId: cart.id, giftId: gift.id, actor, action: "refund_but_still_ships",
+            detail: { note: "Paper had already labelled or shipped it; refunded anyway on request" },
+          });
+          gift = { ...gift, paper_cancel: "too_late" };
+        } else {
           return stop(db, gift, `Paper didn't cancel the piñata: ${c.error}`);
         }
       }
@@ -254,15 +304,37 @@ export async function refundGift(
 
   // 4. Undo the tax record for this piñata.
   if (!past(gift, "tax")) {
-    if (gift.tax_txn_id && !gift.tax_reversal_id) {
+    // The freshest word on the tax record (it may have been written while
+    // this refund was running).
+    const fresh = (await giftById(db, gift.id)) ?? gift;
+    let txnId = fresh.tax_txn_id;
+    if (!txnId && fresh.tax_txn_attempts > 0 && fresh.tax.calculationId) {
+      // A record was TRIED and we never learned its id (a lost answer, or
+      // it is being written this second). Stripe gives back the same record
+      // for the same piñata — ask, so it can be reversed.
       try {
-        const rev = await stripe().taxReversal(gift.tax_txn_id, `${gift.ref}-refund`, {
+        txnId = (await stripe().taxTransaction(fresh.tax.calculationId, gift.ref, { cart_ref: cart.ref, gift_ref: gift.ref })).id;
+        await db.query(
+          `update builder_multi_gifts set tax_txn_status = 'recorded', tax_txn_id = $2, tax_txn_error = null, updated_at = $3 where id = $1`,
+          [gift.id, txnId, nowIso()],
+        );
+      } catch (e) {
+        // Can't tell whether Stripe Tax holds a record. The refund itself
+        // is done; a person checks the tax side.
+        const why = `${gift.ref} is refunded, but its Stripe Tax record could not be checked — look for ${gift.ref} in Stripe Tax and reverse it by hand if it is there`;
+        await flagForReview(db, cart.id, why);
+        await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "system", action: "needs_review", detail: { why, stripe: errText(e) } });
+      }
+    }
+    if (txnId && !fresh.tax_reversal_id) {
+      try {
+        const rev = await stripe().taxReversal(txnId, `${gift.ref}-refund`, {
           cart_ref: cart.ref,
           gift_ref: gift.ref,
         });
         gift = await setStep(db, gift, "tax", { taxReversalId: rev.id });
       } catch (e) {
-        return stop(db, gift, `Refunded and recorded, but the Stripe Tax record wasn't reversed: ${errText(e)}`);
+        return stop(db, gift, `The money is refunded, but the Stripe Tax record wasn't reversed: ${errText(e)}`);
       }
     } else {
       gift = await setStep(db, gift, "tax");
@@ -270,7 +342,8 @@ export async function refundGift(
   }
 
   const done = await db.query<GiftRow>(
-    `update builder_multi_gifts set refund_status = 'refunded', refund_error = null, updated_at = $2
+    `update builder_multi_gifts
+        set refund_status = 'refunded', refund_error = null, refund_claimed_at = null, updated_at = $2
       where id = $1 and refund_status = 'started' returning *`,
     [gift.id, nowIso()],
   );
@@ -283,5 +356,12 @@ export async function refundGift(
       console.error(`multi: refund email for ${gift.ref} failed: ${errText(e)}`);
     }
   }
-  return { ok: true, done: true, message: `Refunded ${(cents / 100).toFixed(2)} for ${gift.ref}.` };
+  const stillShips = !viaShopify && gift.paper_cancel === "too_late";
+  return {
+    ok: true,
+    done: true,
+    message: `Refunded ${(cents / 100).toFixed(2)} for ${gift.ref}.${
+      stillShips ? " Paper had already labelled or shipped it, so it will still arrive." : ""
+    }`,
+  };
 }

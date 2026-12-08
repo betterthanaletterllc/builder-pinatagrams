@@ -368,6 +368,7 @@ describe("(unwired Shopify route) payment → one Shopify order per piñata", ()
     later(RETRY_GAP_MS + 1000);
     expect(await sweep(db)).toMatchObject({ settled: 1, incomplete: 0, purged: 0 });
     later(8 * 24 * 60 * 60_000);
+    f.stripe.sessions.get(abandoned.sessionId)!.status = "expired"; // Stripe closed the page long ago
     expect(await sweep(db)).toMatchObject({ purged: 1 });
     expect(await cartById(db, abandoned.cart.id)).toBeNull();
     expect((await db.query("select 1 from builder_multi_gifts where cart_id = $1", [abandoned.cart.id])).rows).toHaveLength(0);

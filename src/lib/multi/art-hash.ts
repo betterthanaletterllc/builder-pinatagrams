@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { CLASSIC_GRAPHIC } from "../flow";
 import type { Db } from "./db";
 
 /**
@@ -12,16 +13,25 @@ import type { Db } from "./db";
  * then remembers it by address (a CDN address with its ?v= never changes
  * what it serves).
  *
- * Only addresses that already passed checkout's own rule (the store's CDN)
- * are ever fetched.
+ * Only files in THIS store's own folder on Shopify's CDN are ever fetched.
+ * (cdn.shopify.com serves every Shopify store's uploads; a cart that names
+ * a file from somewhere else is refused, not downloaded.)
  */
 
-const CDN_RE = /^https:\/\/cdn\.shopify\.com\//;
+/** "https://cdn.shopify.com/s/files/1/<shop>/<id>/" — taken from the Classic
+ *  design's own print file, so it follows the store without a setting. */
+export function storeCdnPrefix(): string {
+  const override = (process.env.MULTI_ART_CDN_PREFIX ?? "").trim();
+  if (/^https:\/\/cdn\.shopify\.com\/s\/files\/[\w/]+\/$/.test(override)) return override;
+  const m = /^https:\/\/cdn\.shopify\.com\/s\/files\/\d+\/\d+\/\d+\//.exec("art" in CLASSIC_GRAPHIC ? String(CLASSIC_GRAPHIC.art) : "");
+  return m ? m[0] : "https://cdn.shopify.com/s/files/none/";
+}
+
 const MAX_BYTES = 25 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
 
 export async function artHash(db: Db, url: string): Promise<string | null> {
-  if (!CDN_RE.test(url)) return null;
+  if (!url.startsWith(storeCdnPrefix()) || /[\s\\]/.test(url)) return null;
   const key = `art:${url}`;
   try {
     const hit = await db.query<{ result: { sha256?: string } }>(

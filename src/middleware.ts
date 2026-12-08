@@ -10,6 +10,23 @@ import {
   type FlowVersion,
 } from "@/lib/flow-version";
 import { EMBED_HEADER, embedFrameAncestors, embedToolFor, isEmbedPath } from "@/lib/embed";
+import { multiBackendReady, multiEnabled, multiFlagOn } from "@/lib/multi/config";
+
+/**
+ * The several-recipient cart's pages don't exist while it is switched off
+ * (MULTI_ADDRESS_CHECKOUT, lib/multi/config): they answer exactly like any
+ * other unknown address — a real 404, the site's usual "not found" page,
+ * nothing naming the feature. The confirmation and staff pages stay
+ * reachable after a switch-off for as long as the database and Stripe key
+ * are set, so an order that was already paid can still be seen and finished.
+ */
+function multiPageIsOff(pathname: string): boolean {
+  const under = (base: string) => pathname === base || pathname.startsWith(`${base}/`);
+  if (under("/send/thanks")) return !multiBackendReady();
+  if (under("/send")) return !multiEnabled();
+  if (under("/staff")) return !multiFlagOn() && !multiBackendReady();
+  return false;
+}
 
 /**
  * Variant hosts must never be indexed: a search engine finding an A/B arm
@@ -64,7 +81,15 @@ export function middleware(req: NextRequest) {
   // site chrome. Set on EVERY request, like the flow, so it can't be sent in.
   const embed = isEmbedPath(req.nextUrl.pathname);
   headers.set(EMBED_HEADER, embed ? "1" : "0");
-  const res = NextResponse.next({ request: { headers } });
+  const pathname = req.nextUrl.pathname;
+  const res = multiPageIsOff(pathname)
+    ? NextResponse.rewrite(new URL("/_switched-off", req.url), { request: { headers } })
+    : NextResponse.next({ request: { headers } });
+  // The staff pages are never shown inside another site's frame.
+  if (pathname === "/staff" || pathname.startsWith("/staff/")) {
+    res.headers.set("X-Frame-Options", "DENY");
+    res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
 
   if (flowCookie) res.cookies.set(FLOW_COOKIE, flowCookie, PREVIEW_COOKIE);
   else if (flowCookie === null) res.cookies.delete(FLOW_COOKIE);

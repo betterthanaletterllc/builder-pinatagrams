@@ -8,6 +8,20 @@ import { ButtonLink } from "@/v2/ui/controls";
 import { Callout } from "@/v2/ui/feedback";
 import s from "../send.module.css";
 
+const POLL_LIMIT = 30;
+
+/** "2026-12-15" → "Tuesday, Dec 15", the same in every time zone. */
+function dayText(ymd: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return null;
+  return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3], 12)).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+}
+
 /**
  * The confirmation, kept fresh: while the payment is still arriving or the
  * order is still on its way to the workshop, it asks again every few
@@ -22,6 +36,11 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
   const paid = cart.status === "paid";
   const settling = paid && cart.gifts.some((g) => !g.placed && !g.refunded);
   const waiting = cart.status === "awaiting_payment";
+  const refundedCents = cart.gifts.filter((g) => g.refunded).reduce((n, g) => n + g.totalCents, 0);
+  const allRefunded = cart.gifts.length > 0 && cart.gifts.every((g) => g.refunded);
+  const allShipped = !allRefunded && cart.gifts.length > 0 && cart.gifts.every((g) => g.refunded || g.trackingNumber);
+  // After a couple of minutes the page stops asking by itself.
+  const stopped = polls.current >= POLL_LIMIT;
 
   // This browser's copy of the cart: once paid, the paid piñatas leave it,
   // so they can never be bought a second time.
@@ -38,11 +57,15 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
   }, [paid, token]);
 
   useEffect(() => {
-    if (!(settling || waiting) || polls.current >= 30) return;
+    if (!(settling || waiting) || polls.current >= POLL_LIMIT) return;
     const t = setTimeout(async () => {
       polls.current++;
       try {
-        const r = await fetch(`/api/multi/status?c=${encodeURIComponent(token)}`, { cache: "no-store" });
+        // the token rides in a header (the address keeps it for now)
+        const r = await fetch(`/api/multi/status?c=${encodeURIComponent(token)}`, {
+          cache: "no-store",
+          headers: { "x-cart-token": token },
+        });
         const j = (await r.json()) as { cart?: PublicCart };
         if (r.ok && j.cart) setCart(j.cart);
         else setCart((c) => ({ ...c }));
@@ -55,9 +78,17 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
 
   return (
     <main className={s.wrap}>
-      {paid ? (
+      {paid && allRefunded ? (
         <>
-          <h1>Thank you! Your piñatas are on their way.</h1>
+          <h1>This order was refunded</h1>
+          <p className={s.lead}>
+            We refunded <strong>{formatCents(refundedCents)}</strong>, so none of these piñatas will ship. Order
+            reference: <strong>{cart.ref}</strong>
+          </p>
+        </>
+      ) : paid ? (
+        <>
+          <h1>{allShipped ? "Thank you! Your piñatas are on their way." : "Thank you! We\u2019ve got your order."}</h1>
           <p className={s.lead}>
             We received your payment of <strong>{formatCents(cart.totalCents)}</strong>. Your receipt is going to{" "}
             <span className="ph-sensitive" data-ph-mask>
@@ -72,8 +103,10 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
           <h1>We haven&apos;t seen your payment yet</h1>
           <Callout tone="info" role="status">
             <p>
-              If you just paid, give it a moment — this page updates by itself. If you didn&apos;t finish paying, nothing
-              was charged.
+              {stopped
+                ? "If you just paid, reload this page to check again."
+                : "If you just paid, give it a moment — this page updates by itself."}{" "}
+              If you didn&apos;t finish paying, nothing was charged.
             </p>
           </Callout>
           <p className={s.rowBtns} style={{ marginTop: 16 }}>
@@ -127,7 +160,11 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
                   )}
                 </>
               ) : g.placed ? (
-                <strong>Order received — we&apos;re making it.</strong>
+                <strong>
+                  {g.shipDay && dayText(g.shipDay)
+                    ? `Order received — planned to ship ${dayText(g.shipDay)}`
+                    : "Order received — we\u2019re making it."}
+                </strong>
               ) : (
                 <span className={s.muted}>Setting up its order…</span>
               )}
@@ -182,13 +219,19 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
             <dt>{paid ? "Total paid" : "Total"}</dt>
             <dd>{formatCents(cart.totalCents)}</dd>
           </div>
+          {paid && refundedCents > 0 && (
+            <div className={s.kv}>
+              <dt>Refunded</dt>
+              <dd>{formatCents(refundedCents)}</dd>
+            </div>
+          )}
         </dl>
       </div>
 
-      {paid && settling && polls.current >= 30 && (
+      {paid && settling && stopped && (
         <p className={s.note}>
           Some piñatas are still being set up on our side. You don&apos;t need to do anything — your payment is
-          recorded and every piñata will ship.
+          recorded and every piñata will ship. Reload this page to check again.
         </p>
       )}
       {paid && (

@@ -18,7 +18,9 @@ export function multiFlagOn(): boolean {
 }
 
 export function databaseUrl(): string {
-  return env("BUILDER_DATABASE_URL") || env("DATABASE_URL");
+  // Only its own name: a generic DATABASE_URL left by some other tool must
+  // never switch any of this on by accident.
+  return env("BUILDER_DATABASE_URL");
 }
 
 export const stripeSecretKey = () => env("STRIPE_SECRET_KEY");
@@ -49,7 +51,19 @@ export type Fulfillment = "paper" | "shopify";
 
 /** Paper Next: where the intake lives, the secret that lets the builder
  *  post to it, and the secret Paper signs its "shipped" notices with. */
-export const paperUrl = () => env("PAPER_INTAKE_URL").replace(/\/+$/, "");
+export const paperUrl = () =>
+  env("PAPER_INTAKE_URL")
+    .replace(/\/+$/, "")
+    // the setting is Paper's address; forgive the full intake path
+    .replace(/\/api\/intake\/orders$/, "");
+
+/**
+ * The letters order references start with ("MA" → MA-1001). Every database
+ * starts counting at 1001, and Paper and Stripe Tax both refuse a reference
+ * they have seen — so a second database that talks to the SAME Paper or
+ * Stripe account (a preview, a rebuilt one) must use different letters.
+ */
+export const refPrefix = () => (/^[A-Z]{2,4}$/.test(env("MULTI_REF_PREFIX")) ? env("MULTI_REF_PREFIX") : "MA");
 export const paperSecret = () => env("PAPER_INTAKE_SECRET");
 export const paperNotifySecret = () => env("PAPER_NOTIFY_SECRET");
 

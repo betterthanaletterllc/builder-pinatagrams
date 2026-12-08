@@ -39,6 +39,7 @@ create table if not exists builder_multi_carts (
   analytics           jsonb not null default '{}'::jsonb,  -- visit ids + storefront, for the paid-order event
   paid_event          text not null default 'none' check (paid_event in ('none', 'sending', 'sent')),
   paid_event_at       timestamptz,
+  swept_at            timestamptz,                 -- when the daily sweep last tried it (fair turns)
   receipt_status      text not null default 'none' check (receipt_status in ('none', 'sending', 'sent', 'failed')),
   receipt_attempts    integer not null default 0,
   receipt_claimed_at  timestamptz,
@@ -65,6 +66,7 @@ create table if not exists builder_multi_gifts (
   discount_cents      integer not null default 0 check (discount_cents >= 0),
   tax_cents           integer not null check (tax_cents >= 0),
   total_cents         integer not null check (total_cents = merch_cents + shipping_cents - discount_cents + tax_cents),
+  check (discount_cents <= merch_cents + shipping_cents),
   tax                 jsonb not null,              -- the Stripe Tax calculation for this address
   order_input         jsonb not null,              -- what fulfillment is sent, frozen at payment time
   order_status      text not null default 'pending'
@@ -75,12 +77,14 @@ create table if not exists builder_multi_gifts (
   order_id            text unique,                 -- Paper's unit id / the Shopify order id
   order_name          text,                        -- the Shopify order number (Shopify route only)
   ship_day            text,                        -- the day Paper plans to ship it
+  paper_cancel        text check (paper_cancel in ('cancelled', 'too_late')),  -- what Paper said when asked to cancel it
   tracking_carrier    text,
   tracking_number     text,
   tracking_url        text,
   shipped_at          timestamptz,
   shipped_mail        text not null default 'none' check (shipped_mail in ('none', 'sending', 'sent', 'failed')),
   shipped_mail_at     timestamptz,
+  shipped_mails       integer not null default 0,              -- shipped emails sent (a replaced label gets another)
   tax_txn_status      text not null default 'none' check (tax_txn_status in ('none', 'recorded', 'failed')),
   tax_txn_attempts    integer not null default 0,
   tax_txn_claimed_at  timestamptz,
@@ -93,7 +97,8 @@ create table if not exists builder_multi_gifts (
   refund_reason       text,
   refund_by           text,
   refund_started_at   timestamptz,
-  refund_cents        integer,
+  refund_claimed_at   timestamptz,                 -- one refund call works on a piñata at a time
+  refund_cents        integer check (refund_cents is null or (refund_cents >= 0 and refund_cents <= total_cents)),
   stripe_refund_id    text,
   refund_error        text,
   created_at          timestamptz not null,

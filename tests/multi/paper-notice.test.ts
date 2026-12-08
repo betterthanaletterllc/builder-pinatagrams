@@ -84,9 +84,19 @@ describe("checking a notice really came from Paper", () => {
     expect(() => verifyPaperNotice(raw, signPaperNotice(raw, "intake-token"), SECRET)).toThrow();
   });
 
-  it("a signed notice that isn't a notice is refused, not half-read", () => {
-    const junk = JSON.stringify({ event: "unit.shipped" });
-    expect(() => verifyPaperNotice(junk, signPaperNotice(junk, SECRET), SECRET)).toThrow(/no (unitRef|reference)/);
+  it("a well-signed message of another kind is read (and then ignored) — never answered as a bad signature", async () => {
+    const { db: scratch } = await freshDb();
+    for (const body of [{ event: "ping" }, { event: "order.cancelled", reference: "MA-1001" }, { event: "unit.shipped" }, []]) {
+      const raw2 = JSON.stringify(body);
+      const n = verifyPaperNotice(raw2, signPaperNotice(raw2, SECRET), SECRET);
+      expect(await handlePaperNotice(scratch, n)).toEqual({ status: 200, outcome: "ignored" });
+    }
+    expect(() => verifyPaperNotice("not json", signPaperNotice("not json", SECRET), SECRET)).toThrow();
+  });
+
+  it("reads numbers where text was expected (a tracking number sent as a number)", () => {
+    const raw2 = JSON.stringify({ event: "unit.shipped", eventId: 77, reference: "MA-1001", unitRef: "MA-1001-1", trackingNumber: 794600000001 });
+    expect(verifyPaperNotice(raw2, signPaperNotice(raw2, SECRET), SECRET)).toMatchObject({ eventId: "77", trackingNumber: "794600000001" });
   });
 });
 
@@ -104,7 +114,7 @@ describe("a piñata ships", () => {
     expect(f.mail.sent).toHaveLength(2); // receipt, then this
     const mail = f.mail.sent[1];
     expect(mail.to).toBe("buyer@example.com");
-    expect(mail.key).toBe(`ma-shipped-${a.id}`);
+    expect(mail.key).toBe(`ma-shipped-${a.id}-794600000001`);
     expect(mail.mail.subject).toBe("Your piñata for Sam Rivera has shipped");
     expect(mail.mail.text).toContain("The piñata for Sam Rivera in Austin, TX is on its way with FedEx.");
     expect(mail.mail.text).toContain("Tracking number: 794600000001");
@@ -146,11 +156,47 @@ describe("a piñata ships", () => {
     expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "out of date" });
     expect(f.mail.sent).toHaveLength(1);
     expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: null, shipped_at: null });
-    // re-labelled with a new number: the stale notice still says nothing; the new one does
+    // re-labelled with a new number: whichever notice arrives, the buyer is told the number Paper has NOW, once
     const second = f.paper.ship("MA-1001", "MA-1001-1", "794600000009");
-    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "out of date" });
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" }); // the stale one
     expect(await handlePaperNotice(db, second)).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent).toHaveLength(2);
     expect(f.mail.sent[1].mail.text).toContain("794600000009");
+    expect(f.mail.sent[1].mail.text).not.toContain("794600000001");
+    expect(f.mail.sent[1].mail.subject).toBe("Your piñata for Sam Rivera has shipped");
+  });
+
+  it("a label replaced AFTER the buyer was emailed: they get one more email with the new number, saying the old one is dead", async () => {
+    const { cart, token } = await paidCart();
+    await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1", "794600000001"));
+    await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1", "794600000009"));
+    const mails = f.mail.sent.slice(1);
+    expect(mails.map((m) => m.mail.subject)).toEqual(["Your piñata for Sam Rivera has shipped", "New tracking number for your piñata for Sam Rivera"]);
+    expect(mails[1].mail.text).toContain("794600000009");
+    expect(mails[1].mail.text).toContain("the earlier one no longer works");
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: "794600000009", shipped_mails: 2 });
+    expect((await cartStatus(db, token, { nudge: false }))!.gifts[0].trackingNumber).toBe("794600000009");
+    // and the same news again changes nothing
+    await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1", "794600000009"));
+    expect(f.mail.sent).toHaveLength(3);
+  });
+
+  it("Paper announces a unit its own status page doesn't list: nothing is guessed, and Paper is asked to say it again", async () => {
+    await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.paper.orders.get("MA-1001")!.units.shift(); // the status answer has lost that unit
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 500, outcome: "couldn't confirm with Paper" });
+    expect(f.mail.sent).toHaveLength(1);
+  });
+
+  it("a notice that never arrives: the daily sweep asks Paper about every unshipped piñata and catches up", async () => {
+    const { cart } = await paidCart();
+    f.paper.ship("MA-1001", "MA-1001-2", "794600000002"); // shipped; no notice reaches the builder
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 1 });
+    expect((await giftsOf(db, cart.id))[1]).toMatchObject({ tracking_number: "794600000002", shipped_mail: "sent" });
+    expect(f.mail.sent[1].mail.subject).toBe("Your piñata for Grandma has shipped");
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 0 });
+    expect(f.mail.sent).toHaveLength(2);
   });
 
   it("Paper can't be asked: nothing is sent, and Paper is asked to send the notice again", async () => {
@@ -167,7 +213,8 @@ describe("a piñata ships", () => {
     const { cart } = await paidCart();
     const notice = f.paper.ship("MA-1001", "MA-1001-1");
     f.mail.fail = "lost";
-    expect(await handlePaperNotice(db, notice)).toEqual({ status: 500, outcome: "email not sent yet" });
+    // the shipment is saved; the email is the sweep's job now, so Paper needn't keep re-sending
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped, email pending" });
     expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: "794600000001", shipped_mail: "failed" });
     expect((await staffCart(db, cart.id))!.attention).toMatch(/shipped email didn't go out/);
     f.mail.fail = null;
@@ -199,13 +246,30 @@ describe("a piñata ships", () => {
     expect(f.mail.sent[1].mail.text).toContain("Tracking number: 794600000001");
   });
 
-  it("a piñata that was refunded (shipped anyway) gets no shipped email", async () => {
+  it("the shipped email failed and the label was voided before the sweep ran: the buyer is never sent the dead number", async () => {
+    const { cart } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.mail.fail = "lost";
+    await handlePaperNotice(db, notice);
+    f.mail.fail = null;
+    Object.assign(f.paper.unit("MA-1001", "MA-1001-1"), { status: "scheduled", trackingNumber: null, trackingUrl: null });
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 0 });
+    expect(f.mail.sent).toHaveLength(1); // the receipt only
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: null, shipped_at: null, shipped_mail: "none" });
+  });
+
+  it("a piñata cancelled at Paper gets no shipped email; one refunded on purpose AFTER it shipped still gets its tracking", async () => {
     const { gifts } = await paidCart();
+    // cancelled before shipping
+    await refundGift(db, gifts[1].id, { actor: "Kelsey", reason: "buyer cancelled" });
+    // refunded although it had shipped: it is really on its way, so the buyer is told
     f.paper.ship("MA-1001", "MA-1001-1");
     await refundGift(db, gifts[0].id, { actor: "Kelsey", reason: "goodwill", evenIfShipped: true });
     const before = f.mail.sent.length;
-    const notice = f.paper.ship("MA-1001", "MA-1001-1");
-    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
-    expect(f.mail.sent).toHaveLength(before);
+    expect(await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1"))).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent).toHaveLength(before + 1);
+    expect(f.mail.sent.at(-1)!.mail.subject).toBe("Your piñata for Sam Rivera has shipped");
+    await sweep(db);
+    expect(f.mail.sent.filter((m) => /Grandma has shipped/.test(m.mail.subject))).toHaveLength(0);
   });
 });

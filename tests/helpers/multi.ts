@@ -531,6 +531,8 @@ export async function install(hub: Partial<World> = {}): Promise<Fakes> {
   };
   vi.stubGlobal("fetch", fakeFetch(fakes.hub));
   vi.stubEnv("NEXT_PUBLIC_HUB_URL", HUB);
+  // the made-up store's own folder on the CDN (the fixtures' library art lives there)
+  vi.stubEnv("MULTI_ART_CDN_PREFIX", "https://cdn.shopify.com/s/files/1/0000/0001/");
   const [{ setStripeForTests }, { setShopifyOrdersForTests }, { setMailForTests }, { setPaperForTests }, { setPaidReporterForTests }] =
     await Promise.all([
       import("@/lib/multi/stripe"),

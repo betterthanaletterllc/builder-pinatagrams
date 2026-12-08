@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { multiBackendReady, paperNotifySecret } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
-import { verifyPaperNotice, type PaperShipped } from "@/lib/multi/paper";
+import { verifyPaperNotice, type PaperNotice } from "@/lib/multi/paper";
 import { handlePaperNotice } from "@/lib/multi/paper-notice";
 
 export const runtime = "nodejs";
@@ -26,7 +26,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Not configured." }, { status: 503 });
   }
   const raw = await req.text();
-  let notice: PaperShipped;
+  let notice: PaperNotice;
   try {
     notice = verifyPaperNotice(raw, req.headers.get("x-paper-signature"), secret);
   } catch (e) {

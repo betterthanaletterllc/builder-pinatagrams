@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 import { multiBackendReady } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
 import { cartStatus } from "@/lib/multi/status";
+import { rateLimit } from "@/lib/rate-limit";
 import { param } from "@/v2/lib/server";
 import Thanks from "./thanks";
 
@@ -30,7 +32,13 @@ export default async function ThanksPage({
 }) {
   if (!multiBackendReady()) notFound();
   const token = param(await searchParams, "c") ?? "";
-  const cart = await cartStatus(await getDb(), token, { nudge: true });
+  // Asking Stripe and Paper on the visitor's behalf is rationed (the same
+  // ration the page's own polling gets): reloading in a loop reads our own
+  // tables only.
+  const h = await headers();
+  const ip = (h.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
+  const nudge = rateLimit(`multi-nudge:${ip}`, 6, 60_000);
+  const cart = await cartStatus(await getDb(), token, { nudge });
   if (!cart) notFound();
   return <Thanks token={token} initial={cart} />;
 }

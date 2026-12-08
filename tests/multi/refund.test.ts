@@ -89,7 +89,7 @@ describe("refunding one piñata", () => {
 
     // who did what is on the log
     const log = await db.query<{ actor: string; action: string }>("select actor, action from builder_multi_log where gift_id = $1 order by id", [gifts[0].id]);
-    expect(log.rows.filter((l) => l.actor === "Kelsey").map((l) => l.action)).toEqual(["refund_started", "refund_money", "refunded"]);
+    expect(log.rows.filter((l) => l.actor === "Kelsey").map((l) => l.action)).toEqual(["refund_started", "cancelled_at_paper", "refund_money", "refunded"]);
     // and the cart is still "finished" for the sweep and the staff list
     expect((await staffCart(db, cart.id))!.attention).toBe("");
   });

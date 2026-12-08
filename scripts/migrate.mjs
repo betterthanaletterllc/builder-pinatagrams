@@ -5,9 +5,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 
-const url = process.env.BUILDER_DATABASE_URL || process.env.DATABASE_URL;
+const url = process.env.BUILDER_DATABASE_URL;
 if (!url) {
-  console.error("Set BUILDER_DATABASE_URL (or DATABASE_URL) to the builder's Postgres database.");
+  console.error("Set BUILDER_DATABASE_URL to the builder's Postgres database.");
   process.exit(1);
 }
 const dir = fileURLToPath(new URL("../migrations/", import.meta.url));

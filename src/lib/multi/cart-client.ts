@@ -46,6 +46,8 @@ export type MultiCart = {
 };
 
 const KEY = "pinatagrams-builder-multi-v1";
+/** The storage key, so a page can hear another tab's changes. */
+export const MULTI_KEY = KEY;
 export const MULTI_EVENT = "pinatagrams-multi";
 
 export const EMPTY_MULTI: MultiCart = {
@@ -139,7 +141,10 @@ export function loadMultiCart(): MultiCart {
 export function saveMultiCart(cart: MultiCart): boolean {
   if (typeof window === "undefined") return false;
   try {
-    if (cart.gifts.length === 0 && !cart.lastToken) window.localStorage.removeItem(KEY);
+    // Nothing worth keeping (the email and codes stay with an empty cart).
+    if (cart.gifts.length === 0 && !cart.lastToken && !cart.email.trim() && cart.codes.length === 0) {
+      window.localStorage.removeItem(KEY);
+    }
     else window.localStorage.setItem(KEY, JSON.stringify(cart));
     window.dispatchEvent(new Event(MULTI_EVENT));
     return true;
@@ -171,10 +176,36 @@ export function giftsFromLine(l: CartLine): MultiGift[] {
   }));
 }
 
+const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? "";
+
+/** A message written for one person, moved to another: when its first line
+ *  is just the old recipient's name ("Sam," / "Sam Rivera,"), it becomes the
+ *  new person's first name — or goes, when there is no new name yet. Any
+ *  other message is left exactly as it is. */
+export function retargetMessage(message: string, fromName: string, toName: string): string {
+  const from = fromName.trim().toLowerCase();
+  if (!from) return message;
+  const lines = message.split("\n");
+  const head = lines[0].trim().replace(/,$/, "").trim().toLowerCase();
+  if (!head || (head !== from && head !== firstName(from))) return message;
+  const to = firstName(toName);
+  return to ? [`${to},`, ...lines.slice(1)].join("\n") : lines.slice(1).join("\n");
+}
+
 /** The same piñata for someone else: design, filling, add-ons, date, speed
- *  and message carry over; the recipient starts empty. */
+ *  and message carry over (a greeting with the old name is changed or
+ *  removed); the recipient starts empty unless one is given. */
 export function duplicateGift(g: MultiGift, address: DeliveryAddress = EMPTY_ADDRESS): MultiGift {
-  return { ...g, id: newGiftId(), address: { ...EMPTY_ADDRESS, ...address } };
+  const to = { ...EMPTY_ADDRESS, ...address };
+  return { ...g, id: newGiftId(), message: retargetMessage(g.message, g.address.name, to.name), address: to };
+}
+
+/** The discount box: why a typed code can't be used, or null. The server
+ *  only reads codes of 2–64 letters, numbers, spaces and - _ #. */
+export function discountCodeProblem(raw: string): string | null {
+  const code = raw.trim().toUpperCase();
+  if (/^[A-Z0-9 _#-]{2,64}$/.test(code)) return null;
+  return "That doesn't look like a discount code. Codes are 2 to 64 letters and numbers (spaces, -, _ and # are fine too).";
 }
 
 /** What goes to the server: the selection, without the editor's design
