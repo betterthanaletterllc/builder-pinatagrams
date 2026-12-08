@@ -660,8 +660,10 @@ line numbers as pointers to check.
   (`admin.btal/src/lib/channel-stats.ts:115`, `src/lib/metrics-sync.ts:40`). Group orders
   have no Shopify tag, so **they appear in no channel**.
 - **Stock deduction** runs when Shopify sends an order
-  (`admin.btal/src/lib/shopify-process.ts`). **Nothing deducts stock for group orders**
-  unless Paper or the hub does it for the `builder-multi` channel.
+  (`admin.btal/src/lib/shopify-process.ts`). **For group orders it is now handled
+  outside this repository**: the hub takes Paper's units at `POST /api/ingest/paper-units`
+  (hub commit `c333e6b`, off until `PAPER_HUB_TOKEN` is set), and Paper sends them for the
+  `builder-multi` channel. Stock is counted once both are switched on (section 13.5).
 - **COGS and margin** (`cogs_daily`) are built from those stock movements and Shopify
   revenue, so group orders are **missing from both sides**.
 - **Review-request emails** are triggered by Shopify's fulfillment webhook
@@ -1390,7 +1392,7 @@ Each has my recommendation and what happens if nobody answers.
 | D4 | Discount codes on group orders: wait until the hub states each code's restrictions (3.4)? (yes / turn on group orders without codes for now) | **Turn on without codes for now**; codes start working by themselves once the hub sends the fields | Codes are refused on group orders, with a plain message |
 | D5 | How long to keep paid group orders' recipient names, addresses and messages? (1 year / 2 years / keep) | **2 years**, then a person deletes them (no automatic deletion is built) | Kept with no end date |
 | D6 | Turn off slow payment methods (bank debits, bank transfers) for this checkout? (yes / no) | **Yes** | They stay on; a late payment is flagged for staff |
-| D7 | Go live while hub revenue, channel, stock, COGS and review emails don't count group orders (section 5)? (yes / wait for the hub) | **Yes for a soft launch**; hub work follows | Nothing blocks launch; those numbers are simply missing |
+| D7 | Go live while the hub's revenue, COGS and review emails don't count group orders (section 5)? Stock **is** counted once both the hub and Paper have their units link switched on (13.5, steps 4a–4b). (yes / wait for the hub) | **Yes for a soft launch**; the rest of the hub work follows | Nothing blocks launch; revenue, COGS and review emails for group orders are simply missing |
 | D8 | Which email address gets the daily "needs a person" alerts? (pick one) | A shared inbox that someone reads daily | No alerts are sent (`MULTI_ALERT_EMAIL` empty) |
 | D9 | Are the Stripe Tax product codes right for a candy-filled piñata (3.2)? (yes / accountant gives codes) | **Ask the accountant** before going live | Stripe's general goods code is used |
 
@@ -1461,7 +1463,9 @@ Not needed: `STRIPE_API_VERSION`, `MULTI_TAX_PREVIEWS_PER_HOUR`, `MULTI_ART_CDN_
 
 **Paper project** (its own settings page, same form of link): `PAPER_INTAKE_ORDERS_TOKEN` and
 `PAPER_NOTIFY_SECRET_BUILDER_MULTI`, the same two values as above, Production and Preview.
-Both are secrets.
+Both are secrets. Also `HUB_PAPER_UNITS_TOKEN` (secret), whose value equals the **hub**
+project's `PAPER_HUB_TOKEN`: the link that lets the hub count stock for group orders
+(13.5, steps 4a–4b). The builder itself needs neither.
 
 ### 13.4 Database changes
 
@@ -1490,8 +1494,14 @@ Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper 
 3. Deploy Paper with the intake work and apply its migration (Paper's own steps).
 4. Make the two secrets (13.3) and set them in the Paper project, Production and Preview.
    Redeploy Paper.
+4a. Make a third secret the same way (`openssl rand -hex 32`). In the **hub's** Vercel
+   project, set `PAPER_HUB_TOKEN` to it (Production). Redeploy the hub. (This switches on the
+   hub's stock count for group orders.)
+4b. In the **Paper** project, set `HUB_PAPER_UNITS_TOKEN` to the **same value** (Production).
+   Redeploy Paper.
 5. In Paper: **Settings → Buying labels → "Phone on a FedEx label when the recipient has
-   none"**: enter the company's phone number. (Without it, group orders offer no FedEx.)
+   none"**: enter the company's phone number. (Without it, FedEx labels carry no company
+   number, and the staff alert address gets a daily reminder.)
 6. In Paper: **Settings → Shipping options**: check there is a row whose title starts "USPS
    Priority Mail" that buys a Priority label. Add one if not.
 7. Leave Paper's **Settings → Orders from other apps** switched **off** for now.
@@ -1571,6 +1581,7 @@ Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper 
 3. Refund **one** piñata from the staff page. Check: the refund in Stripe, the refund email,
    and that piñata cancelled in Paper. The other must still be scheduled.
 4. Let the other one ship. Check the "shipped" email arrives with its tracking number.
+   Check the hub's stock for that body went down by one.
 5. **Rollback for stage 4, in order of strength:**
    - Shoppers off, paid orders still finished: remove Production `MULTI_ADDRESS_CHECKOUT`,
      redeploy. `/send` becomes "not found"; orders already paid are still sent, shipped,
