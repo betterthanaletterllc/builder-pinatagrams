@@ -29,6 +29,7 @@ export function storeCdnPrefix(): string {
 }
 
 const TIMEOUT_MS = 15_000;
+export const ART_REMEMBER_MS = 30 * 24 * 60 * 60_000;
 
 /** PNG, JPEG or WebP — told from the first bytes, as Paper tells it. */
 function isPicture(head: Uint8Array): boolean {
@@ -52,12 +53,17 @@ export async function artHash(db: Db, url: string): Promise<string | null> {
   if (!mine || /[\s\\]/.test(url)) return null;
   const key = `art:${url}`;
   try {
-    const hit = await db.query<{ result: { sha256?: string } }>(
-      "select result from builder_multi_tax_cache where key = $1",
+    // Remembered for 30 days, well inside the 90 days the builder keeps a
+    // design file — so a file that has since been deleted is found out
+    // here, before payment, not by Paper after it.
+    const hit = await db.query<{ result: { sha256?: string }; created_at: Date | string }>(
+      "select result, created_at from builder_multi_tax_cache where key = $1",
       [key],
     );
-    const sha = hit.rows[0]?.result?.sha256;
-    if (typeof sha === "string" && /^[a-f0-9]{64}$/.test(sha)) return sha;
+    const row = hit.rows[0];
+    const sha = row?.result?.sha256;
+    const fresh = row && Date.now() - new Date(row.created_at).getTime() < ART_REMEMBER_MS;
+    if (fresh && typeof sha === "string" && /^[a-f0-9]{64}$/.test(sha)) return sha;
   } catch (e) {
     console.error(`multi: art hash cache read failed: ${e instanceof Error ? e.message : e}`);
   }

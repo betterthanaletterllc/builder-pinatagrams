@@ -20,6 +20,33 @@ try {
     await client.query(readFileSync(dir + f, "utf8"));
     console.log("ok");
   }
+  // The migration was rewritten while the feature was being built, and
+  // "create table if not exists" leaves a table made by an earlier draft as
+  // it was. Make sure the tables have every column the code reads.
+  const need = {
+    builder_multi_carts: ["buyer_phone", "fulfillment", "discount_cents", "swept_at", "shipping_checked_at", "paid_event_at"],
+    builder_multi_gifts: ["paper_cancel", "shipped_mails", "mailed_tracking", "refund_claimed_at", "tax_txn_claimed_at"],
+    builder_multi_redemptions: ["code"],
+  };
+  const missing = [];
+  for (const [table, cols] of Object.entries(need)) {
+    const r = await client.query(
+      "select column_name from information_schema.columns where table_name = $1",
+      [table],
+    );
+    const have = new Set(r.rows.map((x) => x.column_name));
+    for (const c of cols) if (!have.has(c)) missing.push(`${table}.${c}`);
+  }
+  if (missing.length) {
+    console.error(
+      `\nThis database has group-order tables from an EARLIER DRAFT of this migration (missing: ${missing.join(", ")}).\n` +
+        "Nothing real can be in them (the feature was never switched on). Drop every builder_multi_* table and the\n" +
+        "builder_multi_ref_seq sequence, then run this again.",
+    );
+    process.exitCode = 1;
+  } else {
+    console.log("schema check … ok");
+  }
 } finally {
   await client.end();
 }

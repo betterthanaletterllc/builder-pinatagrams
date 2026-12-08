@@ -23,7 +23,9 @@ import type { PaperUnit } from "./types";
 export type ContractProblem = { field: string; error: string; status: 400 | 422 };
 
 export const BUILDER_ART_HOST = "yrfds6n4iwscziqm.public.blob.vercel-storage.com";
-export const PAPER_ART_MAX_BYTES = 12 * 1024 * 1024;
+/** "1 byte to 12 MB". Taken as 12,000,000 bytes — the smaller reading — so
+ *  nothing the builder lets through can be over Paper's limit. */
+export const PAPER_ART_MAX_BYTES = 12_000_000;
 
 const TOP = ["channel", "reference", "placedAt", "buyer", "payment", "discount", "units"];
 const BUYER = ["name", "email", "phone"];

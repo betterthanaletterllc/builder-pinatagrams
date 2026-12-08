@@ -41,6 +41,7 @@ create table if not exists builder_multi_carts (
   paid_event          text not null default 'none' check (paid_event in ('none', 'sending', 'sent')),
   paid_event_at       timestamptz,
   swept_at            timestamptz,                 -- when the daily sweep last tried it (fair turns)
+  shipping_checked_at timestamptz,                 -- when Paper was last asked about its shipments (fair turns)
   receipt_status      text not null default 'none' check (receipt_status in ('none', 'sending', 'sent', 'failed')),
   receipt_attempts    integer not null default 0,
   receipt_claimed_at  timestamptz,
@@ -86,6 +87,7 @@ create table if not exists builder_multi_gifts (
   shipped_mail        text not null default 'none' check (shipped_mail in ('none', 'sending', 'sent', 'failed')),
   shipped_mail_at     timestamptz,
   shipped_mails       integer not null default 0,              -- shipped emails sent (a replaced label gets another)
+  mailed_tracking     text,                        -- the tracking number in the last shipped email
   tax_txn_status      text not null default 'none' check (tax_txn_status in ('none', 'recorded', 'failed')),
   tax_txn_attempts    integer not null default 0,
   tax_txn_claimed_at  timestamptz,

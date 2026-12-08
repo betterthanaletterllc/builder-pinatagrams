@@ -70,7 +70,12 @@ export async function recordPayment(
   // else waits for a person: nothing is made on a payment that doesn't add
   // up. Decided BEFORE the cart is marked paid and written in the same
   // statement, so "paid" never exists without its flag.
-  const ageMs = Date.now() - new Date(cart.created_at).getTime();
+  // Only a payment Stripe reports as arriving LATE (a bank debit clearing
+  // days after checkout — "async_payment_succeeded") is checked for age.
+  // A card payment merely RECORDED late (a webhook that failed, found by
+  // the daily sweep) was made inside the hour and is not held up.
+  const slowMethod = source === "checkout.session.async_payment_succeeded";
+  const ageMs = slowMethod ? Date.now() - new Date(cart.created_at).getTime() : 0;
   const problem =
     session.amount_total !== cart.total_cents
       ? `Stripe took ${session.amount_total} cents but the cart total is ${cart.total_cents}`

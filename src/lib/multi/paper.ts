@@ -61,6 +61,10 @@ const str = (v: unknown) => (typeof v === "string" && v ? v : null);
 const idOf = (v: unknown) =>
   typeof v === "string" && v ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : null;
 
+/** Taking an order: Paper copies every design file while it answers and
+ *  allows itself 25 seconds for that, so the builder waits a little longer. */
+const INTAKE_TIMEOUT_MS = 30_000;
+
 async function call(method: "GET" | "POST", path: string, body?: unknown, key?: string): Promise<Response> {
   const base = paperUrl();
   const secret = paperSecret();
@@ -73,7 +77,7 @@ async function call(method: "GET" | "POST", path: string, body?: unknown, key?: 
       ...(key ? { "Idempotency-Key": key } : {}),
     },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: AbortSignal.timeout(path === "/api/intake/orders" ? INTAKE_TIMEOUT_MS : TIMEOUT_MS),
   });
 }
 

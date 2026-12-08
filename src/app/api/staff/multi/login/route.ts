@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { NextResponse } from "next/server";
 import { multiBackendReady } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
@@ -14,11 +14,21 @@ import { clientIp, rateLimit } from "@/lib/rate-limit";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Wrong keys allowed, from everyone together, before sign-in closes for a
- *  while. The per-visitor limit below is kept in each server's memory and
- *  can be dodged by changing address; this one is counted in the database. */
-const MAX_FAILS = 10;
+/**
+ * Wrong keys are counted in the database (the in-memory limit below can be
+ * dodged by landing on another server):
+ *   - from ONE address: 10 in 15 minutes closes sign-in for that address;
+ *   - from everyone together: 300 in 15 minutes closes it for everyone.
+ * The first stops a guesser; the second is a ceiling against a guesser with
+ * many addresses. Neither can be tripped by a few stray wrong keys, so
+ * nobody can keep staff out with a trickle of bad tries. (A long random key
+ * is what actually makes guessing hopeless — see .env.example.)
+ */
+const MAX_FAILS_PER_ADDRESS = 10;
+const MAX_FAILS_ALL = 300;
 const FAIL_WINDOW_MS = 15 * 60_000;
+
+const addressTag = (ip: string) => createHash("sha256").update(`staff-login:${ip}`).digest("hex").slice(0, 16);
 
 /** Sign in to the staff pages with the shared key (lib/multi/staff-auth).
  *  DELETE signs out. */
@@ -28,14 +38,16 @@ export async function POST(req: Request) {
   if (!rateLimit(`staff-login:${ip}`, 5, 60_000)) {
     return NextResponse.json({ error: "Too many tries — wait a minute." }, { status: 429 });
   }
+  const tag = addressTag(ip);
   const db = multiBackendReady() ? await getDb().catch(() => null) : null;
   if (db) {
     try {
-      const r = await db.query<{ n: string | number }>(
-        `select count(*) as n from builder_multi_events where type = 'staff_login_failed' and received_at > $1`,
-        [new Date(Date.now() - FAIL_WINDOW_MS).toISOString()],
+      const r = await db.query<{ all: string | number; mine: string | number }>(
+        `select count(*) as all, count(*) filter (where outcome = $2) as mine
+           from builder_multi_events where type = 'staff_login_failed' and received_at > $1`,
+        [new Date(Date.now() - FAIL_WINDOW_MS).toISOString(), tag],
       );
-      if (Number(r.rows[0]?.n ?? 0) >= MAX_FAILS) {
+      if (Number(r.rows[0]?.mine ?? 0) >= MAX_FAILS_PER_ADDRESS || Number(r.rows[0]?.all ?? 0) >= MAX_FAILS_ALL) {
         return NextResponse.json(
           { error: "Sign-in is closed for a few minutes after too many wrong keys. Try again in 15 minutes." },
           { status: 429 },
@@ -47,12 +59,12 @@ export async function POST(req: Request) {
   }
   const body = (await req.json().catch(() => null)) as { key?: unknown } | null;
   if (!staffKeyMatches(typeof body?.key === "string" ? body.key : "")) {
-    console.error(`staff sign-in: wrong key from ${ip}`);
+    console.error(`staff sign-in: wrong key (address ${tag})`);
     if (db) {
       await db
         .query(
-          `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ($1, 'staff_login_failed', null, $2, 'wrong key')`,
-          [`staff-fail:${Date.now()}:${randomBytes(6).toString("hex")}`, new Date().toISOString()],
+          `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ($1, 'staff_login_failed', null, $2, $3)`,
+          [`staff-fail:${Date.now()}:${randomBytes(6).toString("hex")}`, new Date().toISOString(), tag],
         )
         .catch(() => {});
     }

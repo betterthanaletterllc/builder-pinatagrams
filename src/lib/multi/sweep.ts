@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ART_REMEMBER_MS } from "./art-hash";
 import { alertEmail } from "./config";
 import type { Db } from "./db";
 import { reconcileShipping } from "./paper-notice";
@@ -152,13 +153,13 @@ export async function sweep(db: Db, opts: { budgetMs?: number } = {}): Promise<S
     [ago(UNPAID_KEEP_DAYS * 24 * 60 * 60_000)],
   );
   out.purged = purged.rows.length;
-  // tax answers go stale in two days; a design file's fingerprint is kept
-  // half a year; the record of messages handled, three months
+  // tax answers go stale in two days; a design file's fingerprint after 30
+  // days (lib/multi/art-hash); the record of messages handled, three months
   await db.query(`delete from builder_multi_tax_cache where created_at < $1 and key not like 'art:%'`, [
     ago(2 * 24 * 60 * 60_000),
   ]);
   await db.query(`delete from builder_multi_tax_cache where created_at < $1 and key like 'art:%'`, [
-    ago(180 * 24 * 60 * 60_000),
+    ago(ART_REMEMBER_MS),
   ]);
   await db.query(`delete from builder_multi_events where received_at < $1`, [ago(90 * 24 * 60 * 60_000)]);
   out.alerted = await alertStaff(db);

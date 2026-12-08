@@ -73,12 +73,18 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
       const pi = typeof obj.payment_intent === "string" ? obj.payment_intent : null;
       const cart = pi ? await cartByPaymentIntent(db, pi) : null;
       if (!cart) return done(null, "not ours");
-      const ours = await db.query<{ cents: string | number | null }>(
-        `select coalesce(sum(refund_cents), 0) as cents from builder_multi_gifts
-          where cart_id = $1 and stripe_refund_id is not null`,
-        [cart.id],
-      );
-      const known = Number(ours.rows[0]?.cents ?? 0);
+      // Every refund made from the staff page carries its piñata's
+      // reference in Stripe. Count those, in Stripe itself — not in our
+      // rows, which may not have heard back from Stripe yet.
+      let known: number;
+      try {
+        known = (await stripe().listRefunds(pi!))
+          .filter((r) => r.metadata?.gift_ref && r.status !== "failed" && r.status !== "canceled")
+          .reduce((sum, r) => sum + r.amount, 0);
+      } catch (e) {
+        console.error(`multi: couldn't list refunds for ${cart.ref}: ${e instanceof Error ? e.message : e}`);
+        return done(cart.id, "couldn't check refunds, retry", 500);
+      }
       const refunded = Number(obj.amount_refunded ?? 0);
       if (refunded > known) {
         const why = `Stripe shows ${refunded} cents refunded but the staff page refunded ${known} — a refund was made in Stripe directly; Paper was not told to cancel anything`;

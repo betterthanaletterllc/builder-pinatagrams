@@ -1,3 +1,4 @@
+import { alertStaff } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { mail, shippedEmail } from "./receipt";
@@ -45,19 +46,37 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
   );
   const mine = claim.rows[0];
   if (!mine) return false;
+  const tracking = mine.tracking_number ?? "";
+  // What the buyer was told before decides what this email says:
+  //   nothing yet                      → "has shipped"
+  //   "has shipped", no number          → here is its tracking number
+  //   a number that no longer works     → here is the new one
+  // and a repeat of what they already have is not sent at all.
+  const told = mine.shipped_mails > 0;
+  const kind = !told ? "first" : !mine.mailed_tracking ? "added" : "replaced";
+  if (told && (!tracking || tracking === mine.mailed_tracking)) {
+    await db.query(
+      `update builder_multi_gifts set shipped_mail = 'sent', updated_at = $2 where id = $1 and shipped_mail = 'sending'`,
+      [gift.id, nowIso()],
+    );
+    return true;
+  }
   try {
     // The key carries the tracking number: the same shipment is never
     // emailed twice, and a replaced label gets its own email.
     await mail().send(
       cart.buyer_email,
-      shippedEmail(cart, mine, { replaced: mine.shipped_mails > 0 }),
-      `ma-shipped-${gift.id}-${mine.tracking_number || "no-tracking"}`.slice(0, 200),
+      shippedEmail(cart, mine, { kind }),
+      `ma-shipped-${gift.id}-${tracking || "no-tracking"}`.slice(0, 200),
     );
+    // Recorded as sent for THE NUMBER IN THIS EMAIL. If a newer number
+    // arrived while it was being sent, it stays owed, and goes next.
     await db.query(
       `update builder_multi_gifts
-          set shipped_mail = 'sent', shipped_mail_at = $2, shipped_mails = shipped_mails + 1, updated_at = $2
-        where id = $1 and shipped_mail = 'sending'`,
-      [gift.id, nowIso()],
+          set shipped_mails = shipped_mails + 1, mailed_tracking = $3, shipped_mail_at = $2, updated_at = $2,
+              shipped_mail = case when coalesce(tracking_number, '') = $4 then 'sent' else 'none' end
+        where id = $1`,
+      [gift.id, nowIso(), tracking || null, tracking],
     );
     await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "system", action: "shipped_email_sent" });
     return true;
@@ -108,7 +127,8 @@ async function syncGift(
     const saved = await db.query<GiftRow>(
       `update builder_multi_gifts
           set tracking_carrier = $2, tracking_number = $3, tracking_url = $4,
-              shipped_at = coalesce(shipped_at, $5), shipped_mail = 'none', updated_at = $6
+              shipped_at = coalesce(shipped_at, $5), updated_at = $6,
+              shipped_mail = case when shipped_mail = 'sending' then 'sending' else 'none' end
         where id = $1 and (shipped_at is null or coalesce(tracking_number, '') <> coalesce($3, ''))
         returning *`,
       [gift.id, (unit.carrier ?? gift.carrier).slice(0, 40), tracking || null, https(unit.trackingUrl).slice(0, 500), at, nowIso()],
@@ -174,23 +194,33 @@ export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeR
  * catch up. Earliest delivery dates first. Returns emails sent.
  */
 export async function reconcileShipping(db: Db, opts: { limit?: number; deadline?: number } = {}): Promise<number> {
+  // Every cart gets its turn: the one asked about longest ago goes first,
+  // so carts that can never finish (a buyer address the mailer refuses, a
+  // piñata a person cancelled in Paper) can't crowd the others out.
   const due = await db.query<{ cart_id: string }>(
     `select g.cart_id from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
       where c.status = 'paid' and c.fulfillment = 'paper' and g.order_status = 'created'
         and (g.shipped_at is null or g.shipped_mail <> 'sent')
-      group by g.cart_id
-      order by min(g.delivery_date) limit $1`,
+      group by g.cart_id, c.shipping_checked_at
+      order by c.shipping_checked_at nulls first, min(g.delivery_date) limit $1`,
     [opts.limit ?? 60],
   );
   let sent = 0;
+  let asked = 0;
+  let failed = 0;
   for (const { cart_id } of due.rows) {
     if (opts.deadline && Date.now() > opts.deadline) break;
     const cart = await cartById(db, cart_id);
     if (!cart) continue;
+    await db
+      .query(`update builder_multi_carts set shipping_checked_at = $2 where id = $1`, [cart.id, nowIso()])
+      .catch(() => {});
     let units: PaperUnitStatus[] | null;
+    asked++;
     try {
       units = await paper().status(cart.ref);
     } catch (e) {
+      failed++;
       console.error(`multi: couldn't ask Paper about ${cart.ref}: ${e instanceof Error ? e.message : e}`);
       continue;
     }
@@ -203,6 +233,14 @@ export async function reconcileShipping(db: Db, opts: { limit?: number; deadline
       const state = await syncGift(db, cart, gift, unit);
       if (state === "shipped" && (gift.shipped_mail !== "sent" || before === 0)) sent++;
     }
+  }
+  // Paper's status page failing for every cart means nobody is being told
+  // their piñatas shipped. Say so (once a day).
+  if (asked > 0 && failed === asked) {
+    await alertStaff(`ma-paper-status-${new Date().toISOString().slice(0, 10)}`, "Group orders: Paper's status page isn't answering", [
+      `The builder asked Paper where ${asked} group order${asked === 1 ? "" : "s"} stand, and every request failed.`,
+      "Until it answers, buyers are not being emailed when their piñatas ship. Check that Paper is up and that its intake settings match the builder's.",
+    ]);
   }
   return sent;
 }

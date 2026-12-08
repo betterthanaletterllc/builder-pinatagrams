@@ -118,6 +118,7 @@ export type CartRow = {
   analytics: CartAnalytics;
   paid_event: "none" | "sending" | "sent";
   paid_event_at: Date | string | null;
+  shipping_checked_at: Date | string | null;
   receipt_status: "none" | "sending" | "sent" | "failed";
   receipt_attempts: number;
   receipt_claimed_at: Date | null;
@@ -180,6 +181,7 @@ export type GiftRow = {
   shipped_at: Date | null;
   shipped_mail: "none" | "sending" | "sent" | "failed";
   shipped_mails: number;
+  mailed_tracking: string | null;
   /** What Paper said when asked to cancel this unit (null = never asked). */
   paper_cancel: "cancelled" | "too_late" | null;
   refund_claimed_at: Date | string | null;

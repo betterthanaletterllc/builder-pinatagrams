@@ -1,3 +1,5 @@
+import { rateLimit } from "../rate-limit";
+import { alertStaff } from "./alert";
 import { createHash } from "node:crypto";
 import type { DeliveryAddress } from "../flow";
 import { taxCodeProduct, taxCodeShipping } from "./config";
@@ -148,14 +150,24 @@ export async function freshGiftTax(req: TaxRequest): Promise<TaxAnswer> {
 const CACHE_MS = 24 * 60 * 60 * 1000;
 /**
  * Every tax answer the cart PAGE doesn't already remember costs a paid
- * Stripe call, and the page can be asked by anyone. So besides the
- * per-visitor limit on the route, the whole site makes at most this many
- * new ones an hour (MULTI_TAX_PREVIEWS_PER_HOUR); past it the page says tax
- * can't be worked out just now. Paying for a cart is not held to this.
+ * Stripe call, and the page can be asked by anyone. Three limits, so that
+ * one visitor can neither run up the bill nor switch tax off for everyone:
+ *
+ *   - each visitor gets at most PER_VISITOR new answers an hour (a buyer
+ *     re-pricing a full 20-piñata cart several times stays well inside);
+ *   - the site as a whole makes at most MULTI_TAX_PREVIEWS_PER_HOUR new
+ *     ones an hour (default 3000) — but that ceiling only ever stops a
+ *     visitor who has ALREADY used LIGHT_VISITOR of their own this hour. An
+ *     ordinary buyer is never turned away because somebody else used it up;
+ *   - reaching the ceiling emails the alert address (once an hour).
+ *
+ * Paying for a cart is held to none of this.
  */
+const PER_VISITOR = 120;
+const LIGHT_VISITOR = 30;
 function previewCap(): number {
   const n = Number((process.env.MULTI_TAX_PREVIEWS_PER_HOUR ?? "").trim());
-  return Number.isInteger(n) && n > 0 ? n : 1500;
+  return Number.isInteger(n) && n > 0 ? n : 3000;
 }
 
 function cacheKey(req: TaxRequest): string {
@@ -171,7 +183,12 @@ function cacheKey(req: TaxRequest): string {
  * afresh, and refuses to go on if the total it then gets differs from the
  * one the buyer was shown.
  */
-export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now()): Promise<TaxAnswer> {
+export async function quotedGiftTax(
+  db: Db,
+  req: TaxRequest,
+  nowMs = Date.now(),
+  opts: { visitor?: string } = {},
+): Promise<TaxAnswer> {
   const key = cacheKey(req);
   try {
     const hit = await db.query<{ result: TaxAnswer; created_at: Date | string }>(
@@ -183,6 +200,13 @@ export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now())
   } catch (e) {
     console.error(`multi: tax cache read failed: ${e instanceof Error ? e.message : e}`);
   }
+  // A new answer is needed. (No visitor = an internal caller: held to the
+  // site-wide ceiling only.)
+  const v = opts.visitor;
+  if (v && !rateLimit(`multi-taxnew:${v}`, PER_VISITOR, 60 * 60_000)) {
+    throw new TaxUnavailable("this visitor has asked for a lot of tax look-ups this hour");
+  }
+  const light = v ? rateLimit(`multi-taxlight:${v}`, LIGHT_VISITOR, 60 * 60_000) : false;
   let recent = 0;
   try {
     const r = await db.query<{ n: string | number }>(
@@ -194,8 +218,16 @@ export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now())
     /* can't count: let this one through */
   }
   if (recent >= previewCap()) {
-    console.error(`multi: tax preview limit reached (${recent} new answers in the last hour) — cart pages are not showing tax`);
-    throw new TaxUnavailable("too many tax look-ups this hour");
+    const hour = new Date(nowMs).toISOString().slice(0, 13);
+    await alertStaff(`ma-taxcap-${hour}`, "Group orders: the hourly limit on sales-tax look-ups was reached", [
+      `The cart page asked Stripe for ${recent} new sales-tax answers in the last hour, the most allowed (MULTI_TAX_PREVIEWS_PER_HOUR).`,
+      "Buyers who have only just started still get their tax worked out; visitors who have asked for many are told to try again later.",
+      "If this is real traffic, raise the limit. If not, someone may be running up the Stripe Tax bill.",
+    ]);
+    if (!light) {
+      console.error(`multi: tax preview ceiling reached (${recent} in the last hour) — a heavy visitor was refused`);
+      throw new TaxUnavailable("too many tax look-ups this hour");
+    }
   }
   const answer = await freshGiftTax(req);
   try {

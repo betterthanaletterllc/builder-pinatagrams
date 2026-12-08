@@ -384,7 +384,26 @@ describe("payment → the cart goes to Paper Next", () => {
     expect(await statuses(cart.id)).toEqual(["created", "canceled"]);
   });
 
-  it("…and if Paper can't cancel it then, the cart is put in front of a person", async () => {
+  it("…if Paper can't cancel it just then, it is tried again automatically; a person is asked only after five failed tries", async () => {
+    const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
+    f.stripe.pay(sessionId);
+    f.paper.mode = "down";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    const [, second] = await giftsOf(db, cart.id);
+    later(RETRY_GAP_MS + 1000);
+    await refundGift(db, second.id, { actor: "Kelsey", reason: "buyer changed their mind" });
+    f.paper.mode = "ok";
+    f.paper.cancelDown = true;
+    for (let i = 0; i < 4; i++) {
+      expect(await settleCart(db, cart.id)).toMatchObject({ complete: false, retryLater: true });
+      expect((await cartById(db, cart.id))!.needs_review).toBeNull();
+    }
+    await settleCart(db, cart.id);
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/MA-1001-2 was refunded before the order reached Paper, and Paper could not cancel it/);
+    expect(f.paper.unit("MA-1001", "MA-1001-2").status).toBe("scheduled");
+  });
+
+  it("…and a passing failure heals itself: the next pass cancels it, nobody is bothered", async () => {
     const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
     f.stripe.pay(sessionId);
     f.paper.mode = "down";
@@ -395,7 +414,38 @@ describe("payment → the cart goes to Paper Next", () => {
     f.paper.mode = "ok";
     f.paper.cancelDown = true;
     await settleCart(db, cart.id);
-    expect((await cartById(db, cart.id))!.needs_review).toMatch(/MA-1001-2 was refunded before the order reached Paper, and Paper could not cancel it/);
+    f.paper.cancelDown = false;
+    later(24 * 60 * 60_000);
+    await sweep(db);
+    expect(f.paper.unit("MA-1001", "MA-1001-2").status).toBe("cancelled");
+    expect((await cartById(db, cart.id))!.needs_review).toBeNull();
+  });
+
+  it("a CARD payment that is only recorded late (its webhook failed; the sweep finds it next day) goes straight through", async () => {
+    const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
+    f.stripe.pay(sessionId);
+    later(20 * 60 * 60_000);
+    expect(await sweep(db)).toMatchObject({ checked: 1, settled: 1 });
+    const after = (await cartById(db, cart.id))!;
+    expect(after).toMatchObject({ status: "paid", needs_review: null });
+    expect(f.paper.orders.size).toBe(1);
+  });
+
+  it("a refund whose answer from Stripe was lost does not raise the 'refunded in Stripe directly' flag", async () => {
+    const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
+    f.stripe.pay(sessionId);
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    const [first] = await giftsOf(db, cart.id);
+    // Stripe makes the refund, but its answer never reaches us
+    const refund = f.stripe.refund.bind(f.stripe);
+    f.stripe.refund = async (input) => {
+      await refund(input);
+      throw new Error("timeout");
+    };
+    await refundGift(db, first.id, { actor: "Kelsey", reason: "arrived crushed" });
+    const pi = (await cartById(db, cart.id))!.stripe_payment_intent;
+    expect(await handleStripeEvent(db, event("charge.refunded", { id: "ch_1", payment_intent: pi, amount_refunded: 5087 }))).toEqual({ status: 200, outcome: "refund matches" });
+    expect((await cartById(db, cart.id))!.needs_review).toBeNull();
   });
 
   it("every piñata refunded before the cart was EVER sent to Paper: nothing is sent at all", async () => {

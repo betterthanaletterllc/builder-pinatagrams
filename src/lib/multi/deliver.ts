@@ -79,6 +79,13 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
  *  two servers from posting at the same instant. */
 const PAPER_CLAIM_MS = 2 * 60_000;
 
+/** Failed tries at cancelling a refunded piñata before a person is asked. */
+const CANCEL_TRIES_BEFORE_PERSON = 5;
+/** The date `days` from today where the workshop is (Central), YYYY-MM-DD. */
+function centralDayPlus(days: number): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date(Date.now() + days * 86_400_000));
+}
+
 /** A refunded piñata that Paper still holds and hasn't been asked to
  *  cancel (it was refunded before the cart reached Paper, or the server
  *  stopped between the two). */
@@ -225,6 +232,21 @@ async function cancelRefundedAtPaper(db: Db, cart: CartRow, deadline: number): P
     }
     if (c.tooLate) {
       await db.query(`update builder_multi_gifts set paper_cancel = 'too_late', updated_at = $2 where id = $1`, [g.id, nowIso()]);
+    } else {
+      // Paper didn't answer (or said something passing): try again on the
+      // next pass. A person is asked only after several failed tries, or
+      // once its ship day is near enough that Paper may start making it.
+      await logEvent(db, { cartId: cart.id, giftId: g.id, actor: "system", action: "paper_cancel_failed", detail: { paper: c.error } });
+      const tries = Number(
+        (
+          await db.query<{ n: string | number }>(
+            `select count(*) as n from builder_multi_log where gift_id = $1 and action = 'paper_cancel_failed'`,
+            [g.id],
+          )
+        ).rows[0]?.n ?? 0,
+      );
+      const soon = !!g.ship_day && g.ship_day <= centralDayPlus(2);
+      if (tries < CANCEL_TRIES_BEFORE_PERSON && !soon) continue;
     }
     const why = c.tooLate
       ? `${g.ref} was refunded, but Paper had already labelled or shipped it — it will still arrive`

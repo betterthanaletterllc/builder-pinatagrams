@@ -49,7 +49,13 @@ export async function POST(req: Request) {
     });
     const codes = { sent, described };
     try {
-      const { quote } = await quoteCart(body.gifts as GiftInput[], world, (r) => quotedGiftTax(db, r), codes);
+      const visitor = clientIp(req);
+      const { quote } = await quoteCart(
+        body.gifts as GiftInput[],
+        world,
+        (r) => quotedGiftTax(db, r, Date.now(), { visitor }),
+        codes,
+      );
       return NextResponse.json({ quote });
     } catch (e) {
       if (!(e instanceof TaxUnavailable)) throw e;

@@ -16,6 +16,7 @@ import type { Db } from "./db";
 import { cleanCodes, describeCodes, type GiftDiscount } from "./discount";
 import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
 import { unitProblem } from "./paper-contract";
+import { phoneOk } from "./phone";
 import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
 import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso, releaseCodes } from "./store";
@@ -290,10 +291,6 @@ export function frozenOrder(o: {
     totalCents: gift.merchCents + gift.shippingCents - off.totalCents + tax.taxCents,
   };
 }
-
-/** A number a carrier can use: 10 digits or more, 32 characters at most. */
-export const phoneOk = (v: unknown): v is string =>
-  typeof v === "string" && v.trim().length <= 32 && v.replace(/\D/g, "").length >= 10 && /^[\d\s()+.\-xXet]+$/.test(v.trim());
 
 /** Today's date where the workshop is (Central time), YYYY-MM-DD. */
 const centralToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());

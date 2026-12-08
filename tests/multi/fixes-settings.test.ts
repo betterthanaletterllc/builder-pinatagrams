@@ -204,17 +204,32 @@ describe("staff sign-in route", () => {
     expect(await fails()).toBe(1);
   });
 
-  it("after 10 wrong keys from anywhere, even the right key waits; 16 minutes later it signs in with an HttpOnly cookie", async () => {
-    for (let i = 0; i < 10; i++) expect((await login(`wrong-${i}`)).status).toBe(401);
+  it("10 wrong keys from ONE address close sign-in for that address only; 16 minutes later it signs in with an HttpOnly cookie", async () => {
+    const from = ip();
+    for (let i = 0; i < 10; i++) {
+      if (i === 5) later(61_000); // past the in-memory one-minute limit
+      expect((await login(`wrong-${i}`, from)).status).toBe(401);
+    }
     expect(await fails()).toBe(10);
-    expect((await login(KEY)).status).toBe(429);
+    later(61_000);
+    expect((await login(KEY, from)).status).toBe(429);
+    // a trickle of wrong keys from one place can't keep everybody else out
+    expect((await login(KEY)).status).toBe(200);
 
     later(16 * 60_000);
-    const res = await login(KEY);
+    const res = await login(KEY, from);
     expect(res.status).toBe(200);
     const cookie = res.headers.get("set-cookie") ?? "";
     expect(cookie).toMatch(/^pg_staff=/);
     expect(cookie).toMatch(/HttpOnly/i);
+  });
+
+  it("300 wrong keys from many addresses within 15 minutes close sign-in for everyone (a ceiling against a spread-out guesser)", async () => {
+    for (let i = 0; i < 300; i++) await login(`wrong-${i}`);
+    expect(await fails()).toBe(300);
+    expect((await login(KEY)).status).toBe(429);
+    later(16 * 60_000);
+    expect((await login(KEY)).status).toBe(200);
   });
 
   it("the per-address limit: a 6th try within a minute from one address → 429", async () => {
