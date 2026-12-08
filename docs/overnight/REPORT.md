@@ -589,7 +589,7 @@ the night) added two read-only calls. The builder uses both.
 - **The body is named by the hub's name for the style** (`bodyStyle` = the hub catalog's
   `bodyStyles[].name`, e.g. "Pink Unicorn"), because Paper's list of bodies is now that same
   list, compared on letters only. It is never worked out from the id or the SKU: an id like
-  `grad` need not match its name). Without a name it falls back to the SKU's body.
+  `grad` need not match its name. Without a name it falls back to the SKU's body.
 - **Paper's final contract still requires the SKU to name the same body as `bodyStyle`**
   ("SKU and body style", rule 1). Paper's list of bodies is the hub's names. So **a style
   whose hub name and SKU name different bodies cannot be taken by Paper at all.** One
