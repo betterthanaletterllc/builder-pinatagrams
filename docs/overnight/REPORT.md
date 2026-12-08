@@ -534,27 +534,35 @@ and an in-process Postgres.
 
 ## 7. Check results
 
-Run on the branch at the commit this report is in.
+Run on the final commit of this branch, after the review fixes.
 
 | Check | Result |
 |---|---|
-| Typecheck (`npm run typecheck`) | **Passes**, 0 errors |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 173 of 173 in 13 files (`vitest`). 0 failures. |
+| Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 243 of 243 in 18 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
+| Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
 | Live services | **None called.** Stripe, Paper, the hub, Shopify and the mailer are fakes in the tests. The database in tests is a real Postgres engine running inside the test process, loaded with the real migration file. |
+| The pages in a real browser, switched on | **Not done by me.** One reviewer drove `/send` in a headless browser against a stand-in server before the fixes. Nobody has clicked through the fixed pages against real services. That is the first part of section 10. |
+
+Failures along the way, for honesty: one commit early in the night went in with one source
+check failing, because a filter hid the test command's result. It was fixed in the next
+commit, and results have been checked by exit code since.
 
 What the tests cover, in plain words: pricing equals the existing checkout; tax per address;
 discount arithmetic including 500 random carts that must always add up; one cart and one
 payment page however many times Pay is pressed; nothing sent before payment; the Stripe
 message arriving twice, at the same moment as the buyer's page and the sweep, or never;
 Paper down, Paper refusing, Paper's answer getting lost; a retry days later sending the
-same bytes; refunds stopping part-way at every step and resuming; "shipped" messages forged,
-repeated, or out of date; private data not appearing in analytics, alert emails or the
-buyer's page data.
+same bytes; refunds stopping part-way at every step and resuming; two refunds at once;
+"shipped" messages forged, repeated, out of date, or never arriving; the real requests the
+builder would send to Paper, checked against the contract; private data not appearing in
+analytics, alert emails or the buyer's page data; and one test or more for each fix in 8.1.
 
 What the tests cannot show: that the real Stripe and the real Paper behave as their
-documents say. That is what section 10 is for.
+documents say. The fake Paper was written by the same hand as the code that talks to it, so
+it shares any misreading of the contract. That is what section 10 is for.
 
 ## 8. The review pass
 
