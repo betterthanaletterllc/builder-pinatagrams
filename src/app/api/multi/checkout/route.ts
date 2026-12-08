@@ -32,6 +32,18 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "We couldn't read your cart — refresh the page and try again." }, { status: 400 });
   }
+  // One recipient goes through the regular (Shopify) checkout, as always;
+  // this path is for several people only. (This route is the only way a
+  // cart reaches Stripe.)
+  if (Array.isArray(body?.gifts) && body.gifts.length < 2) {
+    return NextResponse.json(
+      {
+        code: "single",
+        error: "An order for one person goes through our regular checkout — add another person here, or check this one out on its own.",
+      },
+      { status: 400 },
+    );
+  }
   try {
     const result = await startMultiCheckout(await getDb(), {
       gifts: body?.gifts as GiftInput[],

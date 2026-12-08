@@ -483,6 +483,7 @@ export async function startMultiCheckout(
   }
   const bad = giftsProblem(input.gifts);
   if (bad) return fail(400, "bad_request", bad);
+
   if (!Number.isInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0) {
     return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
   }

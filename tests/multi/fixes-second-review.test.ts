@@ -203,3 +203,33 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", "store") }, "units[0]")?.field).toBe("units[0].sku");
   });
 });
+
+describe("one recipient goes through the regular checkout", () => {
+  it("the group checkout route refuses a cart with one piñata, before anything is saved or charged", async () => {
+    vi.stubEnv("MULTI_ADDRESS_CHECKOUT", "on");
+    for (const [k, v] of Object.entries({
+      BUILDER_DATABASE_URL: "postgres://user:pass@db.test/builder",
+      STRIPE_SECRET_KEY: "sk_test_fake",
+      STRIPE_WEBHOOK_SECRET: "whsec_fake",
+      PAPER_INTAKE_URL: "https://paper.test",
+      PAPER_INTAKE_SECRET: "intake-token-for-tests-0123456789abcdef",
+      PAPER_NOTIFY_SECRET: "notify-secret-for-tests-0123456789abcdef",
+      RESEND_API_KEY: "re_fake",
+      MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
+    })) vi.stubEnv(k, v);
+    const { setDbForTests } = await import("@/lib/multi/db");
+    setDbForTests(db);
+    const { POST } = await import("@/app/api/multi/checkout/route");
+    const res = await POST(
+      new Request(`https://${HOST}/api/multi/checkout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", host: HOST, "x-forwarded-for": "10.7.7.7" },
+        body: JSON.stringify({ gifts: [gift({ id: "a" })], email: "buyer@example.com", phone: "512-555-0100", clientKey: clientKey(), expectedTotalCents: 4871 }),
+      }),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ code: "single" });
+    expect((await db.query("select 1 from builder_multi_carts")).rows).toHaveLength(0);
+    expect(f.stripe.sessions.size).toBe(0);
+  });
+});
