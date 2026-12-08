@@ -1,41 +1,34 @@
 import { randomBytes } from "node:crypto";
 import { after, NextResponse } from "next/server";
-import {
-  catalogUrl,
-  HUB_URL,
-  offeredStyles,
-  resolveBuilderPricing,
-  resolveHubGraphics,
-  type HubAddon,
-  type HubBodyStyle,
-  type HubCatalog,
-  type HubPrice,
-} from "@/lib/hub";
-import {
-  normalizeHost,
-  priceForVariant,
-  resolveVariantProfile,
-  variantUnresolved,
-} from "@/lib/variant";
-import {
-  addressKey,
-  CLASSIC_GRAPHIC,
-  fillingAllowsAddon,
-  formatAddress,
-  resolveFillings,
-  type CartLine,
-  type DeliveryAddress,
-} from "@/lib/flow";
-import {
-  deliveryIssueAtCheckout,
-  formatWindow,
-  formatYmd,
-  resolveDeliveryConfig,
-  uspsWindow,
-  type Carrier,
-} from "@/lib/delivery";
+import { catalogUrl, HUB_URL, type HubCatalog, type HubPrice } from "@/lib/hub";
+import { normalizeHost } from "@/lib/variant";
+import { addressKey, formatAddress, type CartLine } from "@/lib/flow";
+import { type Carrier } from "@/lib/delivery";
 import { flowFromHeaders } from "@/lib/flow-version";
-import { isOfferedDesign } from "@/lib/library-data";
+import {
+  addonTotals,
+  analyticsAttributes,
+  CUSTOM_PRODUCT_GID,
+  customSkuFor,
+  EMAIL_RE,
+  errText,
+  HUB_PRICE_URL,
+  HUB_TIMEOUT_MS,
+  hubGet,
+  lineAttributes as coreLineAttributes,
+  lineUnitCents,
+  orderContext,
+  shippingTitle,
+  shipRateCents as coreShipRateCents,
+  storefrontAttributes,
+  storefrontPrice,
+  str,
+  validateLine,
+  variantTagFor,
+  type AttributeInput,
+  type CleanLine,
+  type LineError,
+} from "@/lib/order-core";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { ensureOrdersPaidWebhookOnce } from "@/lib/webhooks";
 import {
@@ -86,11 +79,6 @@ export const maxDuration = 60;
  */
 
 const MAX_LINES = 20;
-const MAX_QTY = 25; // B2C sanity bound; bulk goes through quote/corporate
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-// Hub reads are edge-cached GETs: anything slower is a hub problem, and the
-// customer hears "try again shortly" instead of watching a spinner.
-const HUB_TIMEOUT_MS = 3_000;
 const DRAFT_GID_RE = /^gid:\/\/shopify\/DraftOrder\/\d+$/;
 const NONCE_RE = /^[a-f0-9]{32}$/;
 
@@ -99,23 +87,8 @@ const NONCE_RE = /^[a-f0-9]{32}$/;
 const STORE_UNREACHABLE =
   "Checkout couldn't reach our store just now — nothing was charged. Please try again in a minute.";
 
-/**
- * The generic "Custom Built Piñatagram" product: one variant per body style,
- * SKU CUSTOM-{BODY}. Paper derives the body style from that SKU exactly like
- * legacy orders (spaces not hyphens — its parser splits on the LAST hyphen),
- * Shopify reporting sees a real product, and the invoice shows its image.
- * A style whose variant doesn't resolve refuses checkout loudly — a custom
- * line item without a SKU would strand the order for Paper.
- */
-const CUSTOM_PRODUCT_GID = "gid://shopify/Product/7741496623202";
-const SKU_SUFFIX_SPECIAL: Record<string, string> = {
-  "white-uni": "WHITE UNICORN",
-  "pink-uni": "PINK UNICORN",
-};
-const customSkuFor = (styleId: string) =>
-  `CUSTOM-${SKU_SUFFIX_SPECIAL[styleId] ?? styleId.toUpperCase().replace(/-/g, " ")}`;
-
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// The line rules (is it sellable, what it costs, what Paper reads off its
+// line) live in lib/order-core, shared with the several-recipient cart.
 
 /** Full Shopify failure to the function log (only ops sees that). Scope
  *  trouble is the #1 setup failure, so "Access denied" also logs what the
@@ -215,30 +188,6 @@ async function addonVariantIds(
   return out;
 }
 
-/** GET a hub public endpoint on the money path: no cache layer at all and a
- *  hard deadline. no-store skips the builder's fetch cache, and a unique
- *  query param skips the hub's edge cache (s-maxage up to 5 minutes), so a
- *  price the hub has just published is the price charged. Display pages keep
- *  the cached URLs. null on ANY failure — the caller turns that into a
- *  friendly 503. */
-async function hubGet<T>(url: string, what: string): Promise<T | null> {
-  try {
-    const fresh = `${url}${url.includes("?") ? "&" : "?"}fresh=${Date.now()}`;
-    const res = await fetch(fresh, {
-      cache: "no-store",
-      signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
-    });
-    if (!res.ok) {
-      console.error(`checkout: hub ${what} returned HTTP ${res.status}`);
-      return null;
-    }
-    return (await res.json()) as T;
-  } catch (e) {
-    console.error(`checkout: hub ${what} failed: ${errText(e)}`);
-    return null;
-  }
-}
-
 type ShippingRule = {
   minSubtotalCents: number;
   // Shopify-native codes can cap the covered rate ("under $X") — null =
@@ -295,19 +244,6 @@ async function freeShippingRule(codes: string[]): Promise<ShippingRule | null> {
   return rules.reduce<ShippingRule | null>((acc, r) => r ?? acc, null);
 }
 
-const ART_RE = /^https:\/\/cdn\.shopify\.com\//;
-// The builder's OWN Blob store, exact host — a tampered client can't point
-// _frontGraphic at some other Vercel customer's blob, and Paper allowlists
-// this same hostname (full equality) before snapshotting art at ingest.
-const BLOB_RE =
-  /^https:\/\/yrfds6n4iwscziqm\.public\.blob\.vercel-storage\.com\//;
-const DESIGN_RE = /^[A-Z0-9]{2,24}$/;
-// Lowercase hex sha256 of the uploaded print bytes, computed by the editor
-// at save time. Required for blob-hosted art: Paper re-hashes the blob it
-// downloads and refuses a mismatch, so the bytes staged in the transient
-// store can't change between save and snapshot.
-const SHA256_RE = /^[a-f0-9]{64}$/;
-
 type CheckoutBody = {
   lines: CartLine[];
   // Optional payer email: pre-fills Shopify's contact field (and the order
@@ -336,9 +272,6 @@ type CheckoutBody = {
   previewVariant?: string;
 };
 
-type LineError = { lineId: string; code: string; message: string };
-type AttributeInput = { key: string; value: string };
-
 function bad(error: string): NextResponse {
   return NextResponse.json({ error }, { status: 400 });
 }
@@ -352,97 +285,6 @@ function lineFail(problems: LineError[], status = 400): NextResponse {
       ? problems[0].message
       : `${problems.length} things need fixing before checkout. ${problems[0].message}`;
   return NextResponse.json({ error, lineErrors: problems }, { status });
-}
-
-function str(v: unknown, max: number): string {
-  return typeof v === "string" ? v.slice(0, max).trim() : "";
-}
-
-/** The card prints at most 9 lines: 8 of message (v2/lib/message.ts
- *  MESSAGE_MAX_LINES; the builder refuses a 9th) + the "From:" line.
- *  Backstop for anything that skips the builder: extra lines join the last
- *  one with spaces, so no words are lost. */
-const MESSAGE_MAX_LINES = 9;
-function capLines(s: string): string {
-  const lines = s.split("\n");
-  if (lines.length <= MESSAGE_MAX_LINES) return s;
-  return [
-    ...lines.slice(0, MESSAGE_MAX_LINES - 1),
-    lines.slice(MESSAGE_MAX_LINES - 1).map((l) => l.trim()).filter(Boolean).join(" "),
-  ].join("\n");
-}
-
-const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-
-/** "a", "a and b", "a, b and c". */
-function listWords(items: string[]): string {
-  return items.length <= 1
-    ? (items[0] ?? "")
-    : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
-}
-
-// Required address parts, in customer words.
-const ADDRESS_PARTS: [keyof DeliveryAddress, string][] = [
-  ["name", "the recipient's name"],
-  ["address1", "the street address"],
-  ["city", "the city"],
-  ["province", "the state"],
-  ["zip", "the ZIP code"],
-];
-
-/** The line's cleaned address, or which required parts are missing. */
-function cleanAddress(
-  a: unknown,
-): { address: DeliveryAddress } | { missing: string[] } {
-  const o = (a && typeof a === "object" ? a : {}) as Record<string, unknown>;
-  const out: DeliveryAddress = {
-    name: str(o.name, 80),
-    address1: str(o.address1, 120),
-    address2: str(o.address2, 120),
-    city: str(o.city, 60),
-    province: str(o.province, 40),
-    zip: str(o.zip, 16),
-    phone: str(o.phone, 24),
-  };
-  const missing = ADDRESS_PARTS.filter(([k]) => !out[k]).map(([, label]) => label);
-  return missing.length ? { missing } : { address: out };
-}
-
-/** How the customer knows this piñata: the design title its cart row shows,
- *  plus the body style so two of the same design stay distinct. Hub-graphic
- *  titles are INTERNAL, so those read "Your graphic" — never the hub name. */
-function pinataName(l: CartLine | undefined, styleName: string): string {
-  const g = l?.graphic;
-  const title =
-    g?.type === "custom"
-      ? "Your design"
-      : g?.type === "hub"
-        ? "Your graphic"
-        : (g?.type === "shopify" && str(g.title, 60)) || "Your piñata";
-  return styleName ? `${title} (${styleName})` : title;
-}
-
-// Visit ids → order-level attribute keys, each with its length cap. Values
-// are opaque ids: printable ASCII, no spaces. Anything malformed or
-// oversized is DROPPED, never truncated — a clipped id joins nothing.
-const ANALYTICS_FIELDS = [
-  ["phDistinctId", "_phDistinctId", 200],
-  ["phSessionId", "_phSessionId", 100],
-  ["gaClientId", "_gaClientId", 100],
-  ["fbp", "_fbp", 200],
-  ["fbc", "_fbc", 500],
-] as const;
-const ANALYTICS_VALUE_RE = /^[\x21-\x7e]+$/;
-
-function analyticsAttributes(raw: unknown): AttributeInput[] {
-  if (!raw || typeof raw !== "object") return [];
-  const o = raw as Record<string, unknown>;
-  const out: AttributeInput[] = [];
-  for (const [field, key, max] of ANALYTICS_FIELDS) {
-    const v = typeof o[field] === "string" ? (o[field] as string).trim() : "";
-    if (v && v.length <= max && ANALYTICS_VALUE_RE.test(v)) out.push({ key, value: v });
-  }
-  return out;
 }
 
 function cleanSupersedes(raw: unknown): { draftOrderId: string; nonce: string } | null {
@@ -615,10 +457,7 @@ export async function POST(req: Request) {
     catalogUrl({ host: reqHost, previewVariant }),
     "catalog",
   );
-  const priceP = hubGet<HubPrice>(
-    `${HUB_URL}/api/public/price?qty=1&fill=filled&bodyType=standard&graphicType=custom&mode=individual&carrier=standard`,
-    "price",
-  );
+  const priceP = hubGet<HubPrice>(HUB_PRICE_URL, "price");
   const shippingRuleP = freeShippingRule(discountCodes);
   const customVariantsP = creds ? customVariantsBySku(creds) : Promise.resolve(null);
 
@@ -633,24 +472,11 @@ export async function POST(req: Request) {
       { status: 503 },
     );
   }
-  // A style the builder does not offer (lib/hub styleOffered) is not in its
-  // catalog here either: a line naming one is refused below like a style
-  // that is gone, whatever the hub lists and whatever the cart claims.
-  const styleById = new Map(offeredStyles(catalog.bodyStyles).map((s) => [s.id, s]));
-  const deliveryCfg = resolveDeliveryConfig(catalog.delivery);
-  // Graphic-tier upcharges + USPS rate — hub-controlled, re-read at order
-  // time exactly like fillings/add-ons. The client's display math ran the
-  // same resolver; the numbers here are authoritative.
-  const pricing = resolveBuilderPricing(catalog.pricing);
-  // The storefront's variant profile: flat variants price every graphic the
-  // same; carriers gate USPS. Same resolver as the pages — display = invoice.
-  const variant = resolveVariantProfile(catalog.variant);
-  const tiered = variant.pricing === "tiered";
-  const uspsOffered = variant.carriers.includes("usps");
-  // The paid guaranteed date: only where the profile prices it, only FedEx.
-  // A profile with a guarantee price also gets the plain FedEx titles below.
-  const guaranteeCents = variant.guaranteeCents;
-  const guaranteeOffered = guaranteeCents !== null && orderCarrier === "fedex";
+  // Everything the order reads off the catalog (styles the builder offers,
+  // delivery calendar, graphic tiers + USPS rate, the storefront's variant
+  // profile, add-ons, fillings, hub graphics): lib/order-core.
+  const ctx = orderContext(catalog);
+  const { variant, uspsOffered, guaranteeCents } = ctx;
 
   // Backstop for the cart's self-heal: a USPS cart can't check out on a
   // storefront that doesn't offer USPS (profile changed mid-sitting).
@@ -659,296 +485,15 @@ export async function POST(req: Request) {
       "USPS isn't offered on this store — open your cart (shipping updates to FedEx automatically) and try again.",
     );
   }
-  // Add-ons re-resolve from the live catalog: the client sends ids only,
-  // labels + prices come from the hub at order time.
-  const addonById = new Map((catalog.addons ?? []).map((a) => [a.id, a]));
-  // Fillings too: label → record (price delta + allowed-add-ons rule).
-  const fillingByLabel = new Map(
-    resolveFillings(catalog.fillings).map((f) => [f.label, f]),
-  );
-  // Hub-uploaded graphics, by design code. Art + sha are AUTHORITATIVE from
-  // this catalog — the client's copy is display-only, so a tampered cart
-  // can't point the printer at foreign art or dodge the fingerprint.
-  const hubGraphicByDesign = new Map(
-    resolveHubGraphics(catalog.hubGraphics).map((g) => [g.design, g]),
-  );
-
-  type CleanLine = {
-    // The client's cart-line id (lineErrors key) + the customer's name for
-    // this piñata (problem messages).
-    lineId: string;
-    name: string;
-    title: string;
-    qty: number;
-    styleId: string;
-    styleName: string;
-    design: string;
-    frontGraphic: string;
-    frontGraphicSha256: string;
-    designJson: string;
-    filling: string;
-    fillingCents: number;
-    // Customer-visible "Graphic" attribute on the invoice — hub-graphic
-    // titles are internal, so their lines show a generic label.
-    graphicAttr: string;
-    // Version-B graphic tier upcharge (0 = the Classic branded default).
-    tierCents: number;
-    addons: HubAddon[];
-    deliveryDate: string;
-    // USPS only: the promised arrival window ("start..end" + display label).
-    window: { start: string; end: string } | null;
-    // Paid guaranteed delivery date (profiles with a guarantee price, FedEx
-    // only) — charged on the shipping line, flagged on the piñata line.
-    guaranteed: boolean;
-    message: string;
-    address: DeliveryAddress;
-  };
-
-  type GraphicProblem = { ok: false; code: string; message: string };
-  type GraphicPick = {
-    ok: true;
-    design: string;
-    frontGraphic: string;
-    frontGraphicSha256: string;
-    designJson: string;
-    title: string;
-    graphicAttr: string;
-    tierCents: number;
-  };
-
-  // The line's graphic, re-validated and priced — or why it can't be sold.
-  const resolveGraphic = (
-    l: CartLine,
-    style: HubBodyStyle | undefined,
-  ): GraphicPick | GraphicProblem => {
-    const g = l?.graphic;
-    const styleName = style?.name ?? "";
-    if (g?.type === "shopify") {
-      // Storefront rule, enforced where the money is: a folders-only store
-      // sells its hub folders — no Shopify library, no Classic.
-      if (variant.library === "none")
-        return {
-          ok: false,
-          code: "graphic_unavailable",
-          message: "that graphic isn't offered on this store — edit the piñata and pick another.",
-        };
-      const design = str(g.design, 24).toUpperCase();
-      const art = str(g.art, 500);
-      if (!DESIGN_RE.test(design) || !ART_RE.test(art))
-        return {
-          ok: false,
-          code: "graphic_invalid",
-          message: "we couldn't read its graphic — edit the piñata and pick the graphic again.",
-        };
-      // A store listing the library leaves out (lib/library-data: the Chonky
-      // Donkey's NO FRONT GRAPHIC placeholder, the client one-offs) is not a
-      // design sold here — also from a cart saved while it was still a tile.
-      if (!isOfferedDesign(design))
-        return {
-          ok: false,
-          code: "graphic_unavailable",
-          message: "that graphic is no longer available — edit the piñata and pick another.",
-        };
-      const title = `${str(g.title, 120) || design} — ${styleName}`;
-      return {
-        ok: true,
-        design,
-        frontGraphic: art,
-        frontGraphicSha256: "",
-        designJson: "",
-        title,
-        graphicAttr: title,
-        // Tier by design code: the Classic branded default rides free, any
-        // other library pick carries the upcharge. Flat variants price every
-        // graphic the same. (A tampered cart claiming the Classic code with
-        // someone else's art dodges at most the ~$2 library tier — same
-        // exposure class as spoofing the line title.)
-        tierCents: !tiered
-          ? 0
-          : design === CLASSIC_GRAPHIC.design
-            ? 0
-            : pricing.graphicLibraryUpchargeCents,
-      };
-    }
-    if (g?.type === "hub") {
-      // Hub-uploaded graphic (admin /catalog): re-resolve EVERYTHING by
-      // design code from the live catalog fetched above.
-      const design = str(g.design, 24).toUpperCase();
-      const hub = hubGraphicByDesign.get(design);
-      if (!hub)
-        return {
-          ok: false,
-          code: "graphic_unavailable",
-          message: "that graphic is no longer available — edit the piñata and pick another.",
-        };
-      if (style && hub.bodyStyles !== "all" && !hub.bodyStyles.includes(style.id)) {
-        // Hub titles are INTERNAL: the customer hears "that graphic"; the
-        // title goes to the log for ops.
-        console.error(
-          `checkout: hub graphic ${design} ("${hub.title}") isn't offered on body ${style.id}`,
-        );
-        return {
-          ok: false,
-          code: "graphic_style_mismatch",
-          message: `that graphic isn't offered on the ${style.name} body — swap the body style or the graphic.`,
-        };
-      }
-      // The hub validated these at upload; a malformed row here is hub-side
-      // corruption — refuse loudly rather than strand an unprintable order.
-      if (!BLOB_RE.test(hub.art) || !SHA256_RE.test(hub.artSha256)) {
-        console.error(
-          `checkout: hub graphic ${design} has malformed art/sha in the catalog`,
-        );
-        return {
-          ok: false,
-          code: "graphic_unavailable",
-          message: "that graphic can't be sold right now — pick another.",
-        };
-      }
-      return {
-        ok: true,
-        design,
-        frontGraphic: hub.art,
-        frontGraphicSha256: hub.artSha256,
-        designJson: "",
-        // Hub titles are INTERNAL — the invoice shows a generic line; Paper
-        // and support identify the design via _design (the H-code) + hub UI.
-        title: `Piñatagram — ${styleName}`,
-        graphicAttr: "Your selected graphic",
-        // Prices exactly like a Shopify library pick.
-        tierCents: tiered ? pricing.graphicLibraryUpchargeCents : 0,
-      };
-    }
-    if (g?.type === "custom") {
-      // Storefront rule, enforced where the money is: a no-custom variant
-      // refuses custom lines even from a tampered or stale cart.
-      if (!variant.allowCustom)
-        return {
-          ok: false,
-          code: "custom_not_offered",
-          message: "custom designs aren't offered on this store — pick a graphic instead.",
-        };
-      // The flattened print file the editor uploaded to Blob; Paper prints
-      // from this URL. No placeholder path: an order with unprintable art
-      // is refused HERE, not discovered at print time.
-      const art = str(g.art, 500);
-      if (!BLOB_RE.test(art))
-        return {
-          ok: false,
-          code: "design_not_saved",
-          message: `the design hasn't finished saving — give it a few seconds and try again (or edit the piñata, open Edit graphic, and press "Use this design" to re-save).`,
-        };
-      // Blob art without its save-time hash can't be integrity-checked by
-      // Paper, so it can't be sold. Only carts saved before the hash
-      // existed hit this; a re-save re-uploads and stamps it.
-      const sha = str(g.artSha256, 64).toLowerCase();
-      if (!SHA256_RE.test(sha))
-        return {
-          ok: false,
-          code: "design_needs_resave",
-          // "Use this design" is the only action that re-exports + re-hashes;
-          // "Looks good" merely navigates. Point at the button that heals.
-          message: `this design was saved before a recent update — edit the piñata, open Edit graphic, press "Use this design", then try again.`,
-        };
-      const sidecar = str(g.designUrl, 500);
-      return {
-        ok: true,
-        design: "custom",
-        frontGraphic: art,
-        frontGraphicSha256: sha,
-        designJson: BLOB_RE.test(sidecar) ? sidecar : "",
-        title: `Custom Piñatagram — ${styleName}`,
-        graphicAttr: "Your custom design",
-        tierCents: tiered ? pricing.graphicCustomUpchargeCents : 0,
-      };
-    }
-    return { ok: false, code: "graphic_missing", message: "pick or design a graphic." };
-  };
 
   // Validate EVERY line and collect EVERY problem — the customer fixes the
   // whole cart in one pass instead of one refusal per attempt.
   const lines: CleanLine[] = [];
   const problems: LineError[] = [];
   for (let i = 0; i < rawLines.length; i++) {
-    const l = rawLines[i] as CartLine;
-    const lineId =
-      typeof l?.id === "string" && l.id.trim() ? l.id.trim().slice(0, 64) : `line-${i + 1}`;
-    const style = typeof l?.styleId === "string" ? styleById.get(l.styleId) : undefined;
-    const name = pinataName(l, style?.name ?? str(l?.styleName, 40));
-    const found: LineError[] = [];
-    const flag = (code: string, message: string) =>
-      found.push({ lineId, code, message: `${name}: ${cap(message)}` });
-
-    if (!style) flag("style_unavailable", "that body style no longer exists — remove it and pick another.");
-    else if (!style.inStock)
-      flag("style_out_of_stock", `the ${style.name} body is out of stock right now — swap its style and try again.`);
-    if (!Number.isInteger(l?.qty) || l.qty < 1 || l.qty > MAX_QTY)
-      flag("quantity_invalid", `quantity must be between 1 and ${MAX_QTY}.`);
-    const fillingRec = fillingByLabel.get(String(l?.filling ?? ""));
-    if (!fillingRec)
-      flag(
-        "filling_unavailable",
-        l?.filling
-          ? "that filling isn't available anymore — edit the piñata and pick another."
-          : "pick a filling.",
-      );
-    const addonIds = Array.isArray(l?.addons) ? [...new Set(l.addons)] : [];
-    const addons = addonIds.map((id) => addonById.get(String(id)));
-    if (addons.some((a) => !a)) {
-      flag("addon_unavailable", "one of its add-ons is no longer available — edit the piñata and re-pick.");
-    } else if (fillingRec) {
-      // The filling's rule, enforced server-side: a stale client can't sneak
-      // an add-on into a filling that doesn't allow it (e.g. Realsy Dates).
-      const blocked = addons.find((a) => !fillingAllowsAddon(fillingRec, a!.id));
-      if (blocked)
-        flag(
-          "addon_not_allowed",
-          `${blocked.label} isn't available with ${fillingRec.label} — edit the piñata and try again.`,
-        );
-    }
-    const deliveryDate = String(l?.deliveryDate ?? "");
-    const dateIssue = deliveryIssueAtCheckout(deliveryDate, deliveryCfg, orderCarrier);
-    if (dateIssue) flag(dateIssue.code, dateIssue.message);
-    const addr = cleanAddress(l?.address);
-    if ("missing" in addr)
-      flag(
-        "address_incomplete",
-        addr.missing.length === ADDRESS_PARTS.length
-          ? "add a delivery address."
-          : `the delivery address is missing ${listWords(addr.missing)}.`,
-      );
-    const graphic = resolveGraphic(l, style);
-    if (!graphic.ok) flag(graphic.code, graphic.message);
-
-    if (found.length || !style || !fillingRec || !graphic.ok || "missing" in addr) {
-      problems.push(...found);
-      continue;
-    }
-    lines.push({
-      lineId,
-      name,
-      title: graphic.title,
-      qty: l.qty,
-      styleId: style.id,
-      styleName: style.name,
-      design: graphic.design,
-      frontGraphic: graphic.frontGraphic,
-      frontGraphicSha256: graphic.frontGraphicSha256,
-      designJson: graphic.designJson,
-      filling: fillingRec.label,
-      fillingCents: fillingRec.priceCents,
-      graphicAttr: graphic.graphicAttr,
-      tierCents: graphic.tierCents,
-      addons: addons as HubAddon[],
-      deliveryDate,
-      window:
-        orderCarrier === "usps"
-          ? uspsWindow(deliveryDate, deliveryCfg)
-          : null,
-      guaranteed: guaranteeOffered && l.guaranteed === true,
-      message: capLines(str(l.message, 300)),
-      address: addr.address,
-    });
+    const checked = validateLine(rawLines[i] as CartLine, i, ctx, orderCarrier);
+    if (checked.ok) lines.push(checked.line);
+    else problems.push(...checked.problems);
   }
   if (problems.length) return lineFail(problems);
 
@@ -956,15 +501,9 @@ export async function POST(req: Request) {
   // Same no-stacked-cache rule as the catalog: this number becomes a charge.
   // A storefront's all-in price (its hub profile) lays over the price book —
   // the same override its pages displayed.
-  const price = priceForVariant(await priceP, variant);
+  const price = storefrontPrice(await priceP, variant);
   // Never sell at zero — a misconfigured pricing table must fail loudly.
-  if (
-    !price ||
-    !Number.isFinite(price.unitPriceCents) ||
-    price.unitPriceCents <= 0 ||
-    !Number.isFinite(price.shipPerUnitCents) ||
-    price.shipPerUnitCents < 0
-  ) {
+  if (!price) {
     return NextResponse.json(
       { error: "Pricing is unavailable right now — try again shortly." },
       { status: 503 },
@@ -975,38 +514,15 @@ export async function POST(req: Request) {
   // are what the piñata IS, so they price into the line), each add-on as its
   // own aggregated product line (money + sales reporting), while WHICH piñata
   // gets it stays on that piñata line's _addons attribute (the packer's map).
-  const lineUnit = (l: CleanLine) =>
-    ((price.unitPriceCents + l.tierCents + l.fillingCents) / 100).toFixed(2);
+  const lineUnit = (l: CleanLine) => (lineUnitCents(l, price) / 100).toFixed(2);
   // Shipping rate by the order's carrier: FedEx comes from the price API
   // (builder.shipPerUnitCents), USPS from the catalog's pricing block.
-  const shipRateCents =
-    orderCarrier === "usps"
-      ? pricing.uspsShipPerUnitCents
-      : price.shipPerUnitCents;
+  const shipRateCents = coreShipRateCents(orderCarrier, ctx, price);
 
   // The revenue-attribution tag (search Shopify by tag = revenue per
-  // variant). A host the registry didn't recognize is tagged LOUDLY as
-  // unresolved — never silently pooled into variant-default; a malformed
-  // name is dropped (a comma would split the tag Shopify searches by).
-  let variantTag: string | null;
-  if (variantUnresolved(variant.resolvedVia, reqHost)) {
-    variantTag = "variant-unresolved";
-    console.error(
-      `checkout: host "${reqHost}" matched no variant profile — order tagged variant-unresolved. Check hub /pricing → Builder variants.`,
-    );
-  } else if (/^[a-z0-9-]{1,32}$/.test(variant.name)) {
-    variantTag = `variant-${variant.name}`;
-  } else {
-    variantTag = null;
-    console.error(`checkout: malformed variant name ${JSON.stringify(variant.name)} — tag dropped.`);
-  }
-  const addonTotals = (groupLines: CleanLine[]) => {
-    const units = new Map<string, { addon: HubAddon; qty: number }>();
-    for (const l of groupLines)
-      for (const a of l.addons)
-        units.set(a.id, { addon: a, qty: (units.get(a.id)?.qty ?? 0) + l.qty });
-    return [...units.values()];
-  };
+  // variant); an unrecognized host is tagged variant-unresolved, loudly.
+  const variantTag = variantTagFor(variant, reqHost);
+
 
   // One draft order per delivery address (ShipStation: one order = one label).
   const groups = new Map<string, CleanLine[]>();
@@ -1017,64 +533,8 @@ export async function POST(req: Request) {
 
   const shippingRule = await shippingRuleP;
 
-  const lineAttributes = (l: CleanLine): AttributeInput[] => [
-    // No leading underscore = SHOWS on the payment page under the line
-    // title — the customer sees their choices while paying. (The line title
-    // is the generic product's, so the graphic is named here.)
-    {
-      key: "Graphic",
-      value: l.graphicAttr,
-    },
-    { key: "Body style", value: l.styleName },
-    { key: "Filling", value: l.filling },
-    ...(l.addons.length
-      ? [{ key: "Add-ons", value: l.addons.map((a) => a.label).join(", ") }]
-      : []),
-    // The arrival promise, visible on every line: FedEx = the exact
-    // guaranteed day ("Thu, Oct 1"); USPS = the promised WINDOW, this line's
-    // actual terms. The shipping line's title is Paper's branch key and stays
-    // untouched; the machine date rides hidden on _requestedDate below.
-    {
-      key: "Arrives",
-      value: l.window ? formatWindow(l.window) : formatYmd(l.deliveryDate),
-    },
-    // The paid guarantee: visible on the piñata it covers (refund claims
-    // are per piñata), plus a hidden rail for ops tooling.
-    ...(l.guaranteed
-      ? [
-          { key: "Guaranteed date", value: "Yes" },
-          { key: "_guaranteedDate", value: "true" },
-        ]
-      : []),
-    // Underscored = hidden machine rails Paper reads at fulfillment.
-    { key: "_bodyStyle", value: l.styleId },
-    { key: "_design", value: l.design },
-    { key: "_frontGraphic", value: l.frontGraphic },
-    // Only blob-hosted custom art carries a hash; library picks are
-    // first-party cdn.shopify.com files Paper snapshots without one.
-    ...(l.frontGraphicSha256
-      ? [{ key: "_frontGraphicSha256", value: l.frontGraphicSha256 }]
-      : []),
-    ...(l.designJson ? [{ key: "_designJson", value: l.designJson }] : []),
-    { key: "_fillings", value: l.filling },
-    // Comma-separated labels — exactly how Paper splits _addons. This stays
-    // on the piñata line even when the add-on charges as its own product
-    // line: it's the per-piñata mapping the packer works from.
-    ...(l.addons.length
-      ? [{ key: "_addons", value: l.addons.map((a) => a.label).join(", ") }]
-      : []),
-    { key: "_requestedDate", value: l.deliveryDate },
-    // Carrier rails for Paper's coming USPS release: the order's carrier on
-    // every line, plus the promised window (target date stays on
-    // _requestedDate — Paper's scheduling anchor is unchanged). _carrier is
-    // emitted only when the variant OFFERS a carrier choice (FedEx-only
-    // storefronts keep their pre-variant rails).
-    ...(uspsOffered ? [{ key: "_carrier", value: orderCarrier }] : []),
-    ...(l.window
-      ? [{ key: "_requestedWindow", value: `${l.window.start}..${l.window.end}` }]
-      : []),
-    ...(l.message ? [{ key: "message", value: l.message }] : []),
-  ];
+  const lineAttributes = (l: CleanLine): AttributeInput[] =>
+    coreLineAttributes(l, { uspsOffered, carrier: orderCarrier });
 
   // Dry-run payload only (no Shopify creds to resolve variants): plain
   // custom line items mirroring the real structure — piñata at retail plus
@@ -1130,29 +590,17 @@ export async function POST(req: Request) {
           ? { discountCodes, allowDiscountCodesInCheckout: false }
           : {}),
         tags: variantTag ? ["builder", variantTag] : ["builder"],
-        // Forensics: which storefront sold this, under which profile shape,
-        // priced from which catalog snapshot — orders self-document their
-        // config epoch (a mid-test knob edit is visible per order). Then the
-        // supersede nonce, and the visit ids that join this order to its
-        // analytics session (PostHog / GA / Meta).
-        //
-        // ⚠ NEVER put this on the order NOTE. Paper falls back to the order
-        // note when a line carries no `message` attribute (findItemMessage in
-        // apps/paper/src/features/orders/utils.ts), so a note here gets
-        // PRINTED as the recipient's message on no-message piñatas. Order
-        // custom attributes are outside that fallback and still survive the
-        // draft → order completion (metafields on a draft order do not).
-        // Underscore keys keep them out of customer-facing surfaces.
+        // Forensics (which storefront, profile and catalog snapshot sold
+        // this — never on the order NOTE, see storefrontAttributes), then
+        // the supersede nonce, and the visit ids that join this order to
+        // its analytics session (PostHog / GA / Meta).
         customAttributes: [
-          { key: "_builderHost", value: reqHost || "unknown-host" },
-          // which journey placed it (v1 was sunset 2026-09-30) — the
-          // orders/paid event's flow_version, whatever host it came from
-          { key: "_builderFlow", value: flowFromHeaders(req.headers) },
-          {
-            key: "_builderVariant",
-            value: `${variant.name} (${variant.pricing}/${variant.carriers.join("+")})`,
-          },
-          { key: "_builderCatalog", value: catalog.asOf || "unknown" },
+          ...storefrontAttributes({
+            reqHost,
+            flow: flowFromHeaders(req.headers),
+            variant,
+            catalogAsOf: catalog.asOf,
+          }),
           { key: NONCE_ATTR, value: nonce },
           ...analyticsAttrs,
         ],
@@ -1169,35 +617,14 @@ export async function POST(req: Request) {
           phone: a.phone || null,
         },
         shippingLine: {
-          // ⚠ The leading word "Guaranteed" is LOAD-BEARING: Paper's
-          // fulfill-date logic branches on it (startsWith "guaranteed" →
-          // ship 2 business days before the requested date, the FedEx
-          // 2-Day math; anything else → the 5-day standard-shipping lead).
-          // FedEx IS the guaranteed-date service, so its title keeps the
-          // prefix. USPS deliberately does NOT start with it — Paper's
-          // standard lead (~5 days before the requested date) is exactly
-          // First Class's schedule, so USPS orders route correctly today
-          // with zero Paper changes. Verify both branches in the Paper
-          // release before advertising USPS.
-          //
-          // Profiles with a paid guarantee (guaranteeCents) use plain FedEx
-          // titles instead — "FedEx delivery", or "FedEx delivery —
-          // guaranteed date" when the guarantee was bought. Paper reads a
-          // "fedex" prefix as the same FedEx 2-Day tier (Paper
-          // fix/fedex-title-tier): that change MUST be live before any such
-          // profile serves a host, or these orders would schedule as USPS.
-          title:
-            orderCarrier === "usps"
-              ? freeShip
-                ? "USPS First Class — arrives around your selected dates — free shipping"
-                : "USPS First Class — arrives around your selected dates"
-              : guaranteeCents !== null
-                ? `${guaranteedUnits > 0 ? "FedEx delivery — guaranteed date" : "FedEx delivery"}${
-                    freeShip ? " — free shipping" : ""
-                  }`
-                : freeShip
-                  ? "Guaranteed delivery on your selected dates — free shipping"
-                  : "Guaranteed delivery on your selected dates",
+          // Paper branches its ship-day math on this title: see
+          // shippingTitle in lib/order-core before changing a word of it.
+          title: shippingTitle({
+            carrier: orderCarrier,
+            guaranteeCents,
+            guaranteedUnits,
+            freeShip,
+          }),
           // priceWithCurrency replaces the deprecated ShippingLineInput.price.
           priceWithCurrency: {
             amount: freeShip ? "0.00" : (groupShipCents / 100).toFixed(2),

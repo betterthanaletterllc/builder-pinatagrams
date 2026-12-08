@@ -186,8 +186,9 @@ test("the body is named as checkout names it in a line's SKU", () => {
   // spaces, never hyphens: Paper's parser splits a SKU on its LAST hyphen
   assert.equal(embedBodyToken("some-new-style"), "SOME NEW STYLE");
 
-  // Checkout holds the other copy of this rule; the two must not drift.
-  const checkout = readFileSync(new URL("../src/app/api/checkout/route.ts", import.meta.url), "utf8");
+  // Checkout holds the other copy of this rule (in lib/order-core, shared by
+  // both checkouts); the two must not drift.
+  const checkout = readFileSync(new URL("../src/lib/order-core.ts", import.meta.url), "utf8");
   const table = /const SKU_SUFFIX_SPECIAL: Record<string, string> = \{([^}]*)\};/.exec(checkout);
   assert.ok(table, "checkout's table of special body names was not found");
   const special = [...table[1].matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map(([, id, name]) => [id, name]);

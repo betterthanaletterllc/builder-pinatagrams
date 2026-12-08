@@ -199,15 +199,22 @@ test("source guard: code that fetches the hub's catalog itself filters the style
     .sort();
   assert.deepEqual(direct, ["app/api/checkout/route.ts", "app/design/design-flow.tsx"]);
 
-  const checkout = source("app/api/checkout/route.ts");
-  // The table every line is validated against is built from the offered styles…
-  assert.match(checkout, /const styleById = new Map\(offeredStyles\(catalog\.bodyStyles\)\.map\(/);
-  // …it is the only place checkout reads the hub's styles (the other mention
-  // is the "is this a catalog at all" check)…
-  assert.equal(checkout.split("catalog.bodyStyles").length - 1, 2, "checkout reads the hub's styles somewhere else");
+  // Checkout's line rules live in lib/order-core (shared with the
+  // several-recipient cart). The table every line is validated against is
+  // built from the offered styles…
+  const core = source("lib/order-core.ts");
+  assert.match(core, /const styleById = new Map\(offeredStyles\(catalog\.bodyStyles\)\.map\(/);
+  // …it is the only place those rules read the hub's styles…
+  assert.equal(core.split("catalog.bodyStyles").length - 1, 1, "order-core reads the hub's styles somewhere else");
   // …and a line whose style is not in that table is refused.
-  assert.match(checkout, /const style = typeof l\?\.styleId === "string" \? styleById\.get\(l\.styleId\) : undefined;/);
-  assert.match(checkout, /if \(!style\) flag\("style_unavailable"/);
+  assert.match(core, /const style = typeof l\?\.styleId === "string" \? ctx\.styleById\.get\(l\.styleId\) : undefined;/);
+  assert.match(core, /if \(!style\) flag\("style_unavailable"/);
+  // Checkout itself validates every line through those rules, and its only
+  // own look at the hub's styles is the "is this a catalog at all" check.
+  const checkout = source("app/api/checkout/route.ts");
+  assert.match(checkout, /const ctx = orderContext\(catalog\);/);
+  assert.match(checkout, /validateLine\(rawLines\[i\] as CartLine, i, ctx, orderCarrier\)/);
+  assert.equal(checkout.split("catalog.bodyStyles").length - 1, 1, "checkout reads the hub's styles somewhere else");
 
   assert.match(
     source("app/design/design-flow.tsx"),
@@ -278,7 +285,8 @@ test("source guard: every place a store design is shown, and checkout, use that 
   // the first journey's ?design=
   assert.match(source("app/design/design-flow.tsx"), /if \(!isOfferedDesign\(code\)\) return null;/);
   // checkout: a cart saved while the listing was still a tile
-  const checkout = source("app/api/checkout/route.ts");
+  // (lib/order-core: the line rules both checkouts share)
+  const checkout = source("lib/order-core.ts");
   const at = checkout.indexOf("if (!isOfferedDesign(design))");
   assert.ok(at !== -1, "checkout no longer refuses a store listing the library leaves out");
   assert.ok(checkout.slice(at, at + 200).includes('code: "graphic_unavailable"'));
