@@ -1,0 +1,25 @@
+.wrap { max-width: 1040px; margin: 0 auto; padding: 24px 16px 64px; font-size: 15px; line-height: 1.45; }
+.wrap h1 { font-size: 24px; margin: 0 0 4px; }
+.wrap h2 { font-size: 18px; margin: 28px 0 8px; }
+.sub { color: #55607a; margin: 0 0 16px; }
+.card { background: #fff; border: 1px solid #e6dfd0; border-radius: 10px; padding: 14px 16px; margin: 0 0 12px; }
+.warn { border-color: #c2410c; background: #fff7ed; }
+.ok { border-color: #15803d; background: #f0fdf4; }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee7d8; vertical-align: top; }
+.table th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: #55607a; }
+.num { text-align: right !important; white-space: nowrap; }
+.pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #eef0f6; color: #1f2a44; }
+.pillBad { background: #fee2e2; color: #991b1b; }
+.pillGood { background: #dcfce7; color: #166534; }
+.pillWait { background: #fef3c7; color: #92400e; }
+.small { font-size: 13px; color: #55607a; }
+.err { color: #991b1b; font-size: 13px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+.input { padding: 8px 10px; border: 1px solid #b9bfd0; border-radius: 8px; font: inherit; min-width: 0; }
+.btn { padding: 8px 14px; border-radius: 8px; border: 1px solid #1f2a44; background: #1f2a44; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+.btn:disabled { opacity: 0.5; cursor: default; }
+.btnPlain { background: #fff; color: #1f2a44; }
+.btnDanger { background: #991b1b; border-color: #991b1b; }
+.msg { margin: 8px 0 0; font-weight: 600; }
+.list { margin: 4px 0 0; padding-left: 18px; }

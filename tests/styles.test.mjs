@@ -197,7 +197,12 @@ test("source guard: code that fetches the hub's catalog itself filters the style
     .filter(({ text }) => /\bbodyStyles\b/.test(text))
     .map((f) => f.path)
     .sort();
-  assert.deepEqual(direct, ["app/api/checkout/route.ts", "app/design/design-flow.tsx"]);
+  assert.deepEqual(direct, [
+    "app/api/checkout/route.ts",
+    "app/design/design-flow.tsx",
+    // the several-recipient cart's pricing: the same money-path read
+    "lib/multi/quote.ts",
+  ]);
 
   // Checkout's line rules live in lib/order-core (shared with the
   // several-recipient cart). The table every line is validated against is
@@ -215,6 +220,13 @@ test("source guard: code that fetches the hub's catalog itself filters the style
   assert.match(checkout, /const ctx = orderContext\(catalog\);/);
   assert.match(checkout, /validateLine\(rawLines\[i\] as CartLine, i, ctx, orderCarrier\)/);
   assert.equal(checkout.split("catalog.bodyStyles").length - 1, 1, "checkout reads the hub's styles somewhere else");
+
+  // The several-recipient cart: the same rules, and its only own look at
+  // the hub's styles is the same "is this a catalog at all" check.
+  const multi = source("lib/multi/quote.ts");
+  assert.match(multi, /const ctx = orderContext\(catalog\);/);
+  assert.match(multi, /validateLine\(asLine\(\{ \.\.\.g, id \}\), index, ctx, carrier, \{ bareMessages: true \}\)/);
+  assert.equal(multi.split("catalog.bodyStyles").length - 1, 1, "the several-recipient cart reads the hub's styles somewhere else");
 
   assert.match(
     source("app/design/design-flow.tsx"),
