@@ -890,6 +890,9 @@ Each choice below should be confirmed or corrected before the first real order.
     when Paper should send it again (could not confirm with Paper, or the buyer's email could
     not be sent yet). It expects `GET /api/intake/orders/{reference}` to return either
     `{ "units": [...] }` or a bare list.
+    Settled with the Paper side late in the night: a "shipped" message carries back exactly
+    the `reference` and `unitRef` the builder sent, plus Paper's own `paperOrderNumber` and
+    `paperUnitNumber`. The builder matches on the first two exactly and ignores the extras.
 17. **A voided label** is not announced. If a label is voided **after** the buyer was
     emailed, the buyer is not told, and the old tracking link stays on their confirmation
     page until a new "shipped" message replaces it.

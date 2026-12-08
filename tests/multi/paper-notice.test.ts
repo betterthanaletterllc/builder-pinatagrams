@@ -94,6 +94,16 @@ describe("checking a notice really came from Paper", () => {
     expect(() => verifyPaperNotice("not json", signPaperNotice("not json", SECRET), SECRET)).toThrow();
   });
 
+  it("extra fields Paper adds to a notice (its own order and unit numbers) are ignored, not refused", async () => {
+    const { db: scratch } = await freshDb();
+    const raw2 = JSON.stringify({ ...JSON.parse(raw), paperOrderNumber: "P-20481", paperUnitNumber: "P-20481-1", somethingNew: { a: 1 } });
+    const n = verifyPaperNotice(raw2, signPaperNotice(raw2, SECRET), SECRET);
+    expect(n).toMatchObject({ event: "unit.shipped", reference: "MA-1001", unitRef: "MA-1001-1" });
+    expect(n).not.toHaveProperty("paperOrderNumber");
+    // matched on OUR reference and unit reference, exactly: no such cart here
+    expect(await handlePaperNotice(scratch, n)).toEqual({ status: 200, outcome: "not ours" });
+  });
+
   it("reads numbers where text was expected (a tracking number sent as a number)", () => {
     const raw2 = JSON.stringify({ event: "unit.shipped", eventId: 77, reference: "MA-1001", unitRef: "MA-1001-1", trackingNumber: 794600000001 });
     expect(verifyPaperNotice(raw2, signPaperNotice(raw2, SECRET), SECRET)).toMatchObject({ eventId: "77", trackingNumber: "794600000001" });
