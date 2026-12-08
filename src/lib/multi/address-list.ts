@@ -13,7 +13,9 @@ import { EMPTY_ADDRESS, stateCode, type DeliveryAddress } from "../flow";
  *       Name, Street, City, ST 12345
  *       Name, Street, Apt 4, City, ST, 12345
  *       Name, Street, City ST 12345
- *     (a trailing ", USA" is dropped).
+ *     (a trailing ", USA" is dropped). A plain line whose street has no
+ *     number is flagged, not guessed: a comma in the name ("Rivera, Sam",
+ *     "Sam Rivera, Jr.") shifts every part along.
  *
  * Every row is read (up to ADDRESS_LIST_READ); the page decides how many
  * fit in the order, so unreadable rows never use up a place.
@@ -170,6 +172,16 @@ export function parseAddressList(text: string): { rows: ParsedRow[]; tooMany: bo
         line,
         address: clean({ name: parts[0] }),
         problem: "Couldn't read this line — use: Name, Street, City, State ZIP",
+      };
+    }
+    // A plain line whose "street" has no number in it is most likely a name
+    // with a comma ("Rivera, Sam, …" / "Sam Rivera, Jr., …") that pushed
+    // everything one place along — never guess.
+    if (!hasHeader && !/\d/.test(raw.address1 ?? "")) {
+      return {
+        line,
+        address: clean({ name: raw.name }),
+        problem: "Couldn't tell the name from the street — check this line",
       };
     }
     return { line, address: clean(raw), problem: "" };

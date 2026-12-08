@@ -220,7 +220,7 @@ describe("what is sent on", () => {
     const [g] = await giftsOf(db, cart.id);
     const mail = shippedEmail(cart, { ...g, tracking_number: "794600000001", tracking_url: "https://www.fedex.com/fedextrack/?trknbr=794600000001" });
     expect(mail.subject).not.toMatch(/[\r\n]/);
-    expect(shippedEmail(cart, g, { replaced: true }).subject).not.toMatch(/[\r\n]/);
+    for (const kind of ["added", "replaced"] as const) expect(shippedEmail(cart, g, { kind }).subject).not.toMatch(/[\r\n]/);
   });
 
   it("a library design outside the store's CDN folder is refused before anything is saved or downloaded", async () => {

@@ -181,8 +181,10 @@ touches the builder.
   and so does a once-a-day sweep.
 - **If the amount Stripe took does not equal the cart's total**, the cart is marked paid,
   flagged for a person, and **nothing is sent to Paper** until staff have looked. The same
-  happens if a payment arrives more than 6 hours after checkout (only possible with a slow
-  payment method such as a bank debit): the dates chosen may no longer be possible.
+  happens if Stripe reports a slow payment method (such as a bank debit) clearing more than
+  6 hours after checkout: the dates chosen may no longer be possible. A card payment that
+  is merely *recorded* late (Stripe's message failed and the daily sweep found it) goes
+  straight through.
 - **An unpaid cart is never deleted while it could still be paid.** It is deleted a week
   later only if Stripe has said its payment page expired.
 - **Nothing is created anywhere before payment succeeds.** No order at Paper, no email.
@@ -287,7 +289,9 @@ reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
 - **A Stripe test payment on the live site is never sent to Paper.** It is flagged instead.
 - **A piñata refunded before its cart reached Paper** is still part of the order when it is
   sent (the order must be identical on every try) and is cancelled at Paper immediately
-  afterwards. If Paper cannot cancel it, staff are told.
+  afterwards. If Paper does not answer, the cancel is tried again on every pass; staff are
+  asked only after five failed tries, or sooner if its ship day is two days away. If Paper
+  says it is already labelled, staff are told at once.
 - **The buyer already has the receipt** in all of these cases. The receipt does not wait for
   Paper.
 - **Design files.** Paper copies each design file into its own storage as it takes the
@@ -518,7 +522,7 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | optional | Stripe Tax product codes (see 3.2) |
 | `STRIPE_API_VERSION` | optional | Overrides the Stripe API version the code was written for |
 | `MULTI_REF_PREFIX` | optional, **needed on a second site** | The letters order references start with (default `MA`). Every database starts counting at 1001, and Paper and Stripe Tax refuse a reference they have seen. A preview site that talks to the same Paper or the same Stripe account must use other letters, for example `MT`. |
-| `MULTI_TAX_PREVIEWS_PER_HOUR` | optional | Site-wide limit on new tax look-ups from the cart page per hour (default 1,500). Each is a paid Stripe call. |
+| `MULTI_TAX_PREVIEWS_PER_HOUR` | optional | Site-wide ceiling on new tax look-ups from the cart page per hour (default 3,000). Each is a paid Stripe call. Only visitors who have already made many look-ups are stopped by it. |
 | `MULTI_ART_CDN_PREFIX` | optional, normally not needed | The store's own folder on Shopify's file host. Worked out automatically from the Classic design's file. |
 | `CRON_SECRET` | already in use | The daily sweep checks it like the existing scheduled jobs do |
 
@@ -654,9 +658,9 @@ message from Stripe or Paper. What was found:
 
 | # | What was wrong | What was done |
 |---|---|---|
-| 20 | **Anyone could run up Stripe Tax costs** by asking the cart page for tax on endless made-up addresses (560 paid look-ups a minute from one address in the test). | A site-wide limit on new look-ups per hour (default 1,500, `MULTI_TAX_PREVIEWS_PER_HOUR`). Past it, the cart page says tax cannot be worked out just now, and paying waits. |
+| 20 | **Anyone could run up Stripe Tax costs** by asking the cart page for tax on endless made-up addresses (560 paid look-ups a minute from one address in the test). | Three limits (revised after the second review, 8.4): each visitor gets 120 new look-ups an hour; the whole site gets `MULTI_TAX_PREVIEWS_PER_HOUR` (default 3,000), but that ceiling only stops visitors who have already used 30 of their own, so an ordinary buyer is never turned away; reaching the ceiling emails the alert address. |
 | 21 | **The server would download any file from Shopify's shared file host**, up to 20 files of 25 MB per request, including other stores' files, and send that file to Paper as the design. | Only files in this store's own folder are downloaded; anything else stops the checkout before payment. |
-| 22 | **Guessing the staff key was barely slowed down.** | After 10 wrong keys in 15 minutes, sign-in closes for everyone for 15 minutes, and wrong tries are logged. The advice in `.env.example` is now to use a long random key. |
+| 22 | **Guessing the staff key was barely slowed down.** | Wrong keys are counted in the database: 10 in 15 minutes from one address closes sign-in for that address; 300 in 15 minutes from everyone closes it for everyone (revised after the second review, 8.4). Wrong tries are logged. The advice in `.env.example` is now to use a long random key. |
 | 23 | The private order link's token was sent in the address of background requests, where logs and session recording can pick it up. | It is sent in a header. |
 | 24 | A recipient name could contain a line break and so break (or add to) the subject line of an email. | Names are reduced to one line wherever they go into a subject, Stripe's page, or Paper. |
 | 25 | Reloading the confirmation page in a loop made a Stripe request each time. | Rationed like the page's own background checks. |
@@ -716,6 +720,47 @@ would have refused the paid order.
 
 The same check now runs before every payment, so a future difference of this kind stops a
 checkout with a message instead of stranding a paid order.
+
+### 8.4 A second review pass
+
+The fixes in 8.1 and 8.3 were themselves new code, so two more reviewers who had written
+none of it went over everything changed since the first review: one the server side, one
+the buyer's pages (driven in a real browser, and checked on a running server with the
+switch off). Neither found a way to charge a wrong amount, send Paper a different order on
+a retry, or deliver something unpaid. They confirmed that the copy of Paper's rules matches
+Paper's document rule for rule. They found these, all now fixed:
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 55 | **One visitor could switch off group-order sales for everyone** by using up the site-wide tax look-up limit (fix #20) in about two minutes. | Limits per visitor; the site-wide ceiling never stops an ordinary buyer (see #20). |
+| 56 | **Anyone could keep staff from signing in**, with one wrong key every 90 seconds (fix #22). | Lockout per address, plus a much higher ceiling for everyone (see #22). |
+| 57 | A momentary Paper error while cancelling a refunded piñata flagged the order, which stopped all automatic retries, so the piñata could be made while waiting for a person. | Retried on every pass; a person is asked only after five failures or as its ship day nears. |
+| 58 | A **card** payment found by the daily sweep (because Stripe's message failed) was flagged as a "slow payment" and not sent. | Only a payment Stripe reports as a slow method clearing late is flagged. |
+| 59 | The daily shipping catch-up always took the same 60 orders first; orders that can never finish could crowd out new ones for good. | Orders take turns, the one checked longest ago first. |
+| 60 | A refund whose answer from Stripe was lost raised a false "refund made in Stripe directly" flag. | The check asks Stripe which refunds carry a piñata reference. |
+| 61 | Running the migration on a database made from an earlier draft printed "ok" but left new columns missing. | The script now checks every column and says what to do. |
+| 62 | A design file's fingerprint was remembered for 180 days, though custom design files are deleted after 90; a deleted file would be refused by Paper after payment. | Remembered 30 days, then fetched again before payment. |
+| 63 | The builder gave Paper 15 seconds to take an order; Paper allows itself 25 to copy design files. | 30 seconds. |
+| 64 | **The page accepted a phone number the server refused** ("512-555-0100 Ext 12"), and then pointed at the wrong field. Both also accepted a 7-digit number plus an extension. | One rule, in one file, used by both; the error is shown on the phone field. |
+| 65 | Paper's 12 MB file limit was read as 12 MiB. | The smaller reading (12,000,000 bytes). |
+| 66 | If Paper's status page failed for every order, nobody was told and no shipped emails went out. | An alert email (once a day). |
+| 67 | A piñata marked shipped without a number and later given one got "the earlier one no longer works"; a rare race could send two "has shipped" emails. | Each email says what is new: "has shipped", "here is the tracking number", or "new tracking number". Never two of the first. |
+| 68 | The cart could be edited while Pay was in progress, which could leave Pay stuck on "Working out your total…". | Editing is paused while paying. |
+| 69 | **The paste-a-list greeting fix (#32) did not work in the usual case**: piñatas brought in from the design journey have no recipient yet, so "Sam," stayed on every copy. "Hi Sam," and nicknames were not handled either. | The greeting is read from the card itself. |
+| 70 | "Rivera, Sam, 1 Main St, …" was read as name "Rivera", street "Sam", and looked right in the preview. | A street line with no number is marked for checking. |
+| 71 | If the browser could not save, the earlier payment page was not named on the next Pay, so it stayed payable. | A second, session-only copy of that reference is kept. |
+| 72 | A price request that never returned left "Working out your total…" for good. | Given up after 25 seconds, with "Try again". |
+| 73 | The confirmation page could promise "every piñata will ship" when Paper had refused the order, and "none will ship" for a refunded piñata that was already on its way. | Neither promise is made. |
+| 74 | Keyboard focus was lost after a failed Pay, after adding people, and after saving a piñata; the discount-code error was not announced to screen readers. | Fixed. |
+
+Left as it is:
+
+- With the switch off, the new pages answer exactly like an unknown address, except for one
+  internal header (`x-middleware-rewrite`) that Next.js adds when it serves the "not found"
+  page this way. Vercel's own hosting is believed to remove it; that was not checked.
+- A retry to Paper after a piñata's requested date has passed is refused by Paper (the order
+  must be identical on every try, and a past date is not allowed). Staff then refund it.
+  This needs a long Paper outage or a late payment to happen.
 
 ### 8.2 Found and not fixed
 
@@ -809,8 +854,9 @@ Do these in order. Everything up to "Going live" uses **Stripe test mode** and c
 **Set-up**
 
 1. **Create the database** and run `npm run db:migrate` with `BUILDER_DATABASE_URL` set.
-   Check: six tables whose names start with `builder_multi_` exist. Run it a second time;
-   it must finish without an error.
+   It must end with "schema check … ok". Run it a second time; it must do the same. (The
+   migration file was rewritten while the feature was built. If the database was ever
+   created from an earlier copy, the schema check says so and what to do.)
 2. **In Stripe, in test mode:** switch on Stripe Tax, set the origin address, add a
    registration for at least one state you collect in (say Texas) and leave at least one
    state unregistered. Create the webhook endpoint from 6.3 pointing at a **preview

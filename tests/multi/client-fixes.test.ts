@@ -19,22 +19,20 @@ describe("a message copied to someone else", () => {
     expect(duplicateGift(sam, pat).message).toBe("Pat,\nHappy birthday!\nFrom: Alex");
   });
 
-  it("with no new name yet, the greeting line goes", () => {
-    expect(duplicateGift(sam).message).toBe("Happy birthday!\nFrom: Alex");
+  it("with no new name yet, the message stays exactly as it was (the greeting is never deleted)", () => {
+    expect(duplicateGift(sam).message).toBe("Sam,\nHappy birthday!\nFrom: Alex");
   });
 
-  it("matches the full name, without a comma, any capitals and spaces", () => {
-    expect(retargetMessage("  sam rivera  \nHi", "Sam Rivera", "Pat Lee")).toBe("Pat,\nHi");
-    expect(retargetMessage("SAM\nHi", "Sam Rivera", "Jo")).toBe("Jo,\nHi");
+  it("matches the old recipient's full or first name, without a comma, any capitals and spaces", () => {
+    expect(retargetMessage("  sam rivera  \nHi", "Sam Rivera", "Pat Lee")).toBe("Pat\nHi");
+    expect(retargetMessage("SAM\nHi", "Sam Rivera", "Jo")).toBe("Jo\nHi");
     expect(retargetMessage("Sam,\r\nHi", "Sam Rivera", "Jo")).toBe("Jo,\nHi");
   });
 
-  it("never touches a message that doesn't start with that name", () => {
-    for (const m of ["Happy birthday!\nFrom: Alex", "Dear Sam,\nHi", "Samantha,\nHi", "Pat,\nHi", "", "\nSam,"]) {
-      expect(retargetMessage(m, "Sam Rivera", "Jo")).toBe(m);
+  it("never touches a message that doesn't start with a greeting", () => {
+    for (const m of ["Happy birthday!\nFrom: Alex", "Dear Sam and Pat and Jo,\nHi", "Sam Rivera\nHi", "", "\nSam,"]) {
+      expect(retargetMessage(m, "Pat Lee", "Jo")).toBe(m);
     }
-    // no original name: nothing to match
-    expect(retargetMessage("Sam,\nHi", "", "Jo")).toBe("Sam,\nHi");
     expect(retargetMessage(",\nHi", "", "Jo")).toBe(",\nHi");
   });
 });

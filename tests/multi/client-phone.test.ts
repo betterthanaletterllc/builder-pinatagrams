@@ -10,6 +10,7 @@ import {
   phoneProblem,
   saveMultiCart,
 } from "@/lib/multi/cart-client";
+import { PHONE_MAX as SHARED_PHONE_MAX, phoneOk } from "@/lib/multi/phone";
 import { line } from "../helpers/fixtures";
 
 // Every number here is made up (555 numbers).
@@ -23,16 +24,29 @@ describe("the buyer's phone box", () => {
       "5125550100 x12",
       "512.555.0100 ext 12",
       "512-555-0100 Ext. 12",
+      "512-555-0100 EXT 12",
       "  512-555-0100  ",
     ]) {
       expect(phoneProblem(ok), ok).toBeNull();
     }
   });
 
-  it("refuses an empty box, a number without area code, letters and anything too long for a label", () => {
+  it("refuses an empty box, a number without area code (even with an extension), letters and anything too long for a label", () => {
     const long = `512-555-0100 x${"5".repeat(26)}`;
     expect(long).toHaveLength(40);
-    for (const bad of ["", "   ", "555-0100", "call me", "512-555-0100 home", "512-555-01OO", "512/555/0100", long]) {
+    for (const bad of [
+      "",
+      "   ",
+      "555-0100",
+      // 7 digits plus an extension: the extension is not an area code
+      "555-0100 x 123",
+      "555-0100 ext 123",
+      "call me",
+      "512-555-0100 home",
+      "512-555-01OO",
+      "512/555/0100",
+      long,
+    ]) {
       expect(phoneProblem(bad), bad).toMatch(/phone number with area code/);
     }
     // 32 characters is the most a label takes
@@ -40,6 +54,15 @@ describe("the buyer's phone box", () => {
     expect(most).toHaveLength(32);
     expect(phoneProblem(most)).toBeNull();
     expect(phoneProblem(`${most}5`)).not.toBeNull();
+  });
+});
+
+describe("the cart page and checkout read phones the same way", () => {
+  it("uses the shared rule and its length", () => {
+    expect(PHONE_MAX).toBe(SHARED_PHONE_MAX);
+    for (const v of ["512-555-0100", "512-555-0100 EXT 12", "555-0100 x 123", "", "call me", `5125550100 x${"5".repeat(30)}`]) {
+      expect(phoneProblem(v) === null, v).toBe(phoneOk(v));
+    }
   });
 });
 

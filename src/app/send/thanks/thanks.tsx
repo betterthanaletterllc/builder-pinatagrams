@@ -82,8 +82,8 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
         <>
           <h1>This order was refunded</h1>
           <p className={s.lead}>
-            We refunded <strong>{formatCents(refundedCents)}</strong>, so none of these piñatas will ship. Order
-            reference: <strong>{cart.ref}</strong>
+            We refunded <strong>{formatCents(refundedCents)}</strong>. If a piñata had already been sent, it may
+            still arrive. Order reference: <strong>{cart.ref}</strong>
           </p>
         </>
       ) : paid ? (
@@ -230,8 +230,8 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
 
       {paid && settling && stopped && (
         <p className={s.note}>
-          Some piñatas are still being set up on our side. You don&apos;t need to do anything — your payment is
-          recorded and every piñata will ship. Reload this page to check again.
+          Your payment is recorded. We&apos;re setting up the order — you don&apos;t need to do anything. Reload
+          this page to check again.
         </p>
       )}
       {paid && (
