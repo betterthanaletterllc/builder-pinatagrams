@@ -594,10 +594,12 @@ the night) added two read-only calls. The builder uses both.
   so a name that differs from its SKU no longer matters.
 - The builder still checks both of Paper's body rules before payment: the SKU must name the
   body sent, and Paper's list (from its catalog) must hold it. Either failing refuses that
-  piñata on the cart page and at Pay, and the staff alert address is told which. **Until
-  Paper's change is deployed, Paper's list is the hub's names.** A body whose name differs
-  from its SKU (e.g. "Pink Uni" / `CUSTOM-PINK UNICORN`) is then refused before payment
-  with "the hub sells a body Paper doesn't know". Tests run the dry run over four bodies in
+  piñata on the cart page and at Pay, and the staff alert address is told which. Paper's
+  side is in its contract (paper-next `288e028`, merged here). **Until that Paper change is
+  deployed, or for a hub style that has no `sku` yet, Paper matches the hub's display
+  name.** A body whose name differs from its SKU (e.g. "Pink Uni" / `CUSTOM-PINK UNICORN`)
+  is then refused before payment with "the hub sells a body Paper doesn't know". That is
+  why the runbook (13.5) has the hub and Paper deployed first. Tests run the dry run over four bodies in
   the hub's catalog shape, with display names that differ from their SKUs
   (`tests/multi/hub-bodies.test.ts`).
 - Paper's catalog now says whether FedEx labels carry the company's number
