@@ -117,8 +117,10 @@ export function fedexCannotDeliver(r: { address1: string; address2?: string; cit
   | "po_box"
   | "military"
   | null {
-  if (PO_BOX.test(r.address1) || PO_BOX.test(r.address2 ?? "")) return "po_box";
+  // Military first, then a PO box — the order Paper checks them in, so the
+  // reason the builder gives is the one Paper would give.
   if (MILITARY_STATES.has(r.state) || MILITARY_CITY.test(r.city.trim()) || MILITARY_ZIP.test(r.zip)) return "military";
+  if (PO_BOX.test(r.address1) || PO_BOX.test(r.address2 ?? "")) return "po_box";
   return null;
 }
 

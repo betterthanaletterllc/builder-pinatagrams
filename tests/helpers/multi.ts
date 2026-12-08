@@ -357,6 +357,9 @@ export class FakePaper implements PaperPort {
   catalogCalls = 0;
   /** POST ?dryRun=1: "down" = no answer; "refuse" = a 4xx with `refusal`. */
   dryRunMode: "ok" | "down" | "refuse" = "ok";
+  /** Units Paper itself moves to USPS Priority as it takes the order (its
+   *  "FedEx to a PO box goes USPS Priority" switch), with the reason given. */
+  switchOnIntake: Record<string, { reason: string; reasonText: string }> = {};
   dryRunCalls: PaperIntakeBody[] = [];
   private n = 0;
 
@@ -414,7 +417,12 @@ export class FakePaper implements PaperPort {
     const answer = (o: { orderId: string; units: PaperUnitState[] }): PaperIntakeResult => ({
       ok: true,
       orderId: o.orderId,
-      units: o.units.map((u) => ({ unitRef: u.unitRef, paperUnitId: u.paperUnitId, shipDay: u.shipDay })),
+      units: o.units.map((u) => ({
+        unitRef: u.unitRef,
+        paperUnitId: u.paperUnitId,
+        shipDay: u.shipDay,
+        ...(this.switchOnIntake[u.unitRef] ? { carrierChanged: this.switchOnIntake[u.unitRef] } : {}),
+      })),
     });
     // "The same Idempotency-Key with the same body always gets the same
     // answer" — looked up before anything is checked again (a date may have
@@ -441,7 +449,7 @@ export class FakePaper implements PaperPort {
         status: "scheduled",
         // two days before the requested date, for the sake of an answer
         shipDay: new Date(Date.parse(`${u.requestedDate}T12:00:00Z`) - 2 * 86_400_000).toISOString().slice(0, 10),
-        carrier: u.carrier,
+        carrier: this.switchOnIntake[u.unitRef] ? "usps" : u.carrier,
         trackingNumber: null,
         trackingUrl: null,
       })),

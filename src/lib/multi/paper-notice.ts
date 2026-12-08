@@ -391,9 +391,27 @@ async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResul
      on conflict (id) do nothing`,
     [id, n.event, cart.id, nowIso()],
   );
-  // Only the switch the owner allows: FedEx → USPS. Anything else is a
-  // person's business, not an email.
   const to = (n.carrier || "usps").toLowerCase();
+  // Back to FedEx after Paper's own switch (an address corrected to one
+  // FedEx delivers to): the record says FedEx again. No email — FedEx is
+  // what the buyer chose and paid for.
+  if (to === "fedex" && gift.carrier === "usps" && gift.carrier_changed_at) {
+    const rows = (gift.summary.rows ?? []).map((x) => (x.label === PRIORITY_LABEL ? { ...x, label: "FedEx delivery" } : x));
+    const { carrierLabel: _l, notice: _n, ...rest } = gift.summary;
+    await db.query(
+      `update builder_multi_gifts set carrier = 'fedex', carrier_changed_at = null, updated_at = $2, summary = $3::jsonb
+        where id = $1 and carrier = 'usps' and carrier_changed_at is not null`,
+      [gift.id, nowIso(), JSON.stringify({ ...rest, rows })],
+    );
+    await logEvent(db, {
+      cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_changed_back",
+      detail: { to: "fedex", reason: (n.reason ?? "").slice(0, 40) },
+    });
+    await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
+    return { status: 200, outcome: "carrier changed back" };
+  }
+  // Otherwise only the switch the owner allows: FedEx → USPS. Anything else
+  // is a person's business, not an email.
   if (to !== "usps") {
     await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_change_unexpected", detail: { to } });
     await alertStaff(`ma-carrier-odd-${gift.id}`, `Group order ${cart.ref}: Paper changed a carrier unexpectedly`, [

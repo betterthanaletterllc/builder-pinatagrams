@@ -526,9 +526,17 @@ choose USPS"). Unchanged: this rule is only in the group-order cart.
 - The receipt, the confirmation page and the staff page say "USPS Priority Mail" for that
   piñata. The receipt and the confirmation page repeat the notice.
 - The guaranteed-date box is not offered on a piñata that goes by Priority.
-- **When Paper makes the switch itself** (an address the cart did not recognise as a box;
-  Paper's own switch is off by default behind its own setting), Paper says so in its answer
-  to the order (`carrierChanged`) and in a signed `unit.carrier_changed` notice (body agreed
+- **The builder's check is the same as Paper's** ("FedEx to a PO box or a military address"
+  in Paper's contract, paper-next `7ad7c8d`). Military comes first: an `AA`/`AE`/`AP` state,
+  an `APO`/`FPO`/`DPO` city, or a military ZIP (`090`–`098`, `340`, `962`–`966`). Then a PO
+  box in address line 1 **or** 2, including `PO Box`, `P.O. Box` and `POB`. So every piñata
+  Paper would switch is already sent as USPS. Paper's own switch only matters if one slips
+  through.
+- **When Paper makes the switch itself** (Paper's setting "FedEx to a PO box or a military
+  address goes USPS Priority", shown in its catalog as `fedexPoBoxBecomesPriority`, off by
+  default), Paper says so in its answer to the order (`carrierChanged`, an object with
+  `toCarrier`, `reason` and `reasonText`, which the builder reads) and in a signed
+  `unit.carrier_changed` notice (body agreed
   by Paper and the portal: `toCarrier` — `carrier` accepted for it — `reason` such as
   `po_box` or `military`, and `reasonText`; tested with that exact body). For a reason code
   the builder has no words for, Paper's own sentence is shown to the buyer. While
@@ -541,7 +549,9 @@ choose USPS"). Unchanged: this rule is only in the group-order cart.
   the same. No email goes about a piñata being refunded or cancelled. A notice about a
   piñata the cart had already switched sends nothing (the buyer was told before paying). A
   switch to anything other than USPS sends the buyer nothing and emails the staff alert
-  address.
+  address. **Back to FedEx** (`reason: "address_corrected"`, after a person in Paper corrected
+  the address): the record says FedEx again and the Priority notice is dropped from the
+  confirmation page. No email goes, because FedEx is what the buyer chose and paid for.
 - **If such a piñata had a paid guaranteed date**, staff get an email to refund that fee in
   Stripe (Priority can't keep it). The builder refunds whole piñatas only, so this is a
   person's job.
@@ -787,7 +797,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 358 of 358 in 27 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 362 of 362 in 27 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |

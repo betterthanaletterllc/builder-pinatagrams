@@ -35,7 +35,12 @@ export type PaperIntakeResult =
       orderId: string;
       /** carrierChanged: Paper moved this FedEx piñata to USPS Priority (a
        *  PO box or military address it caught), once its own switch is on. */
-      units: { unitRef: string; paperUnitId: string; shipDay: string | null; carrierChanged?: boolean }[];
+      units: {
+        unitRef: string;
+        paperUnitId: string;
+        shipDay: string | null;
+        carrierChanged?: { reason: string; reasonText: string };
+      }[];
     }
   /** refused = Paper read it and said no (a 4xx): trying the same thing
    *  again won't help. Otherwise it may simply be down. */
@@ -128,10 +133,18 @@ async function errorOf(res: Response): Promise<string> {
   return `${said ? `${said} — ` : ""}Paper answered HTTP ${res.status}${field}`.replace(/^(.*) — Paper answered HTTP \d+/, "$1").slice(0, 400);
 }
 
-const changedToUsps = (v: unknown) =>
-  v === true ||
-  (typeof v === "string" && v.toLowerCase() === "usps") ||
-  (!!v && typeof v === "object" && String((v as { to?: unknown }).to ?? "").toLowerCase() === "usps");
+/** Paper's `carrierChanged` on a unit: { fromCarrier, toCarrier, service,
+ *  reason, reasonText } — read only when it moved the piñata to USPS. */
+function changedToUsps(v: unknown): { reason: string; reasonText: string } | null {
+  if (!v || typeof v !== "object") return null;
+  const o = v as Record<string, unknown>;
+  const to = String(o.toCarrier ?? o.carrier ?? "").toLowerCase();
+  if (to !== "usps") return null;
+  return {
+    reason: typeof o.reason === "string" ? o.reason.slice(0, 40) : "",
+    reasonText: typeof o.reasonText === "string" ? o.reasonText.slice(0, 300) : "",
+  };
+}
 
 const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 403, 404, 408, 425, 429].includes(status);
 
@@ -199,8 +212,7 @@ export const realPaper: PaperPort = {
                     unitRef: str(u.unitRef)!,
                     paperUnitId: idOf(u.paperUnitId)!,
                     shipDay: str(u.shipDay),
-                    // (its exact shape isn't in Paper's document yet: true, "usps" or { to: "usps" })
-                    ...(changedToUsps(u.carrierChanged) ? { carrierChanged: true } : {}),
+                    ...(changedToUsps(u.carrierChanged) ? { carrierChanged: changedToUsps(u.carrierChanged)! } : {}),
                   },
                 ]
               : [],

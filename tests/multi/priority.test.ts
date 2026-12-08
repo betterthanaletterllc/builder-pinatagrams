@@ -204,6 +204,63 @@ describe("after payment: what Paper, the buyer and staff see", () => {
   });
 });
 
+describe("Paper's own switch, as it takes the order (carrierChanged in its answer)", () => {
+  it("recorded at once, and the buyer told Paper's reason — once", async () => {
+    f.paper.switchOnIntake = {
+      "MA-1001-1": { reason: "military", reasonText: "FedEx does not deliver to military addresses; sent by USPS Priority instead." },
+    };
+    const { cart } = await paidCart();
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(a).toMatchObject({ carrier: "usps", carrier_mail: "sent" });
+    expect(a.summary.notice).toBe(
+      "FedEx can't deliver to military addresses, so this piñata will ship by USPS Priority Mail. Priority isn't a guaranteed delivery date.",
+    );
+    expect(b).toMatchObject({ carrier: "fedex", carrier_changed_at: null });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+    // the notice Paper also sends for it changes nothing more
+    expect(await handlePaperNotice(db, carrierChanged({ reason: "military" }))).toMatchObject({ status: 200 });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+  });
+
+  it("an address corrected in Paper: back to FedEx (reason address_corrected) — the record says FedEx again, no email", async () => {
+    f.paper.switchOnIntake = { "MA-1001-1": { reason: "po_box", reasonText: "" } };
+    const { cart, token } = await paidCart();
+    const mails = f.mail.sent.length;
+    expect(await handlePaperNotice(db, carrierChanged({ eventId: "back-1", carrier: "fedex", reason: "address_corrected" }))).toEqual({
+      status: 200,
+      outcome: "carrier changed back",
+    });
+    const [a] = await giftsOf(db, cart.id);
+    expect(a).toMatchObject({ carrier: "fedex", carrier_changed_at: null });
+    expect(a.summary.notice).toBeUndefined();
+    expect(a.summary.rows.map((r) => r.label)).toContain("FedEx delivery");
+    expect((await cartStatus(db, token, { nudge: false }))!.gifts[0]).toMatchObject({ carrier: "FedEx", notice: "" });
+    expect(f.mail.sent.length).toBe(mails);
+  });
+});
+
+describe("the builder's PO-box and military check is Paper's", () => {
+  it("military is checked first, as Paper does, so both give the same reason", async () => {
+    const { fedexCannotDeliver } = await import("@/lib/multi/paper-contract");
+    const both = { address1: "PSC 1234 Box 56", address2: "PO Box 9", city: "APO", state: "AE", zip: "09021" };
+    expect(fedexCannotDeliver(both)).toBe("military");
+    for (const a of [
+      { address1: "PO Box 12", city: "Austin", state: "TX", zip: "78701" },
+      { address1: "100 Example St", address2: "P.O. Box 12", city: "Austin", state: "TX", zip: "78701" },
+      { address1: "POB 12", city: "Austin", state: "TX", zip: "78701" },
+    ]) expect(fedexCannotDeliver(a)).toBe("po_box");
+    for (const a of [
+      { address1: "Unit 1", city: "FPO", state: "TX", zip: "78701" },
+      { address1: "Unit 1", city: "DPO", state: "TX", zip: "78701" },
+      { address1: "Unit 1", city: "Austin", state: "AA", zip: "78701" },
+      { address1: "Unit 1", city: "Austin", state: "AP", zip: "78701" },
+      { address1: "Unit 1", city: "Austin", state: "TX", zip: "34001" },
+      { address1: "Unit 1", city: "Austin", state: "TX", zip: "96301" },
+    ]) expect(fedexCannotDeliver(a)).toBe("military");
+    expect(fedexCannotDeliver({ address1: "100 Example St", city: "Austin", state: "TX", zip: "78701" })).toBeNull();
+  });
+});
+
 describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", () => {
   it("saves the switch and emails the buyer the explanation for THAT recipient, once", async () => {
     const { cart, token } = await paidCart();

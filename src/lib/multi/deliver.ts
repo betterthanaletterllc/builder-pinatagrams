@@ -264,10 +264,11 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
   // Paper moved a FedEx piñata to USPS Priority as it took the order: save
   // it and tell the buyer (lib/multi/paper-notice). A failure here is caught
   // up by the notice Paper sends and by the daily status check.
-  for (const u of result.units.filter((x) => x.carrierChanged)) {
+  for (const u of result.units) {
+    if (!u.carrierChanged) continue;
     const g = (await giftsOf(db, cart.id)).find((x) => x.ref === u.unitRef);
     if (!g) continue;
-    await noteCarrierChange(db, cart, g).catch((e) =>
+    await noteCarrierChange(db, cart, g, u.carrierChanged).catch((e) =>
       console.error(`multi: couldn't record Paper's switch of ${u.unitRef} to Priority: ${errText(e)}`),
     );
   }

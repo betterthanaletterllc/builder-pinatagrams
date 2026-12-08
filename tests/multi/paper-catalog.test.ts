@@ -300,6 +300,33 @@ describe("the real client reads Paper's catalog and dry run", () => {
     expect(await paperCatalog()).toBeNull();
   });
 
+  it("Paper's order answer: carrierChanged (an object) is read, with its reason", async () => {
+    const { realPaper: rp } = await import("@/lib/multi/paper");
+    serve(() =>
+      json({
+        orderId: 123,
+        units: [
+          {
+            unitRef: "MA-1001-1",
+            paperUnitId: 456,
+            shipDay: "2026-12-10",
+            carrierChanged: { fromCarrier: "fedex", toCarrier: "usps", service: "USPS Priority Mail", reason: "po_box", reasonText: "FedEx does not deliver to PO boxes; sent by USPS Priority instead." },
+          },
+          { unitRef: "MA-1001-2", paperUnitId: 457, shipDay: "2026-12-12" },
+        ],
+      }),
+    );
+    const r = await rp.intake({ reference: "MA-1001" } as never, "key-1");
+    expect(r).toEqual({
+      ok: true,
+      orderId: "123",
+      units: [
+        { unitRef: "MA-1001-1", paperUnitId: "456", shipDay: "2026-12-10", carrierChanged: { reason: "po_box", reasonText: "FedEx does not deliver to PO boxes; sent by USPS Priority instead." } },
+        { unitRef: "MA-1001-2", paperUnitId: "457", shipDay: "2026-12-12" },
+      ],
+    });
+  });
+
   it("the dry run: ok, a refusal with its field, and no answer", async () => {
     const body = JSON.parse(JSON.stringify(f.paper.dryRunCalls[0] ?? { reference: "MA-1001" }));
     serve(() => json({ ok: true, units: [{ unitRef: "u1", shipDay: "2026-12-14" }] }));
