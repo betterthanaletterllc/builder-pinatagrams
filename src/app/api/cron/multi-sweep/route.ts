@@ -9,8 +9,9 @@ export const maxDuration = 60;
 
 /**
  * Daily safety net for several-recipient carts (lib/multi/sweep): finds
- * payments whose webhook never arrived, retries paid carts that aren't
- * finished, deletes week-old unpaid carts. Does nothing (and says so) while
+ * payments whose webhook never arrived, retries paid carts that haven't
+ * reached Paper (or lack a receipt, tax record or shipped email), deletes
+ * week-old unpaid carts. Does nothing (and says so) while
  * the feature has never been set up.
  *
  * Vercel Cron invokes this with `Authorization: Bearer ${CRON_SECRET}`.

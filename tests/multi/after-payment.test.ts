@@ -2,15 +2,31 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { PGlite } from "@electric-sql/pglite";
 import { startMultiCheckout } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
-import { cartProgress, MAX_AUTO_ATTEMPTS, recordPayment, settleCart, UNKNOWN_WAIT_MS } from "@/lib/multi/settle";
+import { paperIntakeBody } from "@/lib/multi/deliver";
+import { refundGift } from "@/lib/multi/refund";
+import {
+  cartProgress,
+  MAX_AUTO_ATTEMPTS,
+  MAX_PAPER_ATTEMPTS,
+  recordPayment,
+  RETRY_GAP_MS,
+  settleCart,
+} from "@/lib/multi/settle";
+import { staffRetry } from "@/lib/multi/staff";
+import { staffCart, staffCarts } from "@/lib/multi/staff-view";
 import { cartStatus } from "@/lib/multi/status";
 import { cartById, giftsOf } from "@/lib/multi/store";
 import type { StripeEvent } from "@/lib/multi/stripe";
 import { sweep } from "@/lib/multi/sweep";
 import type { CartRow, GiftInput } from "@/lib/multi/types";
 import { handleStripeEvent } from "@/lib/multi/webhook";
-import { ADDRESS_A, ADDRESS_B, NOW, USPS_DATE } from "../helpers/fixtures";
+import { ADDRESS_A, ADDRESS_B, LIBRARY_GRAPHIC, NOW, USPS_DATE } from "../helpers/fixtures";
 import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
+
+/**
+ * After the money is in: the cart goes STRAIGHT to Paper Next as one order
+ * with a unit per piñata. No Shopify order is made, ever.
+ */
 
 let db: Db;
 let pg: PGlite;
@@ -44,7 +60,7 @@ const FIVE: GiftInput[] = [
 const FIVE_TOTAL = 5087 + 4349 + 5627 + 4699 + 5087;
 
 /** A cart at Stripe's payment page. */
-async function atStripe(gifts = FIVE, total = FIVE_TOTAL) {
+async function atStripe(gifts = FIVE, total = FIVE_TOTAL, extra: { discountCodes?: string[] } = {}) {
   const r = await startMultiCheckout(db, {
     gifts,
     email: "buyer@example.com",
@@ -54,7 +70,8 @@ async function atStripe(gifts = FIVE, total = FIVE_TOTAL) {
     origin: `https://${HOST}`,
     flow: "v2",
     previewVariant: null,
-    analytics: { phDistinctId: "ph-1" },
+    analytics: { phDistinctId: "ph-1", phSessionId: "sess-1" },
+    ...extra,
   });
   if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
   const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
@@ -72,93 +89,69 @@ const event = (type: string, object: Record<string, unknown>): StripeEvent => ({
 const completed = (sessionId: string, cartId: string) =>
   event("checkout.session.completed", { id: sessionId, client_reference_id: cartId, payment_status: "paid" });
 
-const statuses = async (cartId: string) => (await giftsOf(db, cartId)).map((g) => g.shopify_status);
+const statuses = async (cartId: string) => (await giftsOf(db, cartId)).map((g) => g.order_status);
 const later = (ms: number) => vi.setSystemTime(new Date(Date.now() + ms));
 
-describe("payment → one Shopify order per piñata", () => {
-  it("nothing is created while the cart is unpaid, whoever asks", async () => {
+describe("payment → the cart goes to Paper Next", () => {
+  it("nothing is sent while the cart is unpaid, whoever asks", async () => {
     const { cart, sessionId, token } = await atStripe();
     expect(await settleCart(db, cart.id)).toEqual({ complete: false, retryLater: false, created: 0 });
     // a "completed" event for a session Stripe says is NOT paid (e.g. a bank debit still pending)
-    const r = await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(r).toEqual({ status: 200, outcome: "not paid yet" });
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "not paid yet" });
     await cartStatus(db, token, { nudge: true });
     await sweep(db);
-    expect(f.shopify.createCalls).toHaveLength(0);
+    await staffRetry(db, cart.id, "Kelsey");
+    expect(f.paper.intakeCalls).toHaveLength(0);
     expect(f.mail.sent).toHaveLength(0);
+    expect(f.paidEvents).toHaveLength(0);
     expect((await cartById(db, cart.id))!.status).toBe("awaiting_payment");
   });
 
-  it("paid: five orders, each paid, tagged, taxed, for its own recipient; one receipt; tax recorded", async () => {
+  it("paid: ONE order at Paper with five units, one receipt, tax recorded per piñata, no Shopify order", async () => {
     const { cart, sessionId } = await atStripe();
     f.stripe.pay(sessionId);
-    const r = await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(r).toEqual({ status: 200, outcome: "complete" });
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "complete" });
 
     const paid = (await cartById(db, cart.id))!;
-    expect(paid).toMatchObject({ status: "paid", paid_cents: FIVE_TOTAL, buyer_name: "Alex Buyer", livemode: false, receipt_status: "sent" });
-    expect(f.shopify.orders).toHaveLength(5);
+    expect(paid).toMatchObject({ status: "paid", paid_cents: FIVE_TOTAL, buyer_name: "Alex Buyer", livemode: false, receipt_status: "sent", paper_order_id: "paper_order_1" });
+    expect(f.paper.intakeCalls).toHaveLength(1);
+    expect(f.shopify.createCalls).toHaveLength(0);
+    expect(f.hub.shopifyCalls).toHaveLength(0);
+
+    const { body, key } = f.paper.intakeCalls[0];
+    expect(key).toBe(cart.id); // the cart id is the Idempotency-Key
+    expect(body).toMatchObject({
+      channel: "builder-multi",
+      reference: "MA-1001",
+      placedAt: NOW.toISOString(),
+      buyer: { name: "Alex Buyer", email: "buyer@example.com" },
+      payment: { provider: "stripe", paymentIntentId: paid.stripe_payment_intent, paidCents: FIVE_TOTAL, currency: "usd" },
+      discount: null,
+    });
+    expect(body.units.map((u) => u.unitRef)).toEqual(["MA-1001-1", "MA-1001-2", "MA-1001-3", "MA-1001-4", "MA-1001-5"]);
+    expect(body.units[2]).toMatchObject({
+      sku: "CUSTOM-GOOGLY",
+      bodyStyle: "googly",
+      fillings: ["Candy"],
+      addOns: ["Double Candy"],
+      art: { frontUrl: LIBRARY_GRAPHIC.art },
+      message: "Happy birthday!\nFrom: Alex",
+      recipient: { name: "Pat Lee", address1: "100 Example St", city: "Austin", state: "TX", zip: "78701", country: "US" },
+      requestedDate: "2026-12-15",
+      carrier: "fedex",
+      priceCents: 4198,
+      shippingCents: 1000,
+      taxCents: 429,
+      discountCents: 0,
+    });
+    // the units are the payment, to the cent (the fake refuses a body that doesn't add up)
+    expect(body.units.reduce((s, u) => s + u.priceCents + u.shippingCents + u.taxCents - u.discountCents, 0)).toBe(FIVE_TOTAL);
+
+    // what Paper answered is saved on each piñata
     const gifts = await giftsOf(db, cart.id);
-    expect(gifts.map((g) => g.shopify_status)).toEqual(Array(5).fill("created"));
-    expect(new Set(gifts.map((g) => g.shopify_order_id)).size).toBe(5);
-
-    const third = f.shopify.orders[2].vars;
-    expect(third.options).toEqual({ sendReceipt: false, sendFulfillmentReceipt: false, inventoryBehaviour: "DECREMENT_IGNORING_POLICY" });
-    expect(third.order).toMatchObject({
-      currency: "USD",
-      email: "buyer@example.com",
-      customer: { toUpsert: { email: "buyer@example.com", firstName: "Alex", lastName: "Buyer" } },
-      financialStatus: "PAID",
-      test: true, // a Stripe TEST payment makes a Shopify TEST order
-      tags: ["builder", "variant-version-b", "multi-address", "MA-1001", "MA-1001-3", "multi-test"],
-      shippingAddress: { firstName: "Pat", lastName: "Lee", provinceCode: "TX" },
-      transactions: [
-        {
-          kind: "SALE",
-          status: "SUCCESS",
-          gateway: "Stripe (builder group order)",
-          authorizationCode: paid.stripe_payment_intent,
-          amountSet: { shopMoney: { amount: "56.27", currencyCode: "USD" } },
-          test: true,
-        },
-      ],
-    });
-    expect(third.order.customAttributes).toContainEqual({ key: "_groupRef", value: "MA-1001" });
-    expect(third.order.customAttributes).toContainEqual({ key: "_groupPiece", value: "3 of 5" });
-    expect(third.order.customAttributes).toContainEqual({ key: "_phDistinctId", value: "ph-1" });
-    expect(third.order.customAttributes).toContainEqual({ key: "_stripePaymentIntent", value: paid.stripe_payment_intent });
-    expect(third.order).not.toHaveProperty("note");
-    expect(third.order.lineItems).toHaveLength(2);
-    expect(third.order.lineItems[0]).toMatchObject({
-      variantId: "gid://shopify/ProductVariant/1001",
-      quantity: 1,
-      requiresShipping: true,
-      priceSet: { shopMoney: { amount: "36.99", currencyCode: "USD" } },
-      taxLines: [{ title: "Texas Sales Tax", rate: "0.0825", priceSet: { shopMoney: { amount: "3.05", currencyCode: "USD" } } }],
-    });
-    expect(third.order.lineItems[0].properties).toContainEqual({ name: "_carrier", value: "fedex" });
-    expect(third.order.lineItems[0].properties).toContainEqual({ name: "_requestedDate", value: "2026-12-15" });
-    expect(third.order.lineItems[0].properties).toContainEqual({ name: "_addons", value: "Double Candy" });
-    expect(third.order.lineItems[1]).toMatchObject({ variantId: "gid://shopify/ProductVariant/2001", requiresShipping: false });
-    expect(third.order.shippingLines).toEqual([
-      {
-        title: "Guaranteed delivery on your selected dates",
-        priceSet: { shopMoney: { amount: "10.00", currencyCode: "USD" } },
-        taxLines: [{ title: "Texas Sales Tax", rate: "0.0825", priceSet: { shopMoney: { amount: "0.83", currencyCode: "USD" } } }],
-      },
-    ]);
-    // a recipient where no tax is collected: no tax lines at all
-    const second = f.shopify.orders[1].vars.order;
-    expect(second.shippingLines[0]).toEqual({
-      title: "USPS First Class — arrives around your selected dates",
-      priceSet: { shopMoney: { amount: "6.50", currencyCode: "USD" } },
-    });
-    expect(second.lineItems[0]).not.toHaveProperty("taxLines");
-    expect(second.lineItems[0].properties).toContainEqual({ name: "_carrier", value: "usps" });
-
-    // the orders' totals are the payment, to the cent
-    const cents = (s: string) => Math.round(Number(s) * 100);
-    expect(f.shopify.orders.reduce((s, o) => s + cents(o.vars.order.transactions[0].amountSet.shopMoney.amount), 0)).toBe(FIVE_TOTAL);
+    expect(gifts.map((g) => g.order_status)).toEqual(Array(5).fill("created"));
+    expect(gifts.map((g) => g.order_id)).toEqual(f.paper.orders.get("MA-1001")!.units.map((u) => u.paperUnitId));
+    expect(gifts[0].ship_day).toBe("2026-12-13");
 
     // one receipt, to the buyer, listing every recipient and the total
     expect(f.mail.sent).toHaveLength(1);
@@ -174,6 +167,39 @@ describe("payment → one Shopify order per piñata", () => {
     expect(gifts.every((g) => g.tax_txn_status === "recorded")).toBe(true);
   });
 
+  it("reports the paid cart to analytics once, as Shopify-paid orders are (order_paid), with nothing personal", async () => {
+    const { cart, sessionId } = await atStripe();
+    f.stripe.pay(sessionId);
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    await settleCart(db, cart.id);
+    await sweep(db);
+    expect(f.paidEvents).toHaveLength(1);
+    const e = f.paidEvents[0] as { event: string; distinct_id: string; uuid: string; properties: Record<string, unknown> };
+    expect(e.event).toBe("order_paid");
+    expect(e.distinct_id).toBe("ph-1");
+    expect(e.uuid).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(e.properties).toMatchObject({
+      revenue: 248.49,
+      currency: "USD",
+      units: 5,
+      recipients: 5,
+      library_units: 5,
+      addon_lines: 1,
+      channel: "builder-multi",
+      has_discount_code: false,
+      store_host: HOST,
+      flow_version: "v2",
+      variant: "version-b",
+      $session_id: "sess-1",
+      lead_time_days: 7,
+    });
+    const flat = JSON.stringify(e);
+    for (const secret of ["buyer@example.com", "Sam Rivera", "Grandma", "100 Example St", "Happy birthday"]) {
+      expect(flat).not.toContain(secret);
+    }
+    expect((await cartById(db, cart.id))!.paid_event).toBe("sent");
+  });
+
   it("the same news again (Stripe re-sends, the buyer's page, the sweep, all at once) changes nothing", async () => {
     const { cart, sessionId, token } = await atStripe();
     f.stripe.pay(sessionId);
@@ -187,111 +213,221 @@ describe("payment → one Shopify order per piñata", () => {
       sweep(db),
     ]);
     await handleStripeEvent(db, event("checkout.session.async_payment_succeeded", { id: sessionId, client_reference_id: cart.id }));
-    expect(f.shopify.orders).toHaveLength(5);
-    expect(f.shopify.createCalls).toHaveLength(5);
+    expect(f.paper.orders.size).toBe(1);
+    expect(f.paper.intakeCalls).toHaveLength(1);
     expect(f.mail.sent).toHaveLength(1);
     expect(f.stripe.taxTxns).toHaveLength(5);
+    expect(f.paidEvents).toHaveLength(1);
   });
 
-  it("order 3 of 5 fails: the others are made, the answer asks Stripe to call again, and the retry makes only the missing one", async () => {
-    const { cart, sessionId } = await atStripe();
+  it("Paper is down: the cart is PAID, NOT DELIVERED — kept, shown to staff, retried, and delivered once Paper is back", async () => {
+    const { cart, sessionId, token } = await atStripe();
     f.stripe.pay(sessionId);
-    f.shopify.script("MA-1001-3", "refuse");
-    const first = await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(first).toEqual({ status: 500, outcome: "incomplete, retry" });
-    expect(await statuses(cart.id)).toEqual(["created", "created", "failed", "created", "created"]);
-    expect(f.shopify.orders).toHaveLength(4);
+    f.paper.mode = "down";
+    // Stripe is asked to call again
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 500, outcome: "incomplete, retry" });
+    expect(await statuses(cart.id)).toEqual(Array(5).fill("failed"));
     expect(f.mail.sent).toHaveLength(1); // the buyer has the receipt regardless
-    const before = f.shopify.createCalls.length;
+    // on the staff list, first, in plain words
+    const list = await staffCarts(db);
+    expect(list[0]).toMatchObject({ made: 0, gifts: 5 });
+    expect(list[0].attention).toMatch(/PAID, NOT DELIVERED/);
+    expect((await staffCart(db, cart.id))!.gifts[0].order_error).toMatch(/no answer from Paper/);
+    // the buyer's page keeps asking every few seconds: that does NOT use up the automatic tries
+    for (let i = 0; i < 10; i++) await cartStatus(db, token, { nudge: true });
+    expect(f.paper.intakeCalls).toHaveLength(1);
+    expect((await cartStatus(db, token, { nudge: false }))!.gifts.every((g) => !g.placed)).toBe(true);
 
-    const again = await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(again).toEqual({ status: 200, outcome: "complete" });
-    expect(f.shopify.createCalls.length - before).toBe(1);
-    expect(f.shopify.orders).toHaveLength(5);
-    expect(f.shopify.orders[4].tags).toContain("MA-1001-3");
+    // hours of Paper being down: every redelivery tries once, none gives up
+    for (let i = 0; i < 8; i++) {
+      later(60 * 60_000);
+      expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 500, outcome: "incomplete, retry" });
+    }
+    expect(f.paper.intakeCalls).toHaveLength(9);
+    expect(MAX_PAPER_ATTEMPTS).toBeGreaterThan(MAX_AUTO_ATTEMPTS);
+
+    // Paper is back: the daily sweep delivers it — the same order, sent the same way
+    f.paper.mode = "ok";
+    later(60 * 60_000);
+    expect(await sweep(db)).toMatchObject({ settled: 1, incomplete: 0 });
+    expect(await statuses(cart.id)).toEqual(Array(5).fill("created"));
+    expect(f.paper.orders.size).toBe(1);
+    expect(new Set(f.paper.intakeCalls.map((c) => JSON.stringify(c.body))).size).toBe(1);
+    expect(new Set(f.paper.intakeCalls.map((c) => c.key)).size).toBe(1);
     expect(f.mail.sent).toHaveLength(1);
+    expect((await staffCarts(db))[0].attention).toBe("");
   });
 
-  it("no answer from Shopify, but the order WAS made: the retry waits, then finds it — never a second order", async () => {
+  it("Paper took the order but its answer was lost: the retry gets the SAME order back — never a second one", async () => {
     const { cart, sessionId } = await atStripe();
     f.stripe.pay(sessionId);
-    f.shopify.script("MA-1001-2", "lost-made");
-    await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(await statuses(cart.id)).toEqual(["created", "unknown", "created", "created", "created"]);
-    expect(f.shopify.orders).toHaveLength(5); // Shopify holds it; we don't know yet
-
-    // retries inside ten minutes leave it alone (Shopify's search may not show it yet)
-    later(UNKNOWN_WAIT_MS - 1000);
-    const calls = f.shopify.createCalls.length;
-    expect(await settleCart(db, cart.id)).toMatchObject({ complete: false, retryLater: true, created: 0 });
-    expect(await settleCart(db, cart.id, { force: true })).toMatchObject({ complete: false, created: 0 });
-    expect(f.shopify.createCalls.length).toBe(calls);
-
-    later(2000);
-    expect(await settleCart(db, cart.id)).toMatchObject({ complete: true, created: 1 });
-    expect(f.shopify.createCalls.length).toBe(calls); // found, not created
-    expect(f.shopify.orders).toHaveLength(5);
-    const g2 = (await giftsOf(db, cart.id))[1];
-    expect(g2.shopify_order_id).toBe(f.shopify.orders.find((o) => o.tags.includes("MA-1001-2"))!.id);
+    f.paper.mode = "lost";
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 500, outcome: "incomplete, retry" });
+    expect(f.paper.orders.size).toBe(1); // Paper has it; we don't know yet
+    expect(await statuses(cart.id)).toEqual(Array(5).fill("failed"));
+    f.paper.mode = "ok";
+    later(RETRY_GAP_MS + 1000);
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "complete" });
+    expect(f.paper.orders.size).toBe(1);
+    expect((await giftsOf(db, cart.id)).map((g) => g.order_id)).toEqual(f.paper.orders.get("MA-1001")!.units.map((u) => u.paperUnitId));
   });
 
-  it("no answer and nothing made: after the wait the retry looks, finds nothing, and creates it once", async () => {
-    const { cart, sessionId } = await atStripe();
-    f.stripe.pay(sessionId);
-    f.shopify.script("MA-1001-4", "lost-not-made");
-    await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(f.shopify.orders).toHaveLength(4);
-    later(UNKNOWN_WAIT_MS + 1000);
-    await Promise.all([settleCart(db, cart.id), settleCart(db, cart.id), settleCart(db, cart.id)]);
-    expect(f.shopify.orders).toHaveLength(5);
-    expect(f.shopify.orders.filter((o) => o.tags.includes("MA-1001-4"))).toHaveLength(1);
-  });
-
-  it("a server that died mid-create is picked up after the wait, by looking first", async () => {
+  it("a server that died mid-send is picked up after two minutes, and two servers never send at the same moment", async () => {
     const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
     f.stripe.pay(sessionId);
     await recordPayment(db, await f.stripe.retrieveSession(sessionId), "test");
-    // the order exists in Shopify, but our row never heard: it still says "creating"
-    const row = (await giftsOf(db, cart.id))[0];
-    const { orderCreateVariables } = await import("@/lib/multi/shopify-orders");
-    await f.shopify.createOrder(orderCreateVariables(row.order_input, { email: "buyer@example.com", name: null }, { paymentIntent: "pi", livemode: false }));
-    await db.query(`update builder_multi_gifts set shopify_status = 'creating', shopify_attempts = 1, shopify_claimed_at = $2 where id = $1`, [row.id, new Date().toISOString()]);
-    expect(await settleCart(db, cart.id)).toMatchObject({ created: 0 });
-    later(UNKNOWN_WAIT_MS + 1000);
-    expect(await settleCart(db, cart.id)).toMatchObject({ complete: true, created: 1 });
-    expect(f.shopify.orders).toHaveLength(1);
+    await db.query(`update builder_multi_gifts set order_status = 'creating', order_attempts = 1, order_claimed_at = $2 where cart_id = $1`, [cart.id, new Date().toISOString()]);
+    expect(await settleCart(db, cart.id)).toMatchObject({ complete: false, retryLater: true, created: 0 });
+    expect(f.paper.intakeCalls).toHaveLength(0);
+    later(2 * 60_000 + 1000);
+    await Promise.all([settleCart(db, cart.id), settleCart(db, cart.id), settleCart(db, cart.id)]);
+    expect(f.paper.intakeCalls).toHaveLength(1);
+    expect(await statuses(cart.id)).toEqual(["created"]);
   });
 
-  it("Shopify down for good: stops after a fixed number of tries, stays on the staff list, and a staff retry still works", async () => {
+  it("Paper REFUSES the order: automatic tries stop at once, staff see Paper's reason, and a staff retry still works", async () => {
+    const { cart, sessionId } = await atStripe();
+    f.stripe.pay(sessionId);
+    f.paper.mode = "refuse";
+    // refused = sending the same thing again can't help: Stripe is told "done", a person takes over
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "incomplete, needs staff" });
+    later(24 * 60 * 60_000);
+    expect(await sweep(db)).toMatchObject({ settled: 0, incomplete: 1 });
+    expect(f.paper.intakeCalls).toHaveLength(1);
+    const seen = (await staffCart(db, cart.id))!;
+    expect(seen.attention).toMatch(/PAID, NOT DELIVERED/);
+    expect(seen.gifts[0].order_error).toBe("zip is not a US ZIP code (units[1].recipient.zip)");
+    expect(seen.log.map((l) => l.action)).toContain("paper_refused");
+    // …and it tells nobody but staff: no second receipt, the money is safe at Stripe
+    expect(f.mail.sent).toHaveLength(1);
+
+    f.paper.mode = "ok";
+    expect(await staffRetry(db, cart.id, "Kelsey")).toMatchObject({ complete: true, created: 5 });
+    expect(f.paper.orders.size).toBe(1);
+  });
+
+  it("with MULTI_ALERT_EMAIL set, the daily sweep emails a person about stuck paid carts — references and reasons only", async () => {
+    const { cart, sessionId } = await atStripe();
+    f.stripe.pay(sessionId);
+    f.paper.mode = "refuse";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    later(2 * 60 * 60_000);
+    expect(await sweep(db)).toMatchObject({ alerted: 0 }); // not asked for: nothing is sent
+    vi.stubEnv("MULTI_ALERT_EMAIL", "owner@example.com");
+    expect(await sweep(db)).toMatchObject({ alerted: 1 });
+    await sweep(db); // the same list on the same day isn't sent twice
+    const alerts = f.mail.sent.filter((m) => m.to === "owner@example.com");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].mail.subject).toBe("1 group order needs attention");
+    expect(alerts[0].mail.text).toContain("MA-1001: PAID, NOT DELIVERED");
+    expect(alerts[0].mail.text).toContain(`https://${HOST}/staff/multi/${cart.id}`);
+    for (const secret of ["buyer@example.com", "Sam Rivera", "100 Example St", "Happy birthday"]) {
+      expect(alerts[0].mail.text + alerts[0].mail.html).not.toContain(secret);
+    }
+    // once it is delivered there is nothing to say
+    f.paper.mode = "ok";
+    await staffRetry(db, cart.id, "Kelsey");
+    later(24 * 60 * 60_000);
+    expect(await sweep(db)).toMatchObject({ alerted: 0 });
+  });
+
+  it("what is sent is what was saved at payment — a retry days later, after the catalog changed, sends the same bytes", async () => {
+    const { cart, sessionId } = await atStripe();
+    f.stripe.pay(sessionId);
+    f.paper.mode = "down";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    const first = JSON.stringify(f.paper.intakeCalls[0].body);
+    // prices and the storefront's variant change; days pass
+    f.hub.variant = "default";
+    later(3 * 24 * 60 * 60_000);
+    f.paper.mode = "ok";
+    await settleCart(db, cart.id);
+    expect(JSON.stringify(f.paper.intakeCalls[1].body)).toBe(first);
+    const paid = (await cartById(db, cart.id))!;
+    expect(JSON.stringify(paperIntakeBody(paid, await giftsOf(db, cart.id)))).toBe(first);
+  });
+
+  it("a discounted cart tells Paper the code and each unit's share, and still adds up to the payment", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10: { code: "SAVE10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 } } });
+    const total = 3329 + 1000 + 358 + 3329 + 650;
+    const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], total, { discountCodes: ["SAVE10"] });
+    f.stripe.pay(sessionId);
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "complete" });
+    const { body } = f.paper.intakeCalls[0];
+    expect(body.discount).toEqual({ code: "SAVE10", cents: 740 });
+    expect(body.units.map((u) => [u.priceCents, u.discountCents, u.taxCents])).toEqual([[3699, 370, 358], [3699, 370, 0]]);
+    expect(body.payment.paidCents).toBe(total);
+    // the code is now counted in our own ledger
+    expect((await db.query("select code, cents, status from builder_multi_redemptions")).rows).toEqual([{ code: "SAVE10", cents: 740, status: "used" }]);
+    expect(f.mail.sent[0].mail.text).toContain("Discount (SAVE10): -$7.40");
+    expect(f.paidEvents[0]).toMatchObject({ properties: { has_discount_code: true, discounts: 7.4, revenue: total / 100 } });
+  });
+
+  it("a piñata refunded BEFORE the cart reached Paper is still sent (the order must not change) and cancelled there at once", async () => {
+    const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
+    f.stripe.pay(sessionId);
+    f.paper.mode = "down";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    const [, second] = await giftsOf(db, cart.id);
+    later(RETRY_GAP_MS + 1000);
+    expect(await refundGift(db, second.id, { actor: "Kelsey", reason: "buyer changed their mind" })).toMatchObject({ ok: true, done: true });
+    expect(f.stripe.refunds.map((r) => r.amount)).toEqual([4349]);
+    expect(f.paper.cancelCalls).toEqual([]); // nothing at Paper to cancel yet
+
+    f.paper.mode = "ok";
+    expect(await settleCart(db, cart.id)).toMatchObject({ complete: true });
+    expect(f.paper.intakeCalls.at(-1)!.body.units).toHaveLength(2);
+    expect(f.paper.cancelCalls).toEqual(["MA-1001-2"]);
+    expect(f.paper.unit("MA-1001", "MA-1001-2").status).toBe("cancelled");
+    expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("scheduled");
+    expect(await statuses(cart.id)).toEqual(["created", "canceled"]);
+  });
+
+  it("…and if Paper can't cancel it then, the cart is put in front of a person", async () => {
+    const { cart, sessionId } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
+    f.stripe.pay(sessionId);
+    f.paper.mode = "down";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    const [, second] = await giftsOf(db, cart.id);
+    later(RETRY_GAP_MS + 1000);
+    await refundGift(db, second.id, { actor: "Kelsey", reason: "buyer changed their mind" });
+    f.paper.mode = "ok";
+    f.paper.cancelDown = true;
+    await settleCart(db, cart.id);
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/MA-1001-2 was refunded before the order reached Paper, and Paper could not cancel it/);
+  });
+
+  it("every piñata refunded before Paper ever got the cart: nothing is sent at all", async () => {
     const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
     f.stripe.pay(sessionId);
-    f.shopify.script("MA-1001-1", ...Array(MAX_AUTO_ATTEMPTS).fill("refuse"));
-    let last = await handleStripeEvent(db, completed(sessionId, cart.id));
-    for (let i = 1; i < MAX_AUTO_ATTEMPTS; i++) last = await handleStripeEvent(db, completed(sessionId, cart.id));
-    // out of automatic tries: Stripe is told "done" (no endless redelivery); a person takes over
-    expect(last).toEqual({ status: 200, outcome: "incomplete, needs staff" });
-    expect(await settleCart(db, cart.id)).toEqual({ complete: false, retryLater: false, created: 0 });
-    expect(f.shopify.createCalls).toHaveLength(MAX_AUTO_ATTEMPTS);
-    expect(await settleCart(db, cart.id, { force: true })).toMatchObject({ complete: true, created: 1 });
-    expect(f.shopify.orders).toHaveLength(1);
+    f.paper.mode = "down";
+    await handleStripeEvent(db, completed(sessionId, cart.id));
+    later(RETRY_GAP_MS + 1000);
+    await refundGift(db, (await giftsOf(db, cart.id))[0].id, { actor: "Kelsey", reason: "duplicate order" });
+    f.paper.mode = "ok";
+    const calls = f.paper.intakeCalls.length;
+    expect(await settleCart(db, cart.id)).toMatchObject({ complete: true });
+    expect(f.paper.intakeCalls).toHaveLength(calls);
+    expect(f.paper.orders.size).toBe(0);
+    expect(await statuses(cart.id)).toEqual(["canceled"]);
   });
 
-  it("a payment that doesn't match the cart's total is marked paid, flagged, and makes NO orders", async () => {
+  it("a payment that doesn't match the cart's total is marked paid, flagged, and sends NOTHING", async () => {
     const { cart, sessionId } = await atStripe();
     f.stripe.pay(sessionId, { amount_total: FIVE_TOTAL - 500 });
-    const r = await handleStripeEvent(db, completed(sessionId, cart.id));
-    expect(r).toEqual({ status: 200, outcome: "paid, needs review" });
+    expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "paid, needs review" });
     const after = (await cartById(db, cart.id))!;
     expect(after.status).toBe("paid");
     expect(after.needs_review).toMatch(/took 24349 cents but the cart total is 24849/);
     await settleCart(db, cart.id, { force: true });
     await sweep(db);
-    expect(f.shopify.createCalls).toHaveLength(0);
+    expect(f.paper.intakeCalls).toHaveLength(0);
     expect(f.mail.sent).toHaveLength(0);
+    expect(f.paidEvents).toHaveLength(0);
   });
 
   it("events that aren't about our carts are acknowledged and ignored", async () => {
-    const { cart, sessionId } = await atStripe();
+    const { cart } = await atStripe();
     // another app's Checkout on the same Stripe account
     expect(await handleStripeEvent(db, event("checkout.session.completed", { id: "cs_other", client_reference_id: "org_123", payment_status: "paid" }))).toEqual({ status: 200, outcome: "not ours" });
     expect(await handleStripeEvent(db, event("checkout.session.completed", { id: "cs_other", client_reference_id: null }))).toEqual({ status: 200, outcome: "not ours" });
@@ -301,35 +437,34 @@ describe("payment → one Shopify order per piñata", () => {
     f.stripe.pay(other.id, { client_reference_id: cart.id });
     expect(await handleStripeEvent(db, event("checkout.session.completed", { id: other.id, client_reference_id: cart.id }))).toEqual({ status: 200, outcome: "not ours" });
     expect((await cartById(db, cart.id))!.status).toBe("awaiting_payment");
-    expect(f.shopify.createCalls).toHaveLength(0);
-    expect(sessionId).toBeTruthy();
+    expect(f.paper.intakeCalls).toHaveLength(0);
   });
 
-  it("the page expiring closes the cart; paying a cart we had marked expired still gets its orders", async () => {
+  it("the page expiring closes the cart; if money ever arrives on a cart we had marked expired, it is honoured", async () => {
     const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
     expect(await handleStripeEvent(db, event("checkout.session.expired", { id: sessionId, client_reference_id: cart.id }))).toEqual({ status: 200, outcome: "expired" });
     expect((await cartById(db, cart.id))!.status).toBe("expired");
-    // (can't happen at Stripe once expired — but if money ever arrives, it is honoured)
     f.stripe.pay(sessionId);
     expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "complete" });
-    expect(f.shopify.orders).toHaveLength(1);
+    expect(f.paper.orders.size).toBe(1);
   });
 
   it("no webhook at all: the buyer's confirmation page finds the payment and finishes the cart", async () => {
-    const { cart, sessionId, token } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
+    const { sessionId, token } = await atStripe([FIVE[0], FIVE[1]], 5087 + 4349);
     expect((await cartStatus(db, token, { nudge: true }))!.status).toBe("awaiting_payment");
     f.stripe.pay(sessionId);
     // a plain read doesn't act
     expect((await cartStatus(db, token, { nudge: false }))!.status).toBe("awaiting_payment");
     const seen = (await cartStatus(db, token, { nudge: true }))!;
     expect(seen.status).toBe("paid");
-    expect(seen.gifts.map((g) => g.orderName)).toEqual(["#201801", "#201802"]);
+    expect(seen.gifts.map((g) => [g.placed, g.shipDay, g.trackingNumber])).toEqual([[true, "2026-12-13", null], [true, "2026-12-15", null]]);
     expect(seen.gifts[0]).toMatchObject({ name: "Sam Rivera", where: "Austin, TX", taxCents: 388, totalCents: 5087, carrier: "FedEx" });
     expect(seen.totalCents).toBe(9436);
     expect(seen.payUrl).toBeNull();
+    // what the buyer's page is given holds no street address and nothing internal
+    expect(JSON.stringify(seen)).not.toMatch(/100 Example St|paper_|pi_test|mc_/);
     expect(await cartStatus(db, "x".repeat(32), { nudge: true })).toBeNull();
     expect(await cartStatus(db, "bad token", { nudge: true })).toBeNull();
-    expect(cart.id).toBeTruthy();
   });
 
   it("no webhook and no visit: the sweep finds the payment", async () => {
@@ -339,47 +474,52 @@ describe("payment → one Shopify order per piñata", () => {
     later(11 * 60_000);
     expect(await sweep(db)).toMatchObject({ checked: 1, settled: 1 });
     expect((await cartById(db, cart.id))!.status).toBe("paid");
-    expect(f.shopify.orders).toHaveLength(1);
+    expect(f.paper.orders.size).toBe(1);
   });
 
-  it("the sweep retries unfinished paid carts and deletes week-old unpaid ones (and only those)", async () => {
+  it("the sweep deletes week-old unpaid carts (and only those), with their recipients and held codes", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10: { code: "SAVE10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 } } });
     const paid = await atStripe([FIVE[0]], 5087);
-    const abandoned = await atStripe([FIVE[1]], 4349);
+    const abandoned = await atStripe([FIVE[1]], 3699 - 370 + 650, { discountCodes: ["SAVE10"] });
     f.stripe.pay(paid.sessionId);
-    f.shopify.script("MA-1001-1", "refuse");
     await handleStripeEvent(db, completed(paid.sessionId, paid.cart.id));
-    expect(await sweep(db)).toMatchObject({ settled: 1, incomplete: 0, purged: 0 });
     later(8 * 24 * 60 * 60_000);
     expect(await sweep(db)).toMatchObject({ purged: 1 });
     expect(await cartById(db, abandoned.cart.id)).toBeNull();
     expect((await db.query("select 1 from builder_multi_gifts where cart_id = $1", [abandoned.cart.id])).rows).toHaveLength(0);
+    expect((await db.query("select 1 from builder_multi_redemptions")).rows).toHaveLength(0);
     expect((await cartById(db, paid.cart.id))!.status).toBe("paid");
     expect(await giftsOf(db, paid.cart.id)).toHaveLength(1);
   });
 
   it("the receipt: a refusal is retried with a new key, a lost send with the same key; never two receipts", async () => {
-    const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
+    const { cart, sessionId, token } = await atStripe([FIVE[0]], 5087);
     f.stripe.pay(sessionId);
     f.mail.fail = "refuse";
     expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 500, outcome: "incomplete, retry" });
-    expect(f.shopify.orders).toHaveLength(1); // the order doesn't wait on the email
+    expect(f.paper.orders.size).toBe(1); // the order doesn't wait on the email
     expect((await cartById(db, cart.id))!.receipt_status).toBe("failed");
     f.mail.fail = null;
+    // the buyer's page polling right away doesn't burn the tries…
+    for (let i = 0; i < 8; i++) await cartStatus(db, token, { nudge: true });
+    expect((await cartById(db, cart.id))!.receipt_attempts).toBe(1);
+    later(RETRY_GAP_MS + 1000);
     expect(await settleCart(db, cart.id)).toMatchObject({ complete: true });
     expect(f.mail.sent.map((s) => s.key)).toEqual([`ma-receipt-${cart.id}-r2`]);
     await settleCart(db, cart.id);
     expect(f.mail.sent).toHaveLength(1);
   });
 
-  it("the tax record failing never blocks orders; it is retried and reported", async () => {
+  it("the tax record failing never blocks the order; it is retried and reported", async () => {
     const { cart, sessionId } = await atStripe([FIVE[0]], 5087);
     f.stripe.pay(sessionId);
     f.stripe.failTaxTxn = true;
     expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 500, outcome: "incomplete, retry" });
-    expect(f.shopify.orders).toHaveLength(1);
-    const g = (await giftsOf(db, cart.id))[0];
-    expect(g).toMatchObject({ tax_txn_status: "failed", tax_txn_error: "tax down" });
+    expect(f.paper.orders.size).toBe(1);
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tax_txn_status: "failed", tax_txn_error: "tax down" });
+    expect((await staffCart(db, cart.id))!.attention).toBe("tax record missing");
     f.stripe.failTaxTxn = false;
+    later(RETRY_GAP_MS + 1000);
     expect(await settleCart(db, cart.id)).toMatchObject({ complete: true });
     expect(f.stripe.taxTxns).toHaveLength(1);
   });
@@ -392,7 +532,8 @@ describe("payment → one Shopify order per piñata", () => {
     const g = await giftsOf(db, cart.id);
     expect(cartProgress(c, g)).toEqual({ complete: true, retryLater: false });
     expect(cartProgress({ ...c, receipt_status: "failed", receipt_attempts: MAX_AUTO_ATTEMPTS }, g)).toEqual({ complete: false, retryLater: false });
-    expect(cartProgress(c, [{ ...g[0], shopify_status: "unknown" }])).toEqual({ complete: false, retryLater: true });
+    expect(cartProgress(c, [{ ...g[0], order_status: "failed", order_attempts: 3 }])).toEqual({ complete: false, retryLater: true });
+    expect(cartProgress(c, [{ ...g[0], order_status: "failed", order_attempts: MAX_PAPER_ATTEMPTS }])).toEqual({ complete: false, retryLater: false });
   });
 
   it("a dispute, and a refund made in Stripe's own dashboard, put the cart in front of a person", async () => {
@@ -401,7 +542,7 @@ describe("payment → one Shopify order per piñata", () => {
     await handleStripeEvent(db, completed(sessionId, cart.id));
     const pi = (await cartById(db, cart.id))!.stripe_payment_intent;
     expect(await handleStripeEvent(db, event("charge.refunded", { id: "ch_1", payment_intent: pi, amount_refunded: 1000 }))).toEqual({ status: 200, outcome: "refund outside staff page" });
-    expect((await cartById(db, cart.id))!.needs_review).toMatch(/refund was made in Stripe directly/);
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/refund was made in Stripe directly; Paper was not told/);
     expect(await handleStripeEvent(db, event("charge.dispute.created", { id: "dp_1", payment_intent: pi }))).toEqual({ status: 200, outcome: "dispute" });
     expect(await handleStripeEvent(db, event("charge.refunded", { id: "ch_9", payment_intent: "pi_someone_else", amount_refunded: 5 }))).toEqual({ status: 200, outcome: "not ours" });
   });

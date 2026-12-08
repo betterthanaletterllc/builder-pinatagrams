@@ -1,0 +1,270 @@
+import type { Db } from "./db";
+import { paper, type PaperIntakeBody } from "./paper";
+import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
+import { flagForReview, giftsOf, logEvent, nowIso } from "./store";
+import type { CartRow, GiftRow } from "./types";
+
+/**
+ * deliverPaidCart — the ONE step that hands a paid cart to whoever makes
+ * and ships it. Everything before it (pricing, tax, payment) and after it
+ * (receipt, tax record, refunds) is the same whatever sits behind it.
+ *
+ *   paper    WIRED IN. The cart goes to Paper Next as one order with a unit
+ *            per piñata (channel `builder-multi`). No Shopify order exists.
+ *            This is what every cart the app creates uses.
+ *
+ *   shopify  NOT WIRED IN. One already-paid Shopify order per piñata — the
+ *            first design, built and tested before the owner chose Paper
+ *            (2026-12-08). Nothing in the app creates a cart on this route;
+ *            it is kept, with its tests, so it could be switched on later.
+ *
+ * Rules both keep: nothing is delivered for a cart that isn't paid (the
+ * caller checks); it can be called again at any time, by several servers
+ * at once, and a piñata is never handed over twice.
+ */
+
+/** How long a try with no known outcome is left alone before the next. */
+export const UNKNOWN_WAIT_MS = 10 * 60_000;
+/** Automatic tries before a step is left for a person. */
+export const MAX_AUTO_ATTEMPTS = 6;
+/** A step that just failed is not tried again automatically for this long:
+ *  the buyer's confirmation page asks every few seconds, and a two-minute
+ *  outage must not use up every automatic try. (A staff retry ignores it.) */
+export const RETRY_GAP_MS = 3 * 60_000;
+/** Paper being unreachable is the one failure that fixes itself, and
+ *  sending again is always safe (same key, same order): keep trying far
+ *  longer — Stripe's redeliveries for three days, then the daily sweep.
+ *  A REFUSAL jumps straight to this limit. */
+export const MAX_PAPER_ATTEMPTS = 30;
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 500);
+
+export type DeliverOpts = { force: boolean; deadline: number };
+
+/** Returns how many piñatas were handed over by this call. */
+export async function deliverPaidCart(db: Db, cart: CartRow, opts: DeliverOpts): Promise<number> {
+  return cart.fulfillment === "shopify" ? deliverAsShopifyOrders(db, cart, opts) : deliverToPaper(db, cart, opts);
+}
+
+/* --- Paper Next (wired in) --------------------------------------------------- */
+
+/** The order as Paper takes it — built ONLY from what was saved at payment,
+ *  so every try sends the same bytes (Paper refuses a changed body under
+ *  the same Idempotency-Key). Every piñata is in it, always. */
+export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBody {
+  return {
+    channel: "builder-multi",
+    reference: cart.ref,
+    placedAt: new Date(cart.paid_at ?? cart.created_at).toISOString(),
+    buyer: { name: cart.buyer_name || cart.buyer_email, email: cart.buyer_email },
+    payment: {
+      provider: "stripe",
+      paymentIntentId: cart.stripe_payment_intent ?? "",
+      paidCents: cart.paid_cents ?? cart.total_cents,
+      currency: "usd",
+    },
+    discount: cart.discount_cents > 0 ? { code: cart.discount_codes, cents: cart.discount_cents } : null,
+    units: gifts.flatMap((g) => (g.order_input.kind === "paper" ? [g.order_input.unit] : [])),
+  };
+}
+
+/** A minute or two: Paper answers a repeat of the same key with the same
+ *  order, so a lost answer needs no long quarantine — only enough to keep
+ *  two servers from posting at the same instant. */
+const PAPER_CLAIM_MS = 2 * 60_000;
+
+async function deliverToPaper(db: Db, cart: CartRow, opts: DeliverOpts): Promise<number> {
+  const gifts = await giftsOf(db, cart.id);
+  const open = gifts.filter((g) => g.order_status !== "created" && g.order_status !== "canceled");
+  if (open.length === 0) return 0;
+  // Every piñata was refunded before the cart ever reached Paper: there is
+  // nothing to make, so nothing is sent.
+  if (gifts.every((g) => g.refund_status !== "none")) {
+    await db.query(
+      `update builder_multi_gifts set order_status = 'canceled', updated_at = $2
+        where cart_id = $1 and order_status not in ('created', 'canceled')`,
+      [cart.id, nowIso()],
+    );
+    return 0;
+  }
+  if (!opts.force && open.some((g) => g.order_attempts >= MAX_PAPER_ATTEMPTS)) return 0;
+
+  const now = nowIso();
+  const claim = await db.query<{ id: string }>(
+    `update builder_multi_gifts
+        set order_status = 'creating', order_attempts = order_attempts + 1, order_claimed_at = $2, updated_at = $2
+      where cart_id = $1
+        and (order_status = 'pending'
+             or (order_status in ('failed', 'unknown')
+                 and ($5::boolean or order_claimed_at is null or order_claimed_at < $4::timestamptz))
+             or (order_status = 'creating' and order_claimed_at < $3::timestamptz))
+      returning id`,
+    [cart.id, now, new Date(Date.now() - PAPER_CLAIM_MS).toISOString(),
+      new Date(Date.now() - RETRY_GAP_MS).toISOString(), opts.force],
+  );
+  if (claim.rows.length === 0) return 0; // another server is sending it
+
+  const settle = (status: "failed", error: string, giveUp = false) =>
+    db.query(
+      `update builder_multi_gifts
+          set order_status = $2, order_error = $3, updated_at = $4,
+              order_attempts = case when $5::boolean then greatest(order_attempts, $6::int) else order_attempts end
+        where cart_id = $1 and order_status = 'creating'`,
+      [cart.id, status, error, nowIso(), giveUp, MAX_PAPER_ATTEMPTS],
+    );
+
+  let result;
+  try {
+    result = await paper().intake(paperIntakeBody(cart, gifts), cart.id);
+  } catch (e) {
+    await settle("failed", errText(e));
+    return 0;
+  }
+  if (!result.ok) {
+    // Refused = Paper read it and said no: sending the same thing again
+    // can't help, so automatic tries stop and a person reads the reason.
+    await settle("failed", result.error, result.refused);
+    await logEvent(db, {
+      cartId: cart.id, actor: "system", action: result.refused ? "paper_refused" : "paper_unreachable",
+      detail: { error: result.error },
+    });
+    console.error(`multi: Paper ${result.refused ? "refused" : "didn't take"} ${cart.ref}: ${result.error}`);
+    return 0;
+  }
+
+  let made = 0;
+  for (const u of result.units) {
+    const r = await db.query<{ id: string }>(
+      `update builder_multi_gifts
+          set order_status = 'created', order_id = $3, ship_day = $4, order_error = null, updated_at = $5
+        where cart_id = $1 and ref = $2 and order_status = 'creating'
+        returning id`,
+      [cart.id, u.unitRef, u.paperUnitId, u.shipDay, nowIso()],
+    );
+    made += r.rows.length;
+  }
+  // A unit we sent that Paper didn't answer for: never assume it's there.
+  await settle("failed", "Paper took the order but didn't return this piñata");
+  await db.query(`update builder_multi_carts set paper_order_id = $2, updated_at = $3 where id = $1`, [
+    cart.id,
+    result.orderId,
+    nowIso(),
+  ]);
+  await logEvent(db, {
+    cartId: cart.id, actor: "system", action: "sent_to_paper",
+    detail: { orderId: result.orderId, units: result.units.length },
+  });
+
+  // A piñata refunded BEFORE the cart reached Paper was still sent (the
+  // order must be the same on every try) — take it back out now.
+  // (Read again: a refund may have begun between the first read and the claim.)
+  for (const g of (await giftsOf(db, cart.id)).filter((x) => x.refund_status !== "none" && x.order_status === "created")) {
+    const c = await paper().cancelUnit(cart.ref, g.ref).catch((e) => ({ ok: false as const, tooLate: false, error: errText(e) }));
+    if (c.ok) {
+      await db.query(`update builder_multi_gifts set order_status = 'canceled', updated_at = $2 where id = $1`, [
+        g.id,
+        nowIso(),
+      ]);
+    } else {
+      const why = `${g.ref} was refunded before the order reached Paper, and Paper could not cancel it (${c.error}) — cancel it in Paper by hand`;
+      await flagForReview(db, cart.id, why);
+      await logEvent(db, { cartId: cart.id, giftId: g.id, actor: "system", action: "needs_review", detail: { why } });
+    }
+  }
+  return made;
+}
+
+/* --- Shopify orders (NOT wired in) ------------------------------------------- */
+
+async function deliverAsShopifyOrders(db: Db, cart: CartRow, opts: DeliverOpts): Promise<number> {
+  let made = 0;
+  for (const g of await giftsOf(db, cart.id)) {
+    if (Date.now() > opts.deadline) break;
+    if (g.order_status === "created") continue;
+    if (await createShopifyOrder(db, cart, g, opts.force)) made++;
+  }
+  return made;
+}
+
+/**
+ * Create (or find) the Shopify order for one piñata. true = it now has one.
+ * Shopify has no "same key, same order" promise for order creation, so a
+ * try whose outcome is unknown (a timeout, a crash) waits ten minutes, then
+ * looks for an order carrying this piñata's tag before creating anything.
+ */
+async function createShopifyOrder(db: Db, cart: CartRow, gift: GiftRow, force: boolean): Promise<boolean> {
+  if (gift.order_input.kind !== "shopify") return false;
+  const st = gift.order_status;
+  if (st === "created") return true;
+  if (st === "canceled" || gift.refund_status !== "none") return false;
+  const claimedAt = gift.order_claimed_at ? new Date(gift.order_claimed_at).getTime() : 0;
+  // Someone is on it, or its last try has no known outcome yet: wait.
+  if ((st === "creating" || st === "unknown") && Date.now() - claimedAt < UNKNOWN_WAIT_MS) return false;
+  if (st === "failed" && !force && (gift.order_attempts >= MAX_AUTO_ATTEMPTS || Date.now() - claimedAt < RETRY_GAP_MS)) {
+    return false;
+  }
+
+  const now = nowIso();
+  const claim = await db.query<{ id: string }>(
+    `update builder_multi_gifts
+        set order_status = 'creating', order_attempts = order_attempts + 1,
+            order_claimed_at = $2, updated_at = $2
+      where id = $1 and order_status = $3 and order_attempts = $4 and refund_status = 'none'
+      returning id`,
+    [gift.id, now, st, gift.order_attempts],
+  );
+  if (!claim.rows[0]) return false; // another server took it
+
+  const set = (status: string, extra: Record<string, unknown> = {}) =>
+    db.query(
+      `update builder_multi_gifts
+          set order_status = $2, order_error = $3, order_id = coalesce($4, order_id),
+              order_name = coalesce($5, order_name), updated_at = $6
+        where id = $1 and order_status = 'creating'`,
+      [gift.id, status, extra.error ?? null, extra.orderId ?? null, extra.orderName ?? null, nowIso()],
+    );
+
+  const port = shopifyOrders();
+  try {
+    // Not the first try: Shopify may already hold this piñata's order.
+    if (gift.order_attempts > 0) {
+      const found = await port.findByTag(gift.ref);
+      if (found) {
+        await set("created", { orderId: found.id, orderName: found.name });
+        await logEvent(db, {
+          cartId: cart.id, giftId: gift.id, actor: "system", action: "order_found",
+          detail: { order: found.name },
+        });
+        return true;
+      }
+    }
+    const out = await port.createOrder(
+      orderCreateVariables(
+        gift.order_input.order,
+        { email: cart.buyer_email, name: cart.buyer_name },
+        { paymentIntent: cart.stripe_payment_intent!, livemode: cart.livemode === true },
+      ),
+    );
+    if (out.ok) {
+      await set("created", { orderId: out.order.id, orderName: out.order.name });
+      await logEvent(db, {
+        cartId: cart.id, giftId: gift.id, actor: "system", action: "order_created",
+        detail: { order: out.order.name },
+      });
+      return true;
+    }
+    await set(out.definite ? "failed" : "unknown", { error: out.error });
+    await logEvent(db, {
+      cartId: cart.id, giftId: gift.id, actor: "system",
+      action: out.definite ? "order_refused" : "order_unknown",
+      detail: { error: out.error },
+    });
+    console.error(`multi: order for ${gift.ref} ${out.definite ? "refused" : "unknown"}: ${out.error}`);
+    return false;
+  } catch (e) {
+    // The lookup failed, or something threw mid-way: outcome unknown.
+    await set("unknown", { error: errText(e) }).catch(() => {});
+    console.error(`multi: order for ${gift.ref} unknown: ${errText(e)}`);
+    return false;
+  }
+}

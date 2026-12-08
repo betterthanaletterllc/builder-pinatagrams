@@ -1,32 +1,30 @@
+import { createHash } from "node:crypto";
+import { POSTHOG_HOST, POSTHOG_KEY } from "../analytics-config";
 import type { Db } from "./db";
+import { deliverPaidCart, MAX_AUTO_ATTEMPTS, MAX_PAPER_ATTEMPTS, RETRY_GAP_MS, UNKNOWN_WAIT_MS } from "./deliver";
 import { mail, receiptEmail } from "./receipt";
-import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
 import { cartById, flagForReview, giftsOf, logEvent, nowIso } from "./store";
 import { stripe, type StripeSession } from "./stripe";
 import type { CartRow, GiftRow } from "./types";
 
 /**
- * After the money is in: record the payment, then finish the cart —
- * the buyer's receipt, one Shopify order per piñata, and the tax record.
+ * After the money is in: record the payment, then finish the cart — the
+ * buyer's receipt, the hand-over to fulfillment (deliverPaidCart: Paper
+ * Next), the tax record, and the paid-order analytics event.
  *
  * Everything here can be run again at any time, by anything (the Stripe
  * webhook, Stripe re-sending it, the buyer's confirmation page, the daily
  * sweep, a staff "retry"), and by two servers at once. Each step first
- * CLAIMS its row with one guarded update; only the claimer acts. So:
+ * CLAIMS its rows with one guarded update; only the claimer acts. So:
  *
- *   - if order 3 of 5 fails, a retry creates only what is missing;
- *   - a piñata never gets two orders: a retry of an attempt whose outcome
- *     is unknown (a timeout, a crash) waits ten minutes, then asks Shopify
- *     for an order carrying that piñata's tag before it creates anything;
- *   - nothing is created in Shopify for a cart that isn't paid.
+ *   - Paper being down after a payment loses nothing: the cart stays "paid,
+ *     not delivered", is retried automatically, and shows on the staff page;
+ *   - a piñata is never handed over twice (Paper answers a repeat of the
+ *     cart's key with the order it already made);
+ *   - nothing is delivered for a cart that isn't paid.
  */
 
-/** How long an attempt with an unknown outcome is left alone before a
- *  retry may look for its order. Shopify's order search can lag a new
- *  order by up to a minute; ten is deliberate slack. */
-export const UNKNOWN_WAIT_MS = 10 * 60_000;
-/** Automatic tries per step before it is left for a person. */
-export const MAX_AUTO_ATTEMPTS = 6;
+export { MAX_AUTO_ATTEMPTS, MAX_PAPER_ATTEMPTS, RETRY_GAP_MS, UNKNOWN_WAIT_MS };
 /** Leave time to answer before the platform's 60-second limit. */
 const DEFAULT_BUDGET_MS = 40_000;
 
@@ -83,6 +81,11 @@ export async function recordPayment(
     const again = await cartById(db, cart.id);
     return again ? { cart: again, proceed: !again.needs_review } : null;
   }
+  // The codes on this cart are now really used: count them.
+  await db.query(`update builder_multi_redemptions set status = 'used', at = $2 where cart_id = $1`, [
+    paid.id,
+    nowIso(),
+  ]);
   await logEvent(db, {
     cartId: paid.id,
     actor: "stripe",
@@ -142,10 +145,13 @@ async function sendReceipt(db: Db, cart: CartRow, gifts: GiftRow[], force: boole
         set receipt_status = 'sending', receipt_attempts = receipt_attempts + 1,
             receipt_claimed_at = $2, updated_at = $2
       where id = $1 and status = 'paid'
-        and ((receipt_status in ('none', 'failed') and (receipt_attempts < $4::int or $5::boolean))
+        and ((receipt_status = 'none' and (receipt_attempts < $4::int or $5::boolean))
+             or (receipt_status = 'failed'
+                 and ($5::boolean or (receipt_attempts < $4::int
+                                      and (receipt_claimed_at is null or receipt_claimed_at < $6::timestamptz))))
              or (receipt_status = 'sending' and receipt_claimed_at < $3::timestamptz))
       returning *`,
-    [cart.id, now, stale, MAX_AUTO_ATTEMPTS, force],
+    [cart.id, now, stale, MAX_AUTO_ATTEMPTS, force, new Date(Date.now() - RETRY_GAP_MS).toISOString()],
   );
   const mine = claim.rows[0];
   if (!mine) return;
@@ -177,90 +183,17 @@ async function sendReceipt(db: Db, cart: CartRow, gifts: GiftRow[], force: boole
   }
 }
 
-/** Create (or find) the Shopify order for one piñata. true = it now has one. */
-async function createOrderFor(db: Db, cart: CartRow, gift: GiftRow, force: boolean): Promise<boolean> {
-  const st = gift.shopify_status;
-  if (st === "created") return true;
-  if (st === "canceled" || gift.refund_status !== "none") return false;
-  const claimedAt = gift.shopify_claimed_at ? new Date(gift.shopify_claimed_at).getTime() : 0;
-  // Someone is on it, or its last try has no known outcome yet: wait.
-  if ((st === "creating" || st === "unknown") && Date.now() - claimedAt < UNKNOWN_WAIT_MS) return false;
-  if (st === "failed" && gift.shopify_attempts >= MAX_AUTO_ATTEMPTS && !force) return false;
-
-  const now = nowIso();
-  const claim = await db.query<{ id: string }>(
-    `update builder_multi_gifts
-        set shopify_status = 'creating', shopify_attempts = shopify_attempts + 1,
-            shopify_claimed_at = $2, updated_at = $2
-      where id = $1 and shopify_status = $3 and shopify_attempts = $4 and refund_status = 'none'
-      returning id`,
-    [gift.id, now, st, gift.shopify_attempts],
-  );
-  if (!claim.rows[0]) return false; // another server took it
-
-  const set = (status: string, extra: Record<string, unknown> = {}) =>
-    db.query(
-      `update builder_multi_gifts
-          set shopify_status = $2, shopify_error = $3, shopify_order_id = coalesce($4, shopify_order_id),
-              shopify_order_name = coalesce($5, shopify_order_name), updated_at = $6
-        where id = $1 and shopify_status = 'creating'`,
-      [gift.id, status, extra.error ?? null, extra.orderId ?? null, extra.orderName ?? null, nowIso()],
-    );
-
-  const port = shopifyOrders();
-  try {
-    // Not the first try: Shopify may already hold this piñata's order.
-    if (gift.shopify_attempts > 0) {
-      const found = await port.findByTag(gift.ref);
-      if (found) {
-        await set("created", { orderId: found.id, orderName: found.name });
-        await logEvent(db, {
-          cartId: cart.id, giftId: gift.id, actor: "system", action: "order_found",
-          detail: { order: found.name },
-        });
-        return true;
-      }
-    }
-    const out = await port.createOrder(
-      orderCreateVariables(
-        gift.order_input,
-        { email: cart.buyer_email, name: cart.buyer_name },
-        { paymentIntent: cart.stripe_payment_intent!, livemode: cart.livemode === true },
-      ),
-    );
-    if (out.ok) {
-      await set("created", { orderId: out.order.id, orderName: out.order.name });
-      await logEvent(db, {
-        cartId: cart.id, giftId: gift.id, actor: "system", action: "order_created",
-        detail: { order: out.order.name },
-      });
-      return true;
-    }
-    await set(out.definite ? "failed" : "unknown", { error: out.error });
-    await logEvent(db, {
-      cartId: cart.id, giftId: gift.id, actor: "system",
-      action: out.definite ? "order_refused" : "order_unknown",
-      detail: { error: out.error },
-    });
-    console.error(`multi: order for ${gift.ref} ${out.definite ? "refused" : "unknown"}: ${out.error}`);
-    return false;
-  } catch (e) {
-    // The lookup failed, or something threw mid-way: outcome unknown.
-    await set("unknown", { error: errText(e) }).catch(() => {});
-    console.error(`multi: order for ${gift.ref} unknown: ${errText(e)}`);
-    return false;
-  }
-}
-
 /** Tell Stripe Tax this piñata's tax was collected (once). */
 async function recordTax(db: Db, cart: CartRow, gift: GiftRow, force: boolean): Promise<void> {
   if (gift.tax_txn_status === "recorded" || gift.refund_status !== "none") return;
   if (gift.tax_txn_attempts >= MAX_AUTO_ATTEMPTS && !force) return;
   const claim = await db.query<{ id: string }>(
-    `update builder_multi_gifts set tax_txn_attempts = tax_txn_attempts + 1, updated_at = $2
+    `update builder_multi_gifts
+        set tax_txn_attempts = tax_txn_attempts + 1, tax_txn_claimed_at = $2, updated_at = $2
       where id = $1 and tax_txn_status in ('none', 'failed') and tax_txn_attempts = $3 and refund_status = 'none'
+        and ($5::boolean or tax_txn_claimed_at is null or tax_txn_claimed_at < $4::timestamptz)
       returning id`,
-    [gift.id, nowIso(), gift.tax_txn_attempts],
+    [gift.id, nowIso(), gift.tax_txn_attempts, new Date(Date.now() - RETRY_GAP_MS).toISOString(), force],
   );
   if (!claim.rows[0]) return;
   try {
@@ -268,7 +201,6 @@ async function recordTax(db: Db, cart: CartRow, gift: GiftRow, force: boolean): 
     const txn = await stripe().taxTransaction(gift.tax.calculationId, gift.ref, {
       cart_ref: cart.ref,
       gift_ref: gift.ref,
-      ...(gift.shopify_order_name ? { shopify_order: gift.shopify_order_name } : {}),
     });
     await db.query(
       `update builder_multi_gifts set tax_txn_status = 'recorded', tax_txn_id = $2, tax_txn_error = null, updated_at = $3
@@ -284,6 +216,98 @@ async function recordTax(db: Db, cart: CartRow, gift: GiftRow, force: boolean): 
   }
 }
 
+/**
+ * Tell analytics a cart was paid — what /api/webhooks/orders-paid reports
+ * for a paid Shopify order (PostHog `order_paid`, joined to the shopper's
+ * session), since these carts never become Shopify orders. Real payments
+ * on the production site only; sent once (and PostHog drops a repeat of
+ * the same id anyway). Nothing personal goes: counts, money, the
+ * storefront's own rails.
+ */
+export type PaidReporter = (event: Record<string, unknown>) => Promise<void>;
+let reporter: PaidReporter | null = null;
+export function setPaidReporterForTests(r: PaidReporter | null): void {
+  reporter = r;
+}
+
+export function paidEvent(cart: CartRow, gifts: GiftRow[]): Record<string, unknown> {
+  const a = cart.analytics ?? {};
+  const h = createHash("sha256").update(`order_paid:multi:${cart.id}`).digest("hex");
+  const placed = new Date(cart.paid_at ?? cart.created_at).getTime();
+  const dates = gifts.map((g) => Date.parse(`${g.delivery_date}T12:00:00-05:00`)).filter(Number.isFinite);
+  const tiers = a.tiers ?? [];
+  return {
+    api_key: POSTHOG_KEY,
+    event: "order_paid",
+    distinct_id: a.phDistinctId ?? `builder_multi_${cart.ref}`,
+    uuid: `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`,
+    timestamp: new Date(placed).toISOString(),
+    properties: {
+      revenue: cart.total_cents / 100,
+      currency: "USD",
+      subtotal: (cart.merch_cents + cart.shipping_cents - cart.discount_cents) / 100,
+      discounts: cart.discount_cents / 100,
+      has_discount_code: cart.discount_cents > 0,
+      units: gifts.length,
+      lines: gifts.length,
+      classic_units: tiers.filter((t) => t === "classic").length,
+      library_units: tiers.filter((t) => t === "library").length,
+      custom_units: tiers.filter((t) => t === "custom").length,
+      addon_lines: a.addonGifts ?? 0,
+      carrier: gifts[0]?.carrier ?? "fedex",
+      lead_time_days: dates.length ? Math.round((Math.min(...dates) - placed) / 86_400_000) : undefined,
+      store_host: cart.host,
+      flow_version: a.flow ?? "v2",
+      variant: a.variant,
+      // what sets these apart from Shopify-paid orders in every report
+      channel: "builder-multi",
+      recipients: gifts.length,
+      joined_to_session: Boolean(a.phDistinctId),
+      ...(a.phSessionId ? { $session_id: a.phSessionId } : {}),
+      $process_person_profile: Boolean(a.phDistinctId),
+    },
+  };
+}
+
+async function reportPaid(db: Db, cart: CartRow, gifts: GiftRow[]): Promise<void> {
+  if (cart.paid_event === "sent") return;
+  // One server reports; a report cut off mid-way is taken up again after
+  // ten minutes (and carries the same id, so it can't count twice).
+  const claim = await db.query<{ id: string }>(
+    `update builder_multi_carts set paid_event = 'sending', paid_event_at = $2, updated_at = $2
+      where id = $1 and (paid_event = 'none' or (paid_event = 'sending' and paid_event_at < $3::timestamptz))
+      returning id`,
+    [cart.id, nowIso(), new Date(Date.now() - UNKNOWN_WAIT_MS).toISOString()],
+  );
+  if (!claim.rows[0]) return;
+  const real = cart.livemode === true && process.env.VERCEL_ENV === "production";
+  try {
+    if (reporter) await reporter(paidEvent(cart, gifts));
+    else if (real) {
+      const res = await fetch(`${POSTHOG_HOST.replace(/\/$/, "")}/capture/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(paidEvent(cart, gifts)),
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) throw new Error(`PostHog answered ${res.status}`);
+    }
+    await db.query(`update builder_multi_carts set paid_event = 'sent', updated_at = $2 where id = $1`, [
+      cart.id,
+      nowIso(),
+    ]);
+  } catch (e) {
+    // Analytics never holds up an order; the next pass tries again.
+    await db
+      .query(`update builder_multi_carts set paid_event = 'none', updated_at = $2 where id = $1 and paid_event = 'sending'`, [
+        cart.id,
+        nowIso(),
+      ])
+      .catch(() => {});
+    console.error(`multi: paid event for ${cart.ref} failed: ${errText(e)}`);
+  }
+}
+
 /** Where a paid cart stands. Pure. */
 export function cartProgress(cart: CartRow, gifts: GiftRow[]): { complete: boolean; retryLater: boolean } {
   let complete = cart.receipt_status === "sent";
@@ -292,12 +316,17 @@ export function cartProgress(cart: CartRow, gifts: GiftRow[]): { complete: boole
     ((cart.receipt_status === "none" || cart.receipt_status === "failed") &&
       cart.receipt_attempts < MAX_AUTO_ATTEMPTS);
   for (const g of gifts) {
-    if (g.refund_status !== "none" || g.shopify_status === "canceled") continue;
-    if (g.shopify_status !== "created") {
+    if (g.order_status === "canceled") continue;
+    // A refunded piñata still has to reach Paper's books when the rest of
+    // its cart does (it is sent, then cancelled there) — until the whole
+    // cart is delivered it counts as unfinished.
+    const settled = g.order_status === "created" || (g.refund_status !== "none" && cart.fulfillment === "shopify");
+    if (!settled) {
       complete = false;
-      if (g.shopify_status !== "failed" || g.shopify_attempts < MAX_AUTO_ATTEMPTS) retryLater = true;
+      const cap = cart.fulfillment === "shopify" ? MAX_AUTO_ATTEMPTS : MAX_PAPER_ATTEMPTS;
+      if (g.order_status !== "failed" || g.order_attempts < cap) retryLater = true;
     }
-    if (g.tax_txn_status !== "recorded") {
+    if (g.refund_status === "none" && g.tax_txn_status !== "recorded") {
       complete = false;
       if (g.tax_txn_attempts < MAX_AUTO_ATTEMPTS) retryLater = true;
     }
@@ -307,8 +336,7 @@ export function cartProgress(cart: CartRow, gifts: GiftRow[]): { complete: boole
 
 /**
  * Finish a paid cart as far as it will go right now. Safe to call again.
- * `force` (a staff retry) ignores the automatic-try limit — never the
- * ten-minute wait on an attempt whose outcome is unknown.
+ * `force` (a staff retry) ignores the automatic-try limit.
  */
 export async function settleCart(
   db: Db,
@@ -325,21 +353,17 @@ export async function settleCart(
   let gifts = await giftsOf(db, cart.id);
 
   // The receipt first: it is the buyer's proof of payment, and it must not
-  // wait on Shopify.
+  // wait on anything else.
   if (cart.receipt_status !== "sent") await sendReceipt(db, cart, gifts, force);
 
-  let created = 0;
-  for (const g of gifts) {
-    if (Date.now() > deadline) break;
-    if (g.shopify_status === "created") continue;
-    if (await createOrderFor(db, cart, g, force)) created++;
-  }
+  const created = await deliverPaidCart(db, cart, { force, deadline });
 
   gifts = await giftsOf(db, cart.id);
   for (const g of gifts) {
     if (Date.now() > deadline) break;
     await recordTax(db, cart, g, force);
   }
+  await reportPaid(db, cart, gifts);
 
   cart = (await cartById(db, cart.id))!;
   gifts = await giftsOf(db, cart.id);

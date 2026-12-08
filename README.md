@@ -172,11 +172,37 @@ art upload to Blob is still a placeholder (`PENDING_RENDER_UPLOAD`).
    lands in Paper in the SAME release) + saved designs (Neon)
 6. betterthanaletter.com embed (iframe/postMessage)
 
+## Sending to several people in one order (OFF by default)
+
+Switch: `MULTI_ADDRESS_CHECKOUT=on`. Unset, none of this is reachable and the
+builder behaves exactly as before. The full write-up — what it does, what to
+set up, what to test before turning it on — is `docs/overnight/REPORT.md`.
+
+In one paragraph: a one-recipient order still goes through Shopify checkout,
+untouched. A cart with several recipients (`/send`) is priced per piñata from
+the same price source, taxed per delivery address by Stripe Tax, paid once on
+Stripe Checkout, then sent straight to Paper Next as ONE order with a unit per
+piñata (channel `builder-multi`) — no Shopify order exists for it. The builder
+sends the buyer's emails itself (receipt, one "shipped" per piñata, refund
+notice). Staff: `/staff/multi` (stuck carts, retry, refund one piñata).
+
+- Code: `src/lib/multi/` (start at `checkout.ts`, `settle.ts`, `deliver.ts`),
+  pages `src/app/send`, `src/app/staff/multi`, routes `src/app/api/multi`,
+  `src/app/api/webhooks/{stripe,paper}`, `src/app/api/cron/multi-sweep`.
+- Database: Postgres, `migrations/0001_multi_address.sql`, applied with
+  `npm run db:migrate` (reads `BUILDER_DATABASE_URL`).
+- Settings: listed, with what each is for, in `.env.example`.
+- Tests: `npm test` (58 source checks + the vitest suite in `tests/`, which
+  runs the real code against an in-process Postgres and fakes of Stripe,
+  Paper, the hub and the mailer — no network).
+
 ## Dev
 
 ```
 npm install
 npm run dev        # http://localhost:3006
+npm run typecheck
+npm test
 ```
 
 Needs the hub running for data: `cd ../admin && npm run dev` (port 3005), with

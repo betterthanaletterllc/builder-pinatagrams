@@ -9,9 +9,10 @@ import { Callout } from "@/v2/ui/feedback";
 import s from "../send.module.css";
 
 /**
- * The confirmation, kept fresh: while the payment is still arriving or an
- * order is still being set up, it asks again every few seconds (for a
- * couple of minutes), then leaves it to the receipt email.
+ * The confirmation, kept fresh: while the payment is still arriving or the
+ * order is still on its way to the workshop, it asks again every few
+ * seconds (for a couple of minutes), then leaves it to the emails. Later
+ * visits show each piñata's tracking link once it has shipped.
  */
 export default function Thanks({ token, initial }: { token: string; initial: PublicCart }) {
   const [cart, setCart] = useState(initial);
@@ -19,7 +20,7 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
   const polls = useRef(0);
 
   const paid = cart.status === "paid";
-  const settling = paid && cart.gifts.some((g) => !g.orderName && !g.refunded);
+  const settling = paid && cart.gifts.some((g) => !g.placed && !g.refunded);
   const waiting = cart.status === "awaiting_payment";
 
   // This browser's copy of the cart: once paid, the paid piñatas leave it,
@@ -62,7 +63,7 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
             <span className="ph-sensitive" data-ph-mask>
               {cart.email}
             </span>
-            , and you&apos;ll get a shipping email with tracking for each piñata. Order reference:{" "}
+            , and we&apos;ll email you a tracking link as each piñata ships. Order reference:{" "}
             <strong>{cart.ref}</strong>
           </p>
         </>
@@ -114,10 +115,19 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
             <p className={s.giftMeta}>
               {g.refunded ? (
                 <strong>Refunded</strong>
-              ) : g.orderName ? (
+              ) : g.trackingNumber ? (
                 <>
-                  Order <strong>{g.orderName}</strong>
+                  <strong>Shipped.</strong>{" "}
+                  {g.trackingUrl ? (
+                    <a href={g.trackingUrl} rel="noreferrer">
+                      Track it ({g.trackingNumber})
+                    </a>
+                  ) : (
+                    <>Tracking number {g.trackingNumber}</>
+                  )}
                 </>
+              ) : g.placed ? (
+                <strong>Order received — we&apos;re making it.</strong>
               ) : (
                 <span className={s.muted}>Setting up its order…</span>
               )}
@@ -130,6 +140,12 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
                 <dd>{r.cents === 0 ? "Free" : formatCents(r.cents)}</dd>
               </div>
             ))}
+            {g.discountCents > 0 && (
+              <div className={s.kv}>
+                <dt>{g.discountLabel || "Discount"}</dt>
+                <dd>−{formatCents(g.discountCents)}</dd>
+              </div>
+            )}
             <div className={s.kv}>
               <dt>{g.taxCents > 0 ? g.taxLabel || "Sales tax" : "Sales tax"}</dt>
               <dd>{g.taxCents > 0 ? formatCents(g.taxCents) : "None"}</dd>
@@ -152,6 +168,12 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
             <dt>Delivery</dt>
             <dd>{formatCents(cart.shippingCents)}</dd>
           </div>
+          {cart.discountCents > 0 && (
+            <div className={s.kv}>
+              <dt>Discount ({cart.discountCodes})</dt>
+              <dd>−{formatCents(cart.discountCents)}</dd>
+            </div>
+          )}
           <div className={s.kv}>
             <dt>Sales tax</dt>
             <dd>{formatCents(cart.taxCents)}</dd>
@@ -165,8 +187,8 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
 
       {paid && settling && polls.current >= 30 && (
         <p className={s.note}>
-          Some order numbers are still being set up. You don&apos;t need to do anything — your payment is recorded and
-          every piñata will ship.
+          Some piñatas are still being set up on our side. You don&apos;t need to do anything — your payment is
+          recorded and every piñata will ship.
         </p>
       )}
       {paid && (

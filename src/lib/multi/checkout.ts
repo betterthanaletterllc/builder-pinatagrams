@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { graphicTier } from "../flow";
 import {
   analyticsAttributes,
   customSkuFor,
@@ -9,25 +10,41 @@ import {
   variantTagFor,
 } from "../order-core";
 import { splitRecipientName } from "../shopify";
+import { artHash } from "./art-hash";
+import type { Fulfillment } from "./config";
 import type { Db } from "./db";
+import { cleanCodes, describeCodes, type GiftDiscount } from "./discount";
 import { giftsProblem, loadWorld, quoteCart, TaxUnavailable, type PricedGift, type World } from "./quote";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
 import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso } from "./store";
 import { stripe, type SessionInput } from "./stripe";
 import { freshGiftTax } from "./tax";
-import type { CartQuote, CartRow, FrozenOrder, GiftInput, GiftRow, GiftSummary, GiftTax } from "./types";
+import type {
+  CartAnalytics,
+  CartQuote,
+  CartRow,
+  FrozenInput,
+  FrozenOrder,
+  GiftInput,
+  GiftRow,
+  GiftSummary,
+  GiftTax,
+  PaperUnit,
+} from "./types";
 
 /**
  * "Pay": turn a several-recipient cart into ONE Stripe payment page.
  *
- * What happens, in order — and nothing is created in Shopify here:
- *   1. every gift is checked and priced again from the hub, and sales tax
- *      is asked from Stripe afresh, one calculation per piñata;
+ * What happens, in order — and nothing reaches Paper or Shopify here:
+ *   1. every gift is checked and priced again from the hub, discount codes
+ *      are asked from the hub again, and sales tax is asked from Stripe
+ *      afresh on the discounted prices, one calculation per piñata;
  *   2. the total must equal the total the buyer was looking at, or the
  *      answer is "the total changed" with the new one — never a surprise
  *      charge;
- *   3. the cart is saved with each piñata's Shopify order already decided
- *      (frozen), so what is created after payment is what was paid for;
+ *   3. the cart is saved with what fulfillment will be sent for each piñata
+ *      already decided (frozen), so what is made after payment is what was
+ *      paid for;
  *   4. Stripe makes the payment page for exactly that total.
  *
  * Pressing Pay twice, a retry after a timeout, or two tabs: the browser
@@ -48,6 +65,8 @@ export type StartInput = {
   expectedTotalCents: number;
   /** The confirmation token of an unpaid cart this one replaces. */
   replacesToken?: string | null;
+  /** Discount codes as typed (at most two are used). */
+  discountCodes?: unknown;
   analytics?: unknown;
   reqHost: string;
   /** https://builder.pinatagrams.com — where Stripe sends the buyer back. */
@@ -64,7 +83,7 @@ const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 
 /** What makes two carts "the same cart" for a retry of the same key. */
-export function contentHash(gifts: GiftInput[], email: string): string {
+export function contentHash(gifts: GiftInput[], email: string, codes: string[] = []): string {
   const g = (x: GiftInput) => [
     x.id,
     x.styleId,
@@ -81,7 +100,7 @@ export function contentHash(gifts: GiftInput[], email: string): string {
     [x.address?.name, x.address?.address1, x.address?.address2, x.address?.city, x.address?.province, x.address?.zip],
   ];
   return createHash("sha256")
-    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g)]))
+    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g), codes]))
     .digest("hex");
 }
 
@@ -92,14 +111,15 @@ function shortName(name: string): string {
   return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
 }
 
-/** The payment page's lines: one per piñata, then one for all sales tax. */
+/** The payment page's lines: one per piñata (what it costs after any
+ *  discount), then one for all sales tax. */
 export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["items"] {
   const items: SessionInput["items"] = gifts.map((g) => ({
     name: `Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`.slice(0, 200),
     description: `${g.summary.title} · arrives ${g.summary.arrives} · ${
       g.carrier === "usps" ? "USPS First Class" : "FedEx"
-    }`.slice(0, 400),
-    cents: g.merch_cents + g.shipping_cents,
+    }${g.discount_cents > 0 ? ` · ${g.summary.discountLabel || "discount"} applied` : ""}`.slice(0, 400),
+    cents: g.merch_cents + g.shipping_cents - g.discount_cents,
   }));
   if (cart.tax_cents > 0) {
     items.push({
@@ -111,10 +131,61 @@ export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["ite
   return items;
 }
 
-/** One gift's Shopify order, decided now. */
+/** One gift as Paper Next takes it: only the contract's fields. */
+export function paperUnit(o: {
+  gift: PricedGift;
+  tax: GiftTax;
+  off: GiftDiscount;
+  world: World;
+  giftRef: string;
+  artSha256: string | null;
+}): PaperUnit {
+  const { gift, tax, off } = o;
+  const l = gift.line;
+  const a = l.address;
+  return {
+    unitRef: o.giftRef,
+    sku: customSkuFor(l.styleId),
+    bodyStyle: l.styleId,
+    fillings: [l.filling],
+    addOns: l.addons.map((x) => x.label),
+    art: { frontUrl: l.frontGraphic, hash: l.frontGraphicSha256 || o.artSha256 },
+    message: l.message,
+    recipient: {
+      name: a.name,
+      address1: a.address1,
+      ...(a.address2 ? { address2: a.address2 } : {}),
+      city: a.city,
+      state: a.province,
+      zip: a.zip,
+      country: "US",
+      ...(a.phone ? { phone: a.phone } : {}),
+    },
+    requestedDate: l.deliveryDate,
+    carrier: gift.carrier,
+    // The same titles Shopify orders carry: Paper reads the speed off them.
+    shippingTitle: shippingTitle({
+      carrier: gift.carrier,
+      guaranteeCents: o.world.ctx.guaranteeCents,
+      guaranteedUnits: l.guaranteed ? 1 : 0,
+      freeShip: gift.shippingCents > 0 && off.shippingCents === gift.shippingCents,
+    }),
+    // before the discount; discountCents says what came off
+    priceCents: gift.merchCents,
+    shippingCents: gift.shippingCents,
+    taxCents: tax.taxCents,
+    discountCents: off.totalCents,
+  };
+}
+
+/** One gift's Shopify order, decided now. (The Shopify route — an unused
+ *  second implementation; see lib/multi/deliver.) Prices are AFTER the
+ *  discount: the order then adds up to what Stripe charged. */
 export function frozenOrder(o: {
   gift: PricedGift;
   tax: GiftTax;
+  off: GiftDiscount;
+  codes: string[];
   world: World;
   variants: Map<string, VariantInfo>;
   reqHost: string;
@@ -125,11 +196,12 @@ export function frozenOrder(o: {
   count: number;
   analytics: unknown;
 }): FrozenOrder {
-  const { gift, tax, world } = o;
+  const { gift, tax, off, world } = o;
   const { ctx } = world;
   const l = gift.line;
   const a = l.address;
   const variantTag = variantTagFor(ctx.variant, o.reqHost);
+  const shipNet = gift.shippingCents - off.shippingCents;
   const pinata = o.variants.get(customSkuFor(l.styleId))!;
   return {
     // "builder" keeps these orders in the builder's channel everywhere tags
@@ -148,6 +220,7 @@ export function frozenOrder(o: {
       // NOTE (Paper prints the note as the message when a line has none).
       { key: "_groupRef", value: o.cartRef },
       { key: "_groupPiece", value: `${o.position} of ${o.count}` },
+      ...(off.totalCents > 0 ? [{ key: "_discountCodes", value: o.codes.join(", ") }] : []),
     ],
     shippingAddress: {
       ...splitRecipientName(a.name),
@@ -163,7 +236,7 @@ export function frozenOrder(o: {
       {
         variantId: pinata.id,
         quantity: 1,
-        cents: gift.unitCents,
+        cents: gift.unitCents - (off.lines[0] ?? 0),
         requiresShipping: pinata.requiresShipping,
         // Exactly the properties a single-recipient order's line carries.
         properties: lineAttributes(l, { uspsOffered: ctx.uspsOffered, carrier: gift.carrier }).map(
@@ -176,7 +249,7 @@ export function frozenOrder(o: {
         return {
           variantId: v.id,
           quantity: 1,
-          cents: addon.priceCents,
+          cents: addon.priceCents - (off.lines[i + 1] ?? 0),
           requiresShipping: v.requiresShipping,
           properties: [],
           taxLines: tax.lines[i + 1].taxLines,
@@ -188,12 +261,12 @@ export function frozenOrder(o: {
         carrier: gift.carrier,
         guaranteeCents: ctx.guaranteeCents,
         guaranteedUnits: l.guaranteed ? 1 : 0,
-        freeShip: false,
+        freeShip: gift.shippingCents > 0 && shipNet === 0,
       }),
-      cents: gift.shippingCents,
+      cents: shipNet,
       taxLines: tax.shipping.taxLines,
     },
-    totalCents: gift.merchCents + gift.shippingCents + tax.taxCents,
+    totalCents: gift.merchCents + gift.shippingCents - off.totalCents + tax.taxCents,
   };
 }
 
@@ -292,7 +365,17 @@ async function retire(db: Db, token: string): Promise<StartResult | null> {
   return null;
 }
 
-export async function startMultiCheckout(db: Db, input: StartInput): Promise<StartResult> {
+/**
+ * `opts.fulfillment` is where the cart goes after payment. Every caller in
+ * the app uses the default, Paper Next; "shopify" exists for the unused
+ * second implementation and its tests (lib/multi/deliver).
+ */
+export async function startMultiCheckout(
+  db: Db,
+  input: StartInput,
+  opts: { fulfillment?: Fulfillment } = {},
+): Promise<StartResult> {
+  const fulfillment: Fulfillment = opts.fulfillment ?? "paper";
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 120) : "";
   if (!email || !EMAIL_RE.test(email)) {
     return fail(400, "email", "Enter your email — your receipt and shipping updates go there.");
@@ -305,19 +388,23 @@ export async function startMultiCheckout(db: Db, input: StartInput): Promise<Sta
   if (!Number.isInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0) {
     return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
   }
+  const codes = cleanCodes(input.discountCodes);
 
-  const hash = contentHash(input.gifts, email);
+  const hash = contentHash(input.gifts, email, codes);
   const seen = await cartByClientKey(db, input.clientKey);
   if (seen) return resume(db, seen, hash, input.origin);
 
   const world = await loadWorld(input.reqHost, input.previewVariant);
   if ("error" in world) return fail(world.status, "unavailable", world.error);
 
+  // The codes, asked from the hub NOW — never the cart page's preview.
+  const described = await describeCodes(codes, { db, email });
+
   let result: Awaited<ReturnType<typeof quoteCart>>;
   try {
     // Tax asked afresh, one calculation per piñata (each is recorded once,
-    // after payment).
-    result = await quoteCart(input.gifts, world, freshGiftTax);
+    // after payment), on the prices after the discount.
+    result = await quoteCart(input.gifts, world, freshGiftTax, { sent: codes, described });
   } catch (e) {
     if (!(e instanceof TaxUnavailable)) throw e;
     console.error(`multi: tax unavailable at checkout: ${e.message}`);
@@ -332,20 +419,39 @@ export async function startMultiCheckout(db: Db, input: StartInput): Promise<Sta
   }
   const priced = result.priced as PricedGift[];
   const taxes = result.taxes as GiftTax[];
+  const offs = result.discounts;
+  const usedCodes = quote.codes.filter((c) => c.cents > 0);
 
-  // Every piñata and add-on must attach to its Shopify product BEFORE any
-  // money moves: an order Paper can't read must never be paid for.
-  const addonSkus = [...new Set(priced.flatMap((g) => g.line.addons.map((a) => a.sku).filter((s): s is string => !!s)))];
-  const variants = await shopifyOrders().variantsBySku(addonSkus);
-  if (!variants) {
-    return fail(502, "store_unreachable", "Checkout couldn't reach our store just now — nothing was charged. Please try again in a minute.");
-  }
-  for (const g of priced) {
-    const missing =
-      !variants.has(customSkuFor(g.line.styleId)) || g.line.addons.some((a) => !a.sku || !variants.has(a.sku));
-    if (missing) {
-      console.error(`multi: no Shopify variant for ${customSkuFor(g.line.styleId)} or one of its add-ons`);
-      return fail(502, "style_unavailable", `Checkout is temporarily unavailable for the ${g.line.styleName} piñata — try again in a minute.`);
+  // Everything fulfillment will need must be in hand BEFORE any money moves:
+  // an order that can't be made must never be paid for.
+  let variants = new Map<string, VariantInfo>();
+  const hashes = new Map<string, string>();
+  if (fulfillment === "shopify") {
+    const addonSkus = [...new Set(priced.flatMap((g) => g.line.addons.map((a) => a.sku).filter((s): s is string => !!s)))];
+    const found = await shopifyOrders().variantsBySku(addonSkus);
+    if (!found) {
+      return fail(502, "store_unreachable", "Checkout couldn't reach our store just now — nothing was charged. Please try again in a minute.");
+    }
+    variants = found;
+    for (const g of priced) {
+      const missing =
+        !variants.has(customSkuFor(g.line.styleId)) || g.line.addons.some((a) => !a.sku || !variants.has(a.sku));
+      if (missing) {
+        console.error(`multi: no Shopify variant for ${customSkuFor(g.line.styleId)} or one of its add-ons`);
+        return fail(502, "style_unavailable", `Checkout is temporarily unavailable for the ${g.line.styleName} piñata — try again in a minute.`);
+      }
+    }
+  } else {
+    // Paper takes every print file with its fingerprint. Library designs
+    // have none yet: work it out from the file itself (lib/multi/art-hash).
+    const need = [...new Set(priced.filter((g) => !g.line.frontGraphicSha256).map((g) => g.line.frontGraphic))];
+    for (const url of need) {
+      const sha = await artHash(db, url);
+      if (!sha) {
+        console.error("multi: couldn't fingerprint a library design's print file");
+        return fail(502, "art_unavailable", "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.");
+      }
+      hashes.set(url, sha);
     }
   }
 
@@ -359,44 +465,79 @@ export async function startMultiCheckout(db: Db, input: StartInput): Promise<Sta
   const cartId = newId("mc");
   const token = newToken();
   const now = nowIso();
+  const ids = Object.fromEntries(analyticsAttributes(input.analytics).map((a) => [a.key, a.value]));
+  const analytics: CartAnalytics = {
+    ...(ids._phDistinctId ? { phDistinctId: ids._phDistinctId } : {}),
+    ...(ids._phSessionId ? { phSessionId: ids._phSessionId } : {}),
+    flow: input.flow,
+    variant: world.ctx.variant.name,
+    tiers: input.gifts.map((g) => graphicTier(g.graphic) ?? "library"),
+    addonGifts: priced.filter((g) => g.line.addons.length > 0).length,
+  };
+  const discountLabel = usedCodes.length ? `Discount (${usedCodes.map((c) => c.code).join(", ")})` : "";
   try {
     await db.tx(async (tx) => {
       await tx.query(
         `insert into builder_multi_carts
-           (id, ref, token, client_key, content_hash, status, host, buyer_email,
-            merch_cents, shipping_cents, tax_cents, total_cents, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, 'awaiting_payment', $6, $7, $8, $9, $10, $11, $12, $12)`,
-        [cartId, cartRef, token, input.clientKey, hash, input.reqHost || "unknown-host", email,
-          quote.merchCents, quote.shippingCents, quote.taxCents, quote.totalCents, now],
+           (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
+            merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
+            analytics, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16)`,
+        [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
+          quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];
         const tax = taxes[i];
+        const off = offs[i];
         const giftRef = `${cartRef}-${i + 1}`;
-        const order = frozenOrder({
-          gift, tax, world, variants,
-          reqHost: input.reqHost,
-          flow: input.flow,
-          cartRef, giftRef,
-          position: i + 1,
-          count: priced.length,
-          analytics: input.analytics,
-        });
+        const frozen: FrozenInput =
+          fulfillment === "shopify"
+            ? {
+                kind: "shopify",
+                order: frozenOrder({
+                  gift, tax, off, world, variants,
+                  codes: usedCodes.map((c) => c.code),
+                  reqHost: input.reqHost,
+                  flow: input.flow,
+                  cartRef, giftRef,
+                  position: i + 1,
+                  count: priced.length,
+                  analytics: input.analytics,
+                }),
+              }
+            : {
+                kind: "paper",
+                unit: paperUnit({ gift, tax, off, world, giftRef, artSha256: hashes.get(gift.line.frontGraphic) ?? null }),
+              };
         const summary: GiftSummary = {
           title: gift.line.title,
           arrives: gift.arrives,
           rows: gift.rows,
+          discountLabel: off.totalCents > 0 ? discountLabel : "",
           taxLabel: tax.label,
           message: gift.line.message,
         };
         await tx.query(
           `insert into builder_multi_gifts
              (id, cart_id, position, ref, recipient, summary, carrier, delivery_date,
-              merch_cents, shipping_cents, tax_cents, total_cents, tax, order_input, created_at, updated_at)
-           values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $15)`,
+              merch_cents, shipping_cents, discount_cents, tax_cents, total_cents, tax, order_input,
+              created_at, updated_at)
+           values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14::jsonb, $15::jsonb, $16, $16)`,
           [newId("mg"), cartId, i + 1, giftRef, JSON.stringify(gift.line.address), JSON.stringify(summary),
-            gift.carrier, gift.line.deliveryDate, gift.merchCents, gift.shippingCents, tax.taxCents,
-            order.totalCents, JSON.stringify(tax), JSON.stringify(order), now],
+            gift.carrier, gift.line.deliveryDate, gift.merchCents, gift.shippingCents, off.totalCents,
+            tax.taxCents, gift.merchCents + gift.shippingCents - off.totalCents + tax.taxCents,
+            JSON.stringify(tax), JSON.stringify(frozen), now],
+        );
+      }
+      // The builder's own record of code uses: held while the page is open,
+      // counted once paid (Shopify's counters never see this cart).
+      for (const c of usedCodes) {
+        await tx.query(
+          `insert into builder_multi_redemptions (code, cart_id, buyer_email, cents, status, at)
+           values ($1, $2, $3, $4, 'held', $5)`,
+          [c.code, cartId, email.toLowerCase(), c.cents, now],
         );
       }
     });
@@ -410,7 +551,13 @@ export async function startMultiCheckout(db: Db, input: StartInput): Promise<Sta
     cartId,
     actor: "buyer",
     action: "checkout_started",
-    detail: { gifts: priced.length, totalCents: quote.totalCents, taxCents: quote.taxCents },
+    detail: {
+      gifts: priced.length,
+      totalCents: quote.totalCents,
+      taxCents: quote.taxCents,
+      discountCents: quote.discountCents,
+      codes: usedCodes.map((c) => c.code),
+    },
   });
   const cart = (await cartByClientKey(db, input.clientKey))!;
   return openSession(db, cart, input.origin);

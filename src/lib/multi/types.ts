@@ -7,8 +7,9 @@ import type { DeliveryAddress, GraphicChoice } from "../flow";
  *   cart — everything the buyer pays for at once (one Stripe payment);
  *   gift — ONE piñata going to ONE person on ONE day by ONE carrier, with
  *          its own message. Two piñatas for the same person are two gifts.
- *          After payment each gift becomes exactly one Shopify order, so
- *          nothing ever has to be split.
+ *          After payment each gift is one unit in Paper Next (or, on the
+ *          Shopify route, one Shopify order), so nothing ever has to be
+ *          split.
  */
 
 /** The most piñatas one several-recipient cart takes. Bigger sends belong
@@ -49,6 +50,9 @@ export type GiftTax = {
   notCollecting: boolean;
 };
 
+/** A discount code as the cart shows it: what it took off, or why not. */
+export type CodeLine = { code: string; cents: number; note: string };
+
 /** A gift, priced. `problems` non-empty = it can't be bought as it stands. */
 export type GiftQuote = {
   id: string;
@@ -60,6 +64,8 @@ export type GiftQuote = {
   rows: PriceRow[];
   merchCents: number;
   shippingCents: number;
+  /** What discount codes take off this gift (its piñata and its delivery). */
+  discountCents: number;
   /** null = not worked out (the gift has problems, or tax wasn't asked). */
   taxCents: number | null;
   taxLabel: string;
@@ -70,6 +76,9 @@ export type CartQuote = {
   gifts: GiftQuote[];
   merchCents: number;
   shippingCents: number;
+  discountCents: number;
+  /** One line per code sent: its saving, or why it doesn't apply. */
+  codes: CodeLine[];
   taxCents: number | null;
   totalCents: number | null;
   /** Every gift is buyable and every tax is known. */
@@ -85,6 +94,7 @@ export type CartRow = {
   token: string;
   client_key: string;
   content_hash: string;
+  fulfillment: "paper" | "shopify";
   status: CartStatus;
   needs_review: string | null;
   host: string;
@@ -92,6 +102,8 @@ export type CartRow = {
   buyer_name: string | null;
   merch_cents: number;
   shipping_cents: number;
+  discount_cents: number;
+  discount_codes: string;
   tax_cents: number;
   total_cents: number;
   stripe_session_id: string | null;
@@ -101,6 +113,10 @@ export type CartRow = {
   paid_cents: number | null;
   paid_at: Date | null;
   livemode: boolean | null;
+  paper_order_id: string | null;
+  analytics: CartAnalytics;
+  paid_event: "none" | "sending" | "sent";
+  paid_event_at: Date | string | null;
   receipt_status: "none" | "sending" | "sent" | "failed";
   receipt_attempts: number;
   receipt_claimed_at: Date | null;
@@ -110,11 +126,24 @@ export type CartRow = {
   updated_at: Date;
 };
 
+/** What the paid-order analytics event needs, saved with the cart. */
+export type CartAnalytics = {
+  phDistinctId?: string;
+  phSessionId?: string;
+  flow?: string;
+  variant?: string;
+  /** classic | library | custom, one per gift. */
+  tiers?: string[];
+  addonGifts?: number;
+};
+
 /** What the buyer saw for a gift — kept for the receipt and the pages. */
 export type GiftSummary = {
   title: string;
   arrives: string;
   rows: PriceRow[];
+  /** What codes took off this gift ("" label when nothing). */
+  discountLabel: string;
   taxLabel: string;
   message: string;
 };
@@ -130,18 +159,27 @@ export type GiftRow = {
   delivery_date: string; // YYYY-MM-DD
   merch_cents: number;
   shipping_cents: number;
+  discount_cents: number;
   tax_cents: number;
   total_cents: number;
   tax: GiftTax;
-  order_input: FrozenOrder;
-  shopify_status: ShopifyStatus;
-  shopify_attempts: number;
-  shopify_claimed_at: Date | null;
-  shopify_error: string | null;
-  shopify_order_id: string | null;
-  shopify_order_name: string | null;
+  order_input: FrozenInput;
+  order_status: ShopifyStatus;
+  order_attempts: number;
+  order_claimed_at: Date | null;
+  order_error: string | null;
+  order_id: string | null;
+  order_name: string | null;
+  ship_day: string | null;
+  tracking_carrier: string | null;
+  tracking_number: string | null;
+  tracking_url: string | null;
+  shipped_at: Date | null;
+  shipped_mail: "none" | "sending" | "sent" | "failed";
+  shipped_mail_at: Date | null;
   tax_txn_status: "none" | "recorded" | "failed";
   tax_txn_attempts: number;
+  tax_txn_claimed_at: Date | string | null;
   tax_txn_id: string | null;
   tax_txn_error: string | null;
   tax_reversal_id: string | null;
@@ -158,10 +196,43 @@ export type GiftRow = {
 };
 
 /**
- * One gift's Shopify order, decided at payment time and stored as-is: the
- * order that is created later (even days later, after a retry) is the one
- * the buyer paid for, whatever the catalog says by then.
+ * One piñata as Paper Next takes it (POST /api/intake/orders, the shape
+ * agreed in docs/overnight/HANDOFF.md). priceCents and shippingCents are
+ * BEFORE the discount; discountCents is what codes took off this unit.
  */
+export type PaperUnit = {
+  unitRef: string;
+  sku: string;
+  bodyStyle: string;
+  fillings: string[];
+  addOns: string[];
+  art: { frontUrl: string; hash: string | null };
+  message: string;
+  recipient: {
+    name: string;
+    address1: string;
+    address2?: string;
+    city: string;
+    state: string;
+    zip: string;
+    country: "US";
+    phone?: string;
+  };
+  requestedDate: string;
+  carrier: "usps" | "fedex";
+  shippingTitle: string;
+  priceCents: number;
+  shippingCents: number;
+  taxCents: number;
+  discountCents: number;
+};
+
+/** What fulfillment is sent for one gift, decided at payment time and
+ *  stored as-is: what is handed over later (even days later, after a retry)
+ *  is what the buyer paid for, whatever the catalog says by then. */
+export type FrozenInput = { kind: "paper"; unit: PaperUnit } | { kind: "shopify"; order: FrozenOrder };
+
+/** One gift's Shopify order (the Shopify route). */
 export type FrozenOrder = {
   tags: string[];
   customAttributes: { key: string; value: string }[];

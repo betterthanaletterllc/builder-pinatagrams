@@ -1,4 +1,3 @@
-import { shopifyCreds } from "../shopify";
 
 /**
  * The switch for several recipients in one cart, and what has to be set up
@@ -29,6 +28,8 @@ export const resendApiKey = () => env("RESEND_API_KEY");
 export const receiptFrom = () => env("MULTI_RECEIPT_FROM");
 export const receiptReplyTo = () => env("MULTI_RECEIPT_REPLY_TO");
 export const staffKey = () => env("MULTI_STAFF_KEY");
+/** Optional: who is emailed (once a day) when a paid cart needs a person. */
+export const alertEmail = () => env("MULTI_ALERT_EMAIL");
 
 /**
  * Stripe product tax codes. What a candy-filled piñata IS for sales tax
@@ -38,6 +39,20 @@ export const staffKey = () => env("MULTI_STAFF_KEY");
 export const taxCodeProduct = () => env("MULTI_TAX_CODE_PRODUCT") || "txcd_99999999";
 export const taxCodeShipping = () => env("MULTI_TAX_CODE_SHIPPING") || "txcd_92010001";
 
+/**
+ * Where a paid cart goes to be made and shipped: Paper Next, as its own
+ * channel (`builder-multi`) — the owner's decision of 2026-12-08. A second
+ * route (one paid Shopify order per piñata) exists in the code but is NOT
+ * wired in: nothing here can select it (see lib/multi/deliver).
+ */
+export type Fulfillment = "paper" | "shopify";
+
+/** Paper Next: where the intake lives, the secret that lets the builder
+ *  post to it, and the secret Paper signs its "shipped" notices with. */
+export const paperUrl = () => env("PAPER_INTAKE_URL").replace(/\/+$/, "");
+export const paperSecret = () => env("PAPER_INTAKE_SECRET");
+export const paperNotifySecret = () => env("PAPER_NOTIFY_SECRET");
+
 /** Each thing a several-recipient cart needs, by the NAME of its setting
  *  (never a value). Empty = ready. */
 export function multiMissing(): string[] {
@@ -45,7 +60,11 @@ export function multiMissing(): string[] {
   if (!databaseUrl()) missing.push("BUILDER_DATABASE_URL");
   if (!stripeSecretKey()) missing.push("STRIPE_SECRET_KEY");
   if (!stripeWebhookSecret()) missing.push("STRIPE_WEBHOOK_SECRET");
-  if (!shopifyCreds()) missing.push("SHOPIFY_SHOP / SHOPIFY_CLIENT_ID / SHOPIFY_CLIENT_SECRET");
+  if (!/^https:\/\//.test(paperUrl()) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(paperUrl())) {
+    missing.push("PAPER_INTAKE_URL");
+  }
+  if (!paperSecret()) missing.push("PAPER_INTAKE_SECRET");
+  if (!paperNotifySecret()) missing.push("PAPER_NOTIFY_SECRET");
   if (!resendApiKey()) missing.push("RESEND_API_KEY");
   if (!receiptFrom()) missing.push("MULTI_RECEIPT_FROM");
   return missing;

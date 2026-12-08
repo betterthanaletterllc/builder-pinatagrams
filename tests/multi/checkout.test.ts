@@ -3,9 +3,8 @@ import type { PGlite } from "@electric-sql/pglite";
 import { contentHash, startMultiCheckout, type StartInput } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
 import { giftsOf } from "@/lib/multi/store";
-import type { CartRow, GiftInput } from "@/lib/multi/types";
-import { ADDRESS_A, ADDRESS_B, CUSTOM_GRAPHIC, line, NOW, USPS_DATE } from "../helpers/fixtures";
-import { newWorld, runCheckout } from "../helpers/harness";
+import type { CartRow, GiftInput, GiftRow, PaperUnit } from "@/lib/multi/types";
+import { ADDRESS_A, ADDRESS_B, CUSTOM_GRAPHIC, LIBRARY_GRAPHIC, NOW, SHA_A, USPS_DATE } from "../helpers/fixtures";
 import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
 
 let db: Db;
@@ -49,10 +48,20 @@ const start = (over: Partial<StartInput> = {}) =>
     ...over,
   });
 
+/** What Paper will be sent for a gift. */
+const unit = (g: GiftRow): PaperUnit => {
+  if (g.order_input.kind !== "paper") throw new Error("expected the Paper route");
+  return g.order_input.unit;
+};
+const ledger = async () =>
+  (await db.query<{ code: string; buyer_email: string; cents: number; status: string }>(
+    "select code, buyer_email, cents, status from builder_multi_redemptions order by code",
+  )).rows;
+
 const carts = async () => (await db.query<CartRow>("select * from builder_multi_carts order by created_at, ref")).rows;
 
 describe("Pay", () => {
-  it("saves the cart, opens ONE Stripe page for exactly the total, and creates nothing in Shopify", async () => {
+  it("saves the cart, opens ONE Stripe page for exactly the total, and sends nothing to Paper or Shopify", async () => {
     const r = await start();
     if (!r.ok) throw new Error(r.error);
     expect(r.ref).toBe("MA-1001");
@@ -65,6 +74,8 @@ describe("Pay", () => {
       shipping_cents: 1650,
       tax_cents: 388,
       total_cents: TWO_TOTAL,
+      discount_cents: 0,
+      fulfillment: "paper",
       host: HOST,
     });
     const session = [...f.stripe.sessions.values()][0];
@@ -78,10 +89,11 @@ describe("Pay", () => {
     expect(session.input.email).toBe("buyer@example.com");
     // an hour, not Stripe's default day
     expect(session.input.expiresAt).toBe(NOW.getTime() / 1000 + 3600);
+    expect(f.paper.intakeCalls).toHaveLength(0);
     expect(f.shopify.createCalls).toHaveLength(0);
     expect(f.mail.sent).toHaveLength(0);
     const gifts = await giftsOf(db, cart.id);
-    expect(gifts.map((g) => [g.ref, g.carrier, g.delivery_date, g.total_cents, g.shopify_status])).toEqual([
+    expect(gifts.map((g) => [g.ref, g.carrier, g.delivery_date, g.total_cents, g.order_status])).toEqual([
       ["MA-1001-1", "fedex", "2026-12-15", 5087, "pending"],
       ["MA-1001-2", "usps", "2026-12-17", 4349, "pending"],
     ]);
@@ -148,14 +160,17 @@ describe("Pay", () => {
     expect(f.stripe.sessions.size).toBe(0);
   });
 
-  it("takes no payment when the store can't be reached or a product is missing", async () => {
-    f.shopify.unreachable = true;
-    expect(await start()).toMatchObject({ ok: false, status: 502, code: "store_unreachable" });
-    f.shopify.unreachable = false;
-    const r = await start({ gifts: [gift({ id: "s", styleId: "standard", addons: ["double-candy"] })], expectedTotalCents: 1 });
-    // (wrong total is caught first; with the right one the add-on resolves)
-    expect(r).toMatchObject({ code: "total_changed" });
+  it("takes no payment when a design's print file can't be fingerprinted for Paper", async () => {
+    f.hub.artDown = true;
+    expect(await start()).toMatchObject({ ok: false, status: 502, code: "art_unavailable" });
     expect(await carts()).toHaveLength(0);
+    expect(f.stripe.sessions.size).toBe(0);
+  });
+
+  it("does not need Shopify at all", async () => {
+    f.shopify.unreachable = true;
+    expect((await start()).ok).toBe(true);
+    expect(f.hub.shopifyCalls).toHaveLength(0);
   });
 
   it("a changed cart closes the page it replaces before opening a new one", async () => {
@@ -210,89 +225,176 @@ describe("Pay", () => {
   });
 });
 
-describe("the Shopify order decided at payment time", () => {
-  it("carries EXACTLY the line properties a single-recipient order carries", async () => {
-    // The same three piñatas, once through today's checkout (one address,
-    // one draft order) and once as gifts.
-    const picks = [
-      { id: "p1", addons: ["double-candy"], carrier: "fedex" as const },
-      { id: "p2", graphic: CUSTOM_GRAPHIC, styleId: "pink-uni", filling: "Dog Treats", carrier: "fedex" as const },
-      { id: "p3", message: "", carrier: "fedex" as const },
-    ];
-    const single = await runCheckout(newWorld({ variant: "version-b" }), { lines: picks.map((p) => line(p)) }, { host: HOST });
-    const draft = single.draftInputs[0] as {
-      lineItems: { variantId: string; customAttributes?: { key: string; value: string }[]; priceOverride: { amount: string } }[];
-      shippingLine: { title: string };
-      tags: string[];
-      customAttributes: { key: string; value: string }[];
-    };
-    f = await install({ variant: "version-b" });
-    const gifts = picks.map((p) => gift(p));
-    const { quoteCart, loadWorld } = await import("@/lib/multi/quote");
-    const { freshGiftTax } = await import("@/lib/multi/tax");
-    const w = await loadWorld(HOST, null);
-    if ("error" in w) throw new Error();
-    const q = await quoteCart(gifts, w, freshGiftTax);
-    const r = await start({ gifts, expectedTotalCents: q.quote.totalCents! });
-    if (!r.ok) throw new Error(r.error);
-    const [cart] = await carts();
-    const rows = await giftsOf(db, cart.id);
-    const draftPinatas = draft.lineItems.filter((l) => l.customAttributes);
-    rows.forEach((g, i) => {
-      const mine = g.order_input.lineItems[0];
-      expect(mine.properties.map((p) => ({ key: p.name, value: p.value }))).toEqual(draftPinatas[i].customAttributes);
-      expect(mine.variantId).toBe(draftPinatas[i].variantId);
-      expect((mine.cents / 100).toFixed(2)).toBe(draftPinatas[i].priceOverride.amount);
-      expect(g.order_input.shippingLine.title).toBe(draft.shippingLine.title);
-    });
-    // the order-level rails, minus the draft-only nonce, plus the group reference
-    expect(rows[0].order_input.customAttributes).toEqual([
-      ...draft.customAttributes.filter((a) => a.key !== "_builderNonce"),
-      { key: "_groupRef", value: "MA-1001" },
-      { key: "_groupPiece", value: "1 of 3" },
-    ]);
-    expect(rows[0].order_input.tags).toEqual([...draft.tags, "multi-address", "MA-1001", "MA-1001-1"]);
-    // the add-on is its own line on its own piñata's order, with its own tax
-    expect(rows[0].order_input.lineItems).toHaveLength(2);
-    expect(rows[0].order_input.lineItems[1]).toMatchObject({ variantId: "gid://shopify/ProductVariant/2001", cents: 499, requiresShipping: false, properties: [] });
-    expect(rows[1].order_input.lineItems).toHaveLength(1);
-  });
-
-  it("adds up: lines + shipping + every tax line = the piñata's total = what Stripe charges for it", async () => {
+describe("what Paper will be sent, decided at payment time", () => {
+  it("one unit per piñata, with only the contract's fields", async () => {
     const r = await start({
-      gifts: [gift({ id: "a", addons: ["double-candy"] }), TWO[1]],
+      gifts: [
+        gift({ id: "a", addons: ["double-candy"], address: { ...ADDRESS_A, phone: "5125550100" } }),
+        TWO[1],
+      ],
       expectedTotalCents: 3699 + 499 + 1000 + (305 + 41 + 83) + 4349,
     });
     if (!r.ok) throw new Error(r.error);
     const [cart] = await carts();
-    let sum = 0;
-    for (const g of await giftsOf(db, cart.id)) {
-      const o = g.order_input;
-      const lines = o.lineItems.reduce((s, l) => s + l.cents * l.quantity, 0);
-      const tax = [...o.lineItems.flatMap((l) => l.taxLines), ...o.shippingLine.taxLines].reduce((s, t) => s + t.cents, 0);
-      expect(lines).toBe(g.merch_cents);
-      expect(o.shippingLine.cents).toBe(g.shipping_cents);
-      expect(tax).toBe(g.tax_cents);
-      expect(o.totalCents).toBe(lines + o.shippingLine.cents + tax);
-      expect(o.totalCents).toBe(g.total_cents);
-      sum += o.totalCents;
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(unit(a)).toEqual({
+      unitRef: "MA-1001-1",
+      sku: "CUSTOM-GOOGLY",
+      bodyStyle: "googly",
+      fillings: ["Candy"],
+      addOns: ["Double Candy"],
+      art: { frontUrl: LIBRARY_GRAPHIC.art, hash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+      message: "Happy birthday!\nFrom: Alex",
+      recipient: { name: "Sam Rivera", address1: "100 Example St", city: "Austin", state: "TX", zip: "78701", country: "US", phone: "5125550100" },
+      requestedDate: "2026-12-15",
+      carrier: "fedex",
+      shippingTitle: "Guaranteed delivery on your selected dates",
+      priceCents: 4198,
+      shippingCents: 1000,
+      taxCents: 429,
+      discountCents: 0,
+    });
+    expect(unit(b)).toMatchObject({
+      unitRef: "MA-1001-2",
+      addOns: [],
+      recipient: { name: "Grandma", address1: "22 Sample Ave", address2: "Apt 4", city: "Tulsa", state: "OK", zip: "74103", country: "US" },
+      requestedDate: "2026-12-17",
+      carrier: "usps",
+      shippingTitle: "USPS First Class — arrives around your selected dates",
+      priceCents: 3699,
+      shippingCents: 650,
+      taxCents: 0,
+    });
+    expect(unit(b).recipient).not.toHaveProperty("phone");
+    // each unit adds up to what the buyer pays for it
+    for (const g of [a, b]) {
+      const u = unit(g);
+      expect(u.priceCents + u.shippingCents + u.taxCents - u.discountCents).toBe(g.total_cents);
     }
-    expect(sum).toBe(cart.total_cents);
-    expect([...f.stripe.sessions.values()][0].amount_total).toBe(sum);
   });
 
-  it("ships to the recipient, by state code, with a one-word name as the last name", async () => {
+  it("a library design's print file is fingerprinted once (sha256 of the file itself) and remembered", async () => {
+    const { createHash } = await import("node:crypto");
     const r = await start();
-    if (!r.ok) throw new Error();
+    if (!r.ok) throw new Error(r.error);
     const [cart] = await carts();
     const [a, b] = await giftsOf(db, cart.id);
-    expect(a.order_input.shippingAddress).toEqual({
-      firstName: "Sam", lastName: "Rivera", address1: "100 Example St", address2: null,
-      city: "Austin", provinceCode: "TX", zip: "78701", countryCode: "US", phone: null,
-    });
-    expect(b.order_input.shippingAddress).toMatchObject({ lastName: "Grandma", address2: "Apt 4", provinceCode: "OK" });
-    expect(b.order_input.shippingAddress).not.toHaveProperty("firstName");
-    expect(a.order_input.shippingLine.title).toBe("Guaranteed delivery on your selected dates");
-    expect(b.order_input.shippingLine.title).toBe("USPS First Class — arrives around your selected dates");
+    const expected = createHash("sha256").update(`print file at ${LIBRARY_GRAPHIC.art}`).digest("hex");
+    expect(unit(a).art.hash).toBe(expected);
+    expect(unit(b).art.hash).toBe(expected);
+    expect(f.hub.artRequests).toEqual([LIBRARY_GRAPHIC.art]); // two piñatas, one download
+    await start({ gifts: [TWO[0]], expectedTotalCents: 5087 });
+    expect(f.hub.artRequests).toHaveLength(1); // remembered
+  });
+
+  it("a design made in the editor keeps the fingerprint it was saved with — nothing is downloaded", async () => {
+    // version-b: 3499 + 500 custom art + 1000; Texas tax 330 + 83
+    const r = await start({ gifts: [gift({ id: "c", graphic: CUSTOM_GRAPHIC, styleId: "pink-uni" })], expectedTotalCents: 3999 + 1000 + 413 });
+    if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+    const [cart] = await carts();
+    const [g] = await giftsOf(db, cart.id);
+    expect(unit(g).art).toEqual({ frontUrl: CUSTOM_GRAPHIC.art, hash: SHA_A });
+    expect(unit(g).sku).toBe("CUSTOM-PINK UNICORN");
+    expect(f.hub.artRequests).toHaveLength(0);
+  });
+});
+
+describe("discount codes at Pay", () => {
+  const SAVE10 = { code: "SAVE10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 };
+  const FREESHIP = { code: "FREESHIP", kind: "shipping", type: "fixed", value: 0, minSubtotalCents: 5000 };
+  // 10% of 7398 = 740 → 370 off each; Texas then taxes 3329 + 1000 → 275 + 83
+  const SAVE10_TOTAL = 3329 + 1000 + 358 + 3329 + 650;
+
+  it("a code is asked from the hub again at Pay, taken off before tax, and never sent to Stripe as a coupon", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10 } });
+    const r = await start({ discountCodes: [" save10 "], expectedTotalCents: SAVE10_TOTAL });
+    if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+    const [cart] = await carts();
+    expect(cart).toMatchObject({ merch_cents: 7398, shipping_cents: 1650, discount_cents: 740, discount_codes: "SAVE10", tax_cents: 358, total_cents: SAVE10_TOTAL });
+    const [a, b] = await giftsOf(db, cart.id);
+    expect([a.discount_cents, a.tax_cents, a.total_cents]).toEqual([370, 358, 4687]);
+    expect([b.discount_cents, b.tax_cents, b.total_cents]).toEqual([370, 0, 3979]);
+    expect(unit(a)).toMatchObject({ priceCents: 3699, shippingCents: 1000, taxCents: 358, discountCents: 370 });
+    // tax was asked on the discounted price
+    const calc = f.stripe.calcs.find((c) => c.id === a.tax.calculationId)!;
+    expect(calc.input.lines.map((l) => l.amount)).toEqual([3329]);
+    expect(calc.input.shipping.amount).toBe(1000);
+    // Stripe is simply charged less: plain line items that add up, no coupon
+    const session = [...f.stripe.sessions.values()][0];
+    expect(session.amount_total).toBe(SAVE10_TOTAL);
+    expect(session.input.items.map((i) => i.cents)).toEqual([4329, 3979, 358]);
+    expect(session.input.items[0].description).toContain("Discount (SAVE10) applied");
+    expect(JSON.stringify(session.input)).not.toMatch(/coupon|promotion/i);
+    expect(f.hub.hubRequests.filter((u) => u.includes("/api/public/discount?code=SAVE10"))).toHaveLength(1);
+    // our own ledger: held while the page is open
+    expect(await ledger()).toEqual([{ code: "SAVE10", buyer_email: "buyer@example.com", cents: 740, status: "held" }]);
+  });
+
+  it("free delivery covers every piñata's delivery; with an order code too, each is recorded with its own saving", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10, FREESHIP } });
+    // delivery free → Texas taxes 3329 only → 275
+    const total = 3329 + 275 + 3329;
+    const r = await start({ discountCodes: ["SAVE10", "FREESHIP"], expectedTotalCents: total });
+    if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+    const [cart] = await carts();
+    expect(cart).toMatchObject({ discount_cents: 740 + 1650, discount_codes: "SAVE10,FREESHIP", tax_cents: 275, total_cents: total });
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(unit(a)).toMatchObject({ shippingCents: 1000, discountCents: 1370, shippingTitle: "Guaranteed delivery on your selected dates — free shipping" });
+    expect(unit(b)).toMatchObject({ shippingCents: 650, discountCents: 1020 });
+    expect(await ledger()).toEqual([
+      { code: "FREESHIP", buyer_email: "buyer@example.com", cents: 1650, status: "held" },
+      { code: "SAVE10", buyer_email: "buyer@example.com", cents: 740, status: "held" },
+    ]);
+  });
+
+  it("a code that stopped being valid between the cart page and Pay is not charged for silently", async () => {
+    // the buyer saw the discounted total; the hub no longer knows the code
+    const r = await start({ discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL });
+    expect(r).toMatchObject({ ok: false, status: 409, code: "total_changed" });
+    if (r.ok) throw new Error();
+    expect(r.quote?.totalCents).toBe(TWO_TOTAL);
+    expect(r.quote?.codes).toEqual([{ code: "SAVE10", cents: 0, note: "That code isn't valid." }]);
+    expect(await carts()).toHaveLength(0);
+    expect(await ledger()).toEqual([]);
+  });
+
+  it("the hub can't be asked: the code gives nothing (full price), and says so — never a guess", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10 } });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", ((u: RequestInfo | URL, init?: RequestInit) =>
+      String(u).includes("/api/public/discount") ? Promise.resolve(new Response("{}", { status: 503 })) : real(u, init)) as typeof fetch);
+    const r = await start({ discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL });
+    expect(r).toMatchObject({ ok: false, status: 409, code: "total_changed" });
+    if (r.ok) throw new Error();
+    expect(r.quote?.codes[0]).toMatchObject({ code: "SAVE10", cents: 0 });
+    expect(r.quote?.codes[0].note).toMatch(/couldn't check/);
+  });
+
+  it("a code that changes the cart changes the key's cart: same key + different codes is refused", async () => {
+    f = await install({ variant: "version-b", discounts: { SAVE10 } });
+    const key = clientKey();
+    expect((await start({ clientKey: key })).ok).toBe(true);
+    expect(await start({ clientKey: key, discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL })).toMatchObject({ ok: false, code: "cart_changed" });
+    expect(contentHash(TWO, "buyer@example.com", ["SAVE10"])).not.toBe(contentHash(TWO, "buyer@example.com"));
+  });
+
+  it("a once-per-customer code is refused for an email that has already used it on a group order", async () => {
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true } } });
+    const first = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
+    if (!first.ok) throw new Error(`${first.code}: ${first.error}`);
+    // not counted until it is paid: an abandoned payment page uses nothing up
+    const { recordPayment } = await import("@/lib/multi/settle");
+    const [cart] = await carts();
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    expect(await ledger()).toEqual([{ code: "ONCE", buyer_email: "buyer@example.com", cents: 740, status: "used" }]);
+
+    const again = await start({ discountCodes: ["ONCE"], email: "Buyer@Example.com", expectedTotalCents: SAVE10_TOTAL });
+    expect(again).toMatchObject({ ok: false, code: "total_changed" });
+    if (again.ok) throw new Error();
+    expect(again.quote?.codes[0].note).toMatch(/once per customer/);
+    // someone else may still use it
+    const other = await start({ discountCodes: ["ONCE"], email: "someone.else@example.com", expectedTotalCents: SAVE10_TOTAL });
+    expect(other.ok).toBe(true);
   });
 });

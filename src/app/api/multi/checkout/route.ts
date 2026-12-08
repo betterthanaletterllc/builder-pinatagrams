@@ -13,8 +13,8 @@ export const maxDuration = 60;
 /**
  * "Pay" on a several-recipient cart: checks and prices everything again,
  * saves the cart, and answers with the Stripe payment page to go to
- * (lib/multi/checkout has the full story). Nothing is created in Shopify
- * until Stripe says the payment succeeded.
+ * (lib/multi/checkout has the full story). Nothing is sent to Paper until
+ * Stripe says the payment succeeded.
  *
  * Off (404) unless MULTI_ADDRESS_CHECKOUT is on and fully set up.
  */
@@ -39,6 +39,7 @@ export async function POST(req: Request) {
       clientKey: String(body?.clientKey ?? ""),
       expectedTotalCents: Number(body?.expectedTotalCents),
       replacesToken: typeof body?.replacesToken === "string" ? body.replacesToken : null,
+      discountCodes: body?.discountCodes,
       analytics: body?.analytics,
       ...requestInfo(req, body?.previewVariant),
     });

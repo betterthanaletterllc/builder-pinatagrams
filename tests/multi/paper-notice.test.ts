@@ -1,0 +1,211 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { PGlite } from "@electric-sql/pglite";
+import { startMultiCheckout } from "@/lib/multi/checkout";
+import type { Db } from "@/lib/multi/db";
+import { signPaperNotice, verifyPaperNotice } from "@/lib/multi/paper";
+import { handlePaperNotice } from "@/lib/multi/paper-notice";
+import { refundGift } from "@/lib/multi/refund";
+import { recordPayment, settleCart } from "@/lib/multi/settle";
+import { staffCart } from "@/lib/multi/staff-view";
+import { cartStatus } from "@/lib/multi/status";
+import { cartById, giftsOf } from "@/lib/multi/store";
+import { sweep } from "@/lib/multi/sweep";
+import type { CartRow } from "@/lib/multi/types";
+import { ADDRESS_B, NOW } from "../helpers/fixtures";
+import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
+
+/**
+ * "A unit shipped", from Paper Next: the builder saves the tracking and
+ * sends the buyer that piñata's shipped email itself (Shopify never sees
+ * these carts, so nobody else will).
+ */
+
+let db: Db;
+let pg: PGlite;
+let f: Fakes;
+beforeAll(async () => {
+  ({ db, pg } = await freshDb());
+});
+beforeEach(async () => {
+  await wipe(pg);
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  f = await install();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
+
+const HOST = "builder.pinatagrams.com";
+
+async function paidCart() {
+  const r = await startMultiCheckout(db, {
+    gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })],
+    email: "buyer@example.com",
+    clientKey: clientKey(),
+    expectedTotalCents: 4871 + 4499,
+    reqHost: HOST,
+    origin: `https://${HOST}`,
+    flow: "v2",
+    previewVariant: null,
+  });
+  if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+  let cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+  f.stripe.pay(cart.stripe_session_id!);
+  await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+  await settleCart(db, cart.id);
+  cart = (await cartById(db, cart.id))!;
+  return { cart, gifts: await giftsOf(db, cart.id), token: r.token };
+}
+
+describe("checking a notice really came from Paper", () => {
+  const SECRET = "notify-secret-for-tests";
+  const raw = JSON.stringify({ event: "unit.shipped", eventId: "evt_1", reference: "MA-1001", unitRef: "MA-1001-1", carrier: "fedex", trackingNumber: "794600000001", trackingUrl: "https://www.fedex.com/fedextrack/?trknbr=794600000001", shippedAt: "2026-12-13T15:00:00Z" });
+
+  it("accepts the HMAC-SHA256 of the raw body, and reads the notice", () => {
+    const n = verifyPaperNotice(raw, signPaperNotice(raw, SECRET), SECRET);
+    expect(n).toMatchObject({ event: "unit.shipped", eventId: "evt_1", reference: "MA-1001", unitRef: "MA-1001-1", trackingNumber: "794600000001" });
+  });
+
+  it("refuses a missing, malformed or wrong signature, a changed body, the wrong secret, and no secret at all", () => {
+    const good = signPaperNotice(raw, SECRET);
+    expect(() => verifyPaperNotice(raw, null, SECRET)).toThrow(/missing or malformed/);
+    expect(() => verifyPaperNotice(raw, "sha256=nope", SECRET)).toThrow(/missing or malformed/);
+    expect(() => verifyPaperNotice(raw, good.replace("sha256=", ""), SECRET)).toThrow(/missing or malformed/);
+    expect(() => verifyPaperNotice(raw.replace("MA-1001-1", "MA-1001-2"), good, SECRET)).toThrow(/does not match/);
+    expect(() => verifyPaperNotice(raw, signPaperNotice(raw, "another-secret"), SECRET)).toThrow(/does not match/);
+    expect(() => verifyPaperNotice(raw, good, "")).toThrow(/not configured/);
+    // the intake token must not work as the notify secret
+    expect(() => verifyPaperNotice(raw, signPaperNotice(raw, "intake-token"), SECRET)).toThrow();
+  });
+
+  it("a signed notice that isn't a notice is refused, not half-read", () => {
+    const junk = JSON.stringify({ event: "unit.shipped" });
+    expect(() => verifyPaperNotice(junk, signPaperNotice(junk, SECRET), SECRET)).toThrow(/no (unitRef|reference)/);
+  });
+});
+
+describe("a piñata ships", () => {
+  it("saves the tracking, emails the buyer once for THAT piñata, and shows it on the buyer's and the staff page", async () => {
+    const { cart, token } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
+
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(a).toMatchObject({ tracking_carrier: "fedex", tracking_number: "794600000001", tracking_url: "https://www.fedex.com/fedextrack/?trknbr=794600000001", shipped_mail: "sent" });
+    expect(new Date(a.shipped_at!).toISOString()).toBe(NOW.toISOString());
+    expect(b).toMatchObject({ tracking_number: null, shipped_at: null, shipped_mail: "none" });
+
+    expect(f.mail.sent).toHaveLength(2); // receipt, then this
+    const mail = f.mail.sent[1];
+    expect(mail.to).toBe("buyer@example.com");
+    expect(mail.key).toBe(`ma-shipped-${a.id}`);
+    expect(mail.mail.subject).toBe("Your piñata for Sam Rivera has shipped");
+    expect(mail.mail.text).toContain("The piñata for Sam Rivera in Austin, TX is on its way with FedEx.");
+    expect(mail.mail.text).toContain("Tracking number: 794600000001");
+    expect(mail.mail.text).toContain("Track it: https://www.fedex.com/fedextrack/?trknbr=794600000001");
+    expect(mail.mail.text).toContain("Order reference: MA-1001 (MA-1001-1)");
+    // the recipient's street address is not repeated in an email
+    expect(mail.mail.text + mail.mail.html).not.toContain("100 Example St");
+
+    const page = (await cartStatus(db, token, { nudge: false }))!;
+    expect(page.gifts.map((g) => [g.trackingNumber, g.trackingUrl])).toEqual([
+      ["794600000001", "https://www.fedex.com/fedextrack/?trknbr=794600000001"],
+      [null, null],
+    ]);
+    expect((await staffCart(db, cart.id))!.log.map((l) => l.action)).toEqual(expect.arrayContaining(["shipped", "shipped_email_sent"]));
+  });
+
+  it("the same notice again (Paper retries), or twice at once, sends no second email", async () => {
+    await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    await Promise.all([handlePaperNotice(db, notice), handlePaperNotice(db, notice)]);
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
+    expect(await handlePaperNotice(db, { ...notice, eventId: "evt_other" })).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-shipped-"))).toHaveLength(1);
+  });
+
+  it("each piñata gets its own email", async () => {
+    await paidCart();
+    await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1", "794600000001"));
+    await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-2", "794600000002"));
+    expect(f.mail.sent.slice(1).map((m) => m.mail.subject)).toEqual(["Your piñata for Sam Rivera has shipped", "Your piñata for Grandma has shipped"]);
+  });
+
+  it("a label that was voided after the notice was queued: Paper is asked what is true NOW, and the buyer is told nothing", async () => {
+    const { cart } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1", "794600000001");
+    // the label is voided before the notice arrives (Paper doesn't announce that)
+    const u = f.paper.unit("MA-1001", "MA-1001-1");
+    Object.assign(u, { status: "scheduled", trackingNumber: null, trackingUrl: null });
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "out of date" });
+    expect(f.mail.sent).toHaveLength(1);
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: null, shipped_at: null });
+    // re-labelled with a new number: the stale notice still says nothing; the new one does
+    const second = f.paper.ship("MA-1001", "MA-1001-1", "794600000009");
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "out of date" });
+    expect(await handlePaperNotice(db, second)).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent[1].mail.text).toContain("794600000009");
+  });
+
+  it("Paper can't be asked: nothing is sent, and Paper is asked to send the notice again", async () => {
+    await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.paper.statusDown = true;
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 500, outcome: "couldn't confirm with Paper" });
+    expect(f.mail.sent).toHaveLength(1);
+    f.paper.statusDown = false;
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
+  });
+
+  it("the email fails: the tracking is kept, Paper is asked to retry, and the daily sweep sends it if Paper never does", async () => {
+    const { cart } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.mail.fail = "lost";
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 500, outcome: "email not sent yet" });
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: "794600000001", shipped_mail: "failed" });
+    expect((await staffCart(db, cart.id))!.attention).toMatch(/shipped email didn't go out/);
+    f.mail.fail = null;
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 1 });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-shipped-"))).toHaveLength(1);
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 0 });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-shipped-"))).toHaveLength(1);
+  });
+
+  it("notices about anything that isn't a paid cart of ours are acknowledged and ignored", async () => {
+    await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    expect(await handlePaperNotice(db, { ...notice, reference: "MA-9999" })).toEqual({ status: 200, outcome: "not ours" });
+    expect(await handlePaperNotice(db, { ...notice, unitRef: "MA-1001-7" })).toEqual({ status: 200, outcome: "not ours" });
+    // a unit of ANOTHER order claimed under this reference
+    expect(await handlePaperNotice(db, { ...notice, reference: "MA-1002" })).toEqual({ status: 200, outcome: "not ours" });
+    expect(await handlePaperNotice(db, { ...notice, event: "unit.cancelled" as never })).toEqual({ status: 200, outcome: "ignored" });
+    expect(f.mail.sent).toHaveLength(1);
+  });
+
+  it("a tracking link that isn't https is never put in front of the buyer", async () => {
+    const { cart, token } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.paper.unit("MA-1001", "MA-1001-1").trackingUrl = "javascript:alert(1)";
+    await handlePaperNotice(db, { ...notice, trackingUrl: "javascript:alert(1)" });
+    expect((await giftsOf(db, cart.id))[0].tracking_url).toBe("");
+    expect((await cartStatus(db, token, { nudge: false }))!.gifts[0].trackingUrl).toBeNull();
+    expect(f.mail.sent[1].mail.html).not.toContain("javascript:");
+    expect(f.mail.sent[1].mail.text).toContain("Tracking number: 794600000001");
+  });
+
+  it("a piñata that was refunded (shipped anyway) gets no shipped email", async () => {
+    const { gifts } = await paidCart();
+    f.paper.ship("MA-1001", "MA-1001-1");
+    await refundGift(db, gifts[0].id, { actor: "Kelsey", reason: "goodwill", evenIfShipped: true });
+    const before = f.mail.sent.length;
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent).toHaveLength(before);
+  });
+});

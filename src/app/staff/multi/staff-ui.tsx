@@ -133,8 +133,8 @@ export function CartActions({ cartId, flagged, paid }: { cartId: string; flagged
         </div>
       )}
       <p className={s.small}>
-        “Try again” creates whatever is missing: Shopify orders, the tax record, the receipt. It never makes a
-        second order for a piñata that has one.
+        “Try again” finishes whatever is missing: sending the order to Paper, the tax record, the receipt. It never
+        sends a piñata to Paper twice.
       </p>
       {msg && <p className={`${s.msg} ${msg.ok ? "" : s.err}`} role="status">{msg.text}</p>}
     </div>
@@ -170,8 +170,8 @@ export function RefundButton({
   return (
     <div>
       <p className={s.small}>
-        Refund <strong>{amount}</strong> for {label}: cancels its Shopify order (if it hasn&apos;t shipped), sends the money
-        back through Stripe, and records the refund on the order.
+        Refund <strong>{amount}</strong> for {label}: cancels this piñata in Paper (if it hasn&apos;t been labelled or
+        shipped), sends the money back through Stripe, and emails the buyer.
       </p>
       <div className={s.row}>
         <input className={s.input} placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />

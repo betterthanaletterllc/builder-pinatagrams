@@ -12,7 +12,7 @@ import { stripe, type StripeEvent, type StripeSession } from "./stripe";
  * step here is a guarded state change, so a repeat does nothing new.
  *
  * The answer's status matters: 200 = done with this event; 500 = "send it
- * again later" — used when a paid cart's orders aren't all created yet, so
+ * again later" — used when a paid cart hasn't reached Paper yet, so
  * Stripe's own retry schedule (minutes, then hours, for three days) keeps
  * finishing the job without any timer of ours.
  */
@@ -21,10 +21,10 @@ export type HandleResult = { status: 200 | 500; outcome: string };
 
 async function remember(db: Db, event: StripeEvent, cartId: string | null, outcome: string): Promise<void> {
   await db.query(
-    `insert into builder_multi_stripe_events (id, type, cart_id, received_at, outcome)
+    `insert into builder_multi_events (id, type, cart_id, received_at, outcome)
      values ($1, $2, $3, $4, $5)
-     on conflict (id) do update set outcome = excluded.outcome, cart_id = coalesce(excluded.cart_id, builder_multi_stripe_events.cart_id)`,
-    [event.id, event.type, cartId, nowIso(), outcome.slice(0, 200)],
+     on conflict (id) do update set outcome = excluded.outcome, cart_id = coalesce(excluded.cart_id, builder_multi_events.cart_id)`,
+    [`stripe:${event.id}`, event.type, cartId, nowIso(), outcome.slice(0, 200)],
   );
 }
 
@@ -67,8 +67,8 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
     }
 
     case "charge.refunded": {
-      // A refund made in Stripe's dashboard, around the staff page: the
-      // Shopify order knows nothing of it. Say so.
+      // A refund made in Stripe's dashboard, around the staff page:
+      // fulfillment knows nothing of it. Say so.
       const pi = typeof obj.payment_intent === "string" ? obj.payment_intent : null;
       const cart = pi ? await cartByPaymentIntent(db, pi) : null;
       if (!cart) return done(null, "not ours");
@@ -80,7 +80,7 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
       const known = Number(ours.rows[0]?.cents ?? 0);
       const refunded = Number(obj.amount_refunded ?? 0);
       if (refunded > known) {
-        const why = `Stripe shows ${refunded} cents refunded but the staff page refunded ${known} — a refund was made in Stripe directly; the Shopify orders don't show it`;
+        const why = `Stripe shows ${refunded} cents refunded but the staff page refunded ${known} — a refund was made in Stripe directly; Paper was not told to cancel anything`;
         await flagForReview(db, cart.id, why);
         await logEvent(db, { cartId: cart.id, actor: "stripe", action: "needs_review", detail: { why } });
         return done(cart.id, "refund outside staff page");

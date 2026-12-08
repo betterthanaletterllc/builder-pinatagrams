@@ -3,12 +3,15 @@ import type { PGlite } from "@electric-sql/pglite";
 import { startMultiCheckout } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
 import { refundGift } from "@/lib/multi/refund";
-import { recordPayment, settleCart, UNKNOWN_WAIT_MS } from "@/lib/multi/settle";
+import { recordPayment, settleCart } from "@/lib/multi/settle";
+import { staffCart } from "@/lib/multi/staff-view";
 import { cartById, giftsOf } from "@/lib/multi/store";
 import type { CartRow } from "@/lib/multi/types";
 import { handleStripeEvent } from "@/lib/multi/webhook";
 import { ADDRESS_B, NOW } from "../helpers/fixtures";
 import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
+
+/** Refunding one piñata of a cart that went to Paper Next. */
 
 let db: Db;
 let pg: PGlite;
@@ -35,49 +38,50 @@ const HOST = "builder.pinatagrams.com";
 // flat store: 3499 + 1000; Texas tax 289 + 83 → 4871; Oklahoma → 4499
 const TOTAL = 4871 + 4499;
 
-/** A paid two-piñata cart; `settle` false leaves the orders uncreated. */
-async function paidCart(settle = true) {
+/** A paid two-piñata cart, delivered to Paper. */
+async function paidCart(opts: { codes?: string[]; total?: number } = {}) {
   const r = await startMultiCheckout(db, {
     gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })],
     email: "buyer@example.com",
     clientKey: clientKey(),
-    expectedTotalCents: TOTAL,
+    expectedTotalCents: opts.total ?? TOTAL,
+    discountCodes: opts.codes,
     reqHost: HOST,
     origin: `https://${HOST}`,
     flow: "v2",
     previewVariant: null,
   });
-  if (!r.ok) throw new Error(r.error);
+  if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
   let cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
   f.stripe.pay(cart.stripe_session_id!);
   await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
-  if (settle) await settleCart(db, cart.id);
+  await settleCart(db, cart.id);
   cart = (await cartById(db, cart.id))!;
   return { cart, gifts: await giftsOf(db, cart.id) };
 }
 const who = { actor: "Kelsey", reason: "arrived crushed" };
 
 describe("refunding one piñata", () => {
-  it("cancels its order, refunds exactly its total through Stripe, records it in Shopify, reverses its tax, tells the buyer", async () => {
+  it("cancels it at Paper, refunds exactly its total through Stripe, reverses its tax, tells the buyer — and touches nothing else", async () => {
     const { cart, gifts } = await paidCart();
-    const r = await refundGift(db, gifts[0].id, who);
-    expect(r).toEqual({ ok: true, done: true, message: "Refunded 48.71 for MA-1001-1." });
+    expect(await refundGift(db, gifts[0].id, who)).toEqual({ ok: true, done: true, message: "Refunded 48.71 for MA-1001-1." });
 
+    expect(f.paper.cancelCalls).toEqual(["MA-1001-1"]);
+    expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("cancelled");
+    expect(f.paper.unit("MA-1001", "MA-1001-2").status).toBe("scheduled");
     expect(f.stripe.refunds).toHaveLength(1);
     expect(f.stripe.refunds[0]).toMatchObject({ amount: 4871, metadata: { cart_ref: "MA-1001", gift_ref: "MA-1001-1", by: "Kelsey" } });
-    const order = f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!;
-    expect(order).toMatchObject({ cancelled: true, refundedCents: 4871 });
     expect(f.stripe.reversals).toEqual([{ id: expect.any(String), original: gifts[0].tax_txn_id, reference: "MA-1001-1-refund" }]);
+    // no Shopify anywhere in a refund
+    expect(f.shopify.orders).toHaveLength(0);
+    expect(f.hub.shopifyCalls).toHaveLength(0);
 
-    const after = (await giftsOf(db, cart.id))[0];
+    const [after, other] = await giftsOf(db, cart.id);
     expect(after).toMatchObject({
       refund_status: "refunded", refund_cents: 4871, refund_by: "Kelsey", refund_reason: "arrived crushed",
-      stripe_refund_id: f.stripe.refunds[0].id, refund_error: null,
+      stripe_refund_id: f.stripe.refunds[0].id, refund_error: null, order_status: "canceled",
     });
-    // the other piñata is untouched
-    const other = f.shopify.orders.find((o) => o.tags.includes("MA-1001-2"))!;
-    expect(other).toMatchObject({ cancelled: false, refundedCents: 0 });
-    expect((await giftsOf(db, cart.id))[1].refund_status).toBe("none");
+    expect(other).toMatchObject({ refund_status: "none", order_status: "created" });
 
     // the buyer hears once (after the receipt)
     expect(f.mail.sent).toHaveLength(2);
@@ -86,6 +90,8 @@ describe("refunding one piñata", () => {
     // who did what is on the log
     const log = await db.query<{ actor: string; action: string }>("select actor, action from builder_multi_log where gift_id = $1 order by id", [gifts[0].id]);
     expect(log.rows.filter((l) => l.actor === "Kelsey").map((l) => l.action)).toEqual(["refund_started", "refund_money", "refunded"]);
+    // and the cart is still "finished" for the sweep and the staff list
+    expect((await staffCart(db, cart.id))!.attention).toBe("");
   });
 
   it("pressing refund again, or twice at once, moves no more money", async () => {
@@ -93,8 +99,8 @@ describe("refunding one piñata", () => {
     await Promise.all([refundGift(db, gifts[0].id, who), refundGift(db, gifts[0].id, who)]);
     expect(await refundGift(db, gifts[0].id, who)).toEqual({ ok: true, done: true, message: "This piñata was already refunded." });
     expect(f.stripe.refunds).toHaveLength(1);
-    expect(f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!.refundedCents).toBe(4871);
     expect(f.stripe.reversals).toHaveLength(1);
+    expect(f.mail.sent).toHaveLength(2);
   });
 
   it("needs a name and a reason; refuses an unpaid cart", async () => {
@@ -105,29 +111,39 @@ describe("refunding one piñata", () => {
     await db.query("update builder_multi_carts set status = 'awaiting_payment'");
     expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "not_paid" });
     expect(f.stripe.refunds).toHaveLength(0);
+    expect(f.paper.cancelCalls).toHaveLength(0);
   });
 
-  it("a piñata that already shipped is refunded only on purpose — and then not cancelled", async () => {
-    const { gifts } = await paidCart();
-    const order = f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!;
-    order.shipped = true;
-    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "shipped" });
+  it("Paper has already labelled or shipped it (409): NO money moves and nothing is left half-done; refunding anyway is a deliberate tick", async () => {
+    const { cart, gifts } = await paidCart();
+    f.paper.ship("MA-1001", "MA-1001-1");
+    const r = await refundGift(db, gifts[0].id, who);
+    expect(r).toMatchObject({ ok: false, code: "shipped" });
+    if (r.ok) throw new Error();
+    expect(r.error).toMatch(/already labelled or shipped/);
     expect(f.stripe.refunds).toHaveLength(0);
+    // given back untouched: not "refund started", no name or reason left behind
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ refund_status: "none", refund_step: null, refund_by: null, refund_cents: null, order_status: "created" });
+    expect((await staffCart(db, cart.id))!.attention).toBe("");
+
     expect(await refundGift(db, gifts[0].id, { ...who, evenIfShipped: true })).toMatchObject({ ok: true, done: true });
-    expect(order).toMatchObject({ cancelled: false, refundedCents: 4871 });
-    expect(f.stripe.refunds).toHaveLength(1);
+    expect(f.stripe.refunds.map((x) => x.amount)).toEqual([4871]);
+    // still shipped at Paper: a refund doesn't pretend it was cancelled
+    expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("shipped");
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ refund_status: "refunded", order_status: "created" });
   });
 
-  it("Shopify won't cancel: NO money moves; the same button carries on later", async () => {
+  it("Paper can't be reached: NO money moves; the same button carries on later", async () => {
     const { gifts } = await paidCart();
-    f.shopify.failCancel = true;
+    f.paper.cancelDown = true;
     const r = await refundGift(db, gifts[0].id, who);
     expect(r).toMatchObject({ ok: false, code: "stopped" });
     expect(f.stripe.refunds).toHaveLength(0);
     let g = (await giftsOf(db, gifts[0].cart_id))[0];
     expect(g).toMatchObject({ refund_status: "started", refund_step: "claimed" });
-    expect(g.refund_error).toMatch(/wouldn't cancel/);
-    f.shopify.failCancel = false;
+    expect(g.refund_error).toMatch(/Paper didn't cancel the piñata/);
+    expect((await staffCart(db, g.cart_id))!.attention).toMatch(/1 refund not finished/);
+    f.paper.cancelDown = false;
     expect(await refundGift(db, gifts[0].id, { actor: "Dana", reason: "second try" })).toMatchObject({ ok: true, done: true });
     g = (await giftsOf(db, gifts[0].cart_id))[0];
     // the first request's name and reason stand
@@ -135,18 +151,21 @@ describe("refunding one piñata", () => {
     expect(f.stripe.refunds).toHaveLength(1);
   });
 
-  it("money refunded but Shopify didn't record it: says so, and finishes later without refunding twice", async () => {
+  it("Stripe down: the piñata is cancelled at Paper, the refund waits, and finishing it later refunds once", async () => {
     const { gifts } = await paidCart();
-    f.shopify.failRecord = true;
-    const r = await refundGift(db, gifts[0].id, who);
-    expect(r).toMatchObject({ ok: false, code: "stopped" });
-    if (r.ok) throw new Error();
-    expect(r.error).toMatch(/money is refunded, but Shopify didn't record it/);
-    expect(f.stripe.refunds).toHaveLength(1);
-    f.shopify.failRecord = false;
+    f.stripe.failRefund = true;
+    const listRefunds = f.stripe.listRefunds.bind(f.stripe);
+    f.stripe.listRefunds = async () => {
+      throw new Error("Stripe unreachable");
+    };
+    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "stopped" });
+    expect((await giftsOf(db, gifts[0].cart_id))[0]).toMatchObject({ refund_status: "started", refund_step: "canceled" });
+    expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("cancelled");
+    f.stripe.failRefund = false;
+    f.stripe.listRefunds = listRefunds;
     expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: true, done: true });
     expect(f.stripe.refunds).toHaveLength(1);
-    expect(f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!.refundedCents).toBe(4871);
+    expect(f.paper.cancelCalls).toEqual(["MA-1001-1"]); // not cancelled twice
   });
 
   it("Stripe refunded but we never heard (a crash): the retry finds that refund instead of making another", async () => {
@@ -158,43 +177,16 @@ describe("refunding one piñata", () => {
     expect((await giftsOf(db, cart.id))[0].stripe_refund_id).toBe("re_lost");
   });
 
-  it("Stripe down: the order is cancelled, the refund waits, nothing is lost", async () => {
-    const { gifts } = await paidCart();
-    f.stripe.failRefund = true;
-    f.stripe.listRefunds = async () => {
-      throw new Error("Stripe unreachable");
-    };
-    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "stopped" });
-    const g = (await giftsOf(db, gifts[0].cart_id))[0];
-    expect(g).toMatchObject({ refund_status: "started", refund_step: "canceled" });
-    expect(f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!.cancelled).toBe(true);
-  });
-
-  it("a piñata whose order was never created is refunded and never gets an order afterwards", async () => {
-    const { cart, gifts } = await paidCart(false);
-    expect(await refundGift(db, gifts[1].id, who)).toMatchObject({ ok: true, done: true });
-    expect(f.stripe.refunds[0].amount).toBe(4499);
-    expect(await settleCart(db, cart.id, { force: true })).toMatchObject({ complete: true, created: 1 });
-    expect(f.shopify.orders).toHaveLength(1);
-    expect(f.shopify.orders[0].tags).toContain("MA-1001-1");
-    const after = await giftsOf(db, cart.id);
-    expect(after[1]).toMatchObject({ shopify_status: "canceled", refund_status: "refunded", shopify_order_id: null });
-    // no tax record was made for it, so there is none to reverse
-    expect(f.stripe.taxTxns.map((t) => t.reference)).toEqual(["MA-1001-1"]);
-    expect(f.stripe.reversals).toHaveLength(0);
-  });
-
-  it("an order whose creation is still unknown: refund waits; later it finds the order and cancels that one", async () => {
-    const { cart, gifts } = await paidCart(false);
-    f.shopify.script("MA-1001-1", "lost-made");
-    await settleCart(db, cart.id);
-    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "busy" });
-    expect(f.stripe.refunds).toHaveLength(0);
-    vi.setSystemTime(new Date(Date.now() + UNKNOWN_WAIT_MS + 1000));
-    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: true, done: true });
-    const order = f.shopify.orders.find((o) => o.tags.includes("MA-1001-1"))!;
-    expect(order).toMatchObject({ cancelled: true, refundedCents: 4871 });
-    expect(f.shopify.orders.filter((o) => o.tags.includes("MA-1001-1"))).toHaveLength(1);
+  it("a discounted piñata is refunded what was actually paid for it — never the undiscounted price", async () => {
+    f = await install({ discounts: { SAVE10: { code: "SAVE10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 } } });
+    // 10% of 6998 = 700 → 350 each; Texas taxes 3149 + 1000 → 260 + 83
+    const { cart, gifts } = await paidCart({ codes: ["SAVE10"], total: 3149 + 1000 + 343 + 3149 + 1000 });
+    expect(gifts.map((g) => g.total_cents)).toEqual([4492, 4149]);
+    await refundGift(db, gifts[0].id, who);
+    await refundGift(db, gifts[1].id, who);
+    expect(f.stripe.refunds.map((r) => r.amount)).toEqual([4492, 4149]);
+    // both refunded = the whole payment, to the cent
+    expect(f.stripe.refunds.reduce((s, r) => s + r.amount, 0)).toBe(cart.paid_cents);
   });
 
   it("refunds made on the staff page don't raise the 'refunded in Stripe directly' flag; a failed one does", async () => {
@@ -207,10 +199,10 @@ describe("refunding one piñata", () => {
     expect((await cartById(db, cart.id))!.needs_review).toMatch(/buyer has NOT been paid back/);
   });
 
-  it("both piñatas refunded = the whole payment, to the cent", async () => {
-    const { cart, gifts } = await paidCart();
-    await refundGift(db, gifts[0].id, who);
-    await refundGift(db, gifts[1].id, who);
-    expect(f.stripe.refunds.reduce((s, r) => s + r.amount, 0)).toBe(cart.paid_cents);
+  it("a cart that is being sent to Paper this very minute can't be refunded until that settles", async () => {
+    const { gifts } = await paidCart();
+    await db.query(`update builder_multi_gifts set order_status = 'creating', order_claimed_at = $2 where id = $1`, [gifts[0].id, new Date().toISOString()]);
+    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "busy" });
+    expect(f.stripe.refunds).toHaveLength(0);
   });
 });

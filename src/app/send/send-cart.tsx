@@ -102,6 +102,7 @@ export default function SendCart(p: Props) {
   const [payError, setPayError] = useState<string | null>(null);
   const [emailTouched, setEmailTouched] = useState(false);
   const [saveProblem, setSaveProblem] = useState(false);
+  const [codeInput, setCodeInput] = useState("");
   const inFlight = useRef(false);
 
   useEffect(() => {
@@ -130,7 +131,13 @@ export default function SendCart(p: Props) {
   /* --- prices: always the server's ---------------------------------------- */
 
   const wire = useMemo(() => wireGifts(cart.gifts), [cart.gifts]);
-  const wireKey = useMemo(() => JSON.stringify(wire), [wire]);
+  // A code's limits can depend on who is buying: the email rides along once
+  // it looks like one (not on every keystroke).
+  const quoteEmail = emailProblem(cart.email) ? "" : cart.email.trim().toLowerCase();
+  const wireKey = useMemo(
+    () => JSON.stringify([wire, cart.codes, cart.codes.length ? quoteEmail : ""]),
+    [wire, cart.codes, quoteEmail],
+  );
   useEffect(() => {
     if (!ready) return;
     if (wire.length === 0) {
@@ -146,7 +153,11 @@ export default function SendCart(p: Props) {
         const r = await fetch("/api/multi/quote", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ gifts: wire, ...(preview ? { previewVariant: preview } : {}) }),
+          body: JSON.stringify({
+            gifts: wire,
+            ...(cart.codes.length ? { discountCodes: cart.codes, email: quoteEmail } : {}),
+            ...(preview ? { previewVariant: preview } : {}),
+          }),
           signal: ctrl.signal,
         });
         const j = (await r.json().catch(() => null)) as {
@@ -256,7 +267,7 @@ export default function SendCart(p: Props) {
     setPayError(null);
     const attempt = async (again: boolean): Promise<void> => {
       const current = loadMultiCart();
-      const sig = cartSignature(current.gifts, current.email);
+      const sig = cartSignature(current.gifts, current.email, current.codes);
       // The same cart re-sends the same key (one payment page, however many
       // taps); a changed cart gets a new key and closes the old page.
       let key = current.clientKey;
@@ -278,6 +289,7 @@ export default function SendCart(p: Props) {
             email: current.email.trim(),
             clientKey: key,
             expectedTotalCents: quote.totalCents,
+            ...(current.codes.length ? { discountCodes: current.codes } : {}),
             ...(replaces ? { replacesToken: replaces } : {}),
             ...(Object.keys(analytics).length ? { analytics } : {}),
             ...(preview ? { previewVariant: preview } : {}),
@@ -425,6 +437,12 @@ export default function SendCart(p: Props) {
                         <dd>{r.cents === 0 ? "Free" : formatCents(r.cents)}</dd>
                       </div>
                     ))}
+                    {q.discountCents > 0 && (
+                      <div className={s.kv}>
+                        <dt>Discount</dt>
+                        <dd>−{formatCents(q.discountCents)}</dd>
+                      </div>
+                    )}
                     <div className={s.kv}>
                       <dt>{q.taxCents === null ? "Sales tax" : q.taxCents > 0 ? q.taxLabel || "Sales tax" : "Sales tax"}</dt>
                       <dd>{q.taxCents === null ? "—" : q.taxCents > 0 ? formatCents(q.taxCents) : "None"}</dd>
@@ -656,6 +674,12 @@ export default function SendCart(p: Props) {
                 <dt>Delivery</dt>
                 <dd>{quote ? formatCents(quote.shippingCents) : "—"}</dd>
               </div>
+              {quote && quote.discountCents > 0 && (
+                <div className={s.kv}>
+                  <dt>Discount</dt>
+                  <dd>−{formatCents(quote.discountCents)}</dd>
+                </div>
+              )}
               <div className={s.kv}>
                 <dt>Sales tax</dt>
                 <dd>{quote && quote.taxCents !== null ? formatCents(quote.taxCents) : "—"}</dd>
@@ -674,6 +698,56 @@ export default function SendCart(p: Props) {
                     : "The total and sales tax appear once every piñata has its recipient, date and message.")}
             </p>
           </div>
+
+          <form
+            className={s.codeBox}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const code = codeInput.trim().toUpperCase().slice(0, 64);
+              if (!code || cart.codes.includes(code)) return setCodeInput("");
+              // newest first, two at most (one for the piñatas, one for delivery)
+              commit({ ...cart, codes: [code, ...cart.codes].slice(0, 2) });
+              setCodeInput("");
+            }}
+          >
+            <TextField
+              id="send-code"
+              label="Discount code"
+              optional
+              autoComplete="off"
+              autoCapitalize="characters"
+              maxLength={64}
+              value={codeInput}
+              onChange={(e) => setCodeInput(e.target.value)}
+            />
+            <Button type="submit" variant="secondary" disabled={!codeInput.trim()}>
+              Apply
+            </Button>
+          </form>
+          {cart.codes.map((code) => {
+            const line = quote?.codes.find((c) => c.code === code);
+            return (
+              <p key={code} className={s.codeLine} role="status">
+                <span>
+                  <strong>{code}</strong>
+                  {line
+                    ? line.cents > 0
+                      ? ` — ${formatCents(line.cents)} off`
+                      : ` — ${line.note}`
+                    : quote?.ready === false && cart.gifts.length > 0
+                      ? " — applied once every piñata is complete"
+                      : ""}
+                </span>
+                <button
+                  type="button"
+                  className={steps.linkBtn}
+                  onClick={() => commit({ ...cart, codes: cart.codes.filter((c) => c !== code) })}
+                >
+                  Remove<span className={steps.srOnly}> code {code}</span>
+                </button>
+              </p>
+            );
+          })}
 
           <div className={s.pay}>
             <TextField
@@ -697,8 +771,8 @@ export default function SendCart(p: Props) {
               {quote?.ready && quote.totalCents !== null ? `Pay ${formatCents(quote.totalCents)}` : "Pay"}
             </Button>
             <p className={s.note}>
-              You pay on Stripe&apos;s secure page, by card. Discount codes, gift cards and Shop Pay can&apos;t be used on an
-              order for several people — to use one, send to one person at a time. Sending 15 or more?{" "}
+              You pay on Stripe&apos;s secure page, by card. Gift cards and Shop Pay can&apos;t be used on an order for
+              several people — to use one, send to one person at a time. Sending 15 or more?{" "}
               <a href={CORPORATE_URL}>See corporate orders.</a>
             </p>
           </div>

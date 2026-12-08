@@ -2,12 +2,13 @@ import { receiptFrom, receiptReplyTo, resendApiKey } from "./config";
 import type { CartRow, GiftRow } from "./types";
 
 /**
- * The buyer's ONE receipt for the whole cart, sent through Resend.
+ * The buyer's emails for a cart paid through Stripe, sent through Resend:
+ * ONE receipt for the whole cart (every recipient, the full total), one
+ * "it has shipped" email per piñata with its tracking link, and a note when
+ * a piñata is refunded. These carts never become Shopify orders, so Shopify
+ * sends nothing — if the builder doesn't, nobody does.
  *
- * Shopify is told not to send its own confirmation for these orders (a
- * five-recipient cart would get five, each with one piñata's total). This
- * one lists every recipient and the full total. Shopify's SHIPPING emails
- * are untouched: the buyer still hears, per piñata, when it ships.
+ * Only the BUYER is ever emailed. Recipients are not: the gift is a surprise.
  */
 
 const usd = (cents: number) =>
@@ -26,6 +27,7 @@ export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string
     const where = `${a.address1}${a.address2 ? `, ${a.address2}` : ""}, ${a.city}, ${a.province} ${a.zip}`;
     const rows = [
       ...g.summary.rows,
+      ...(g.discount_cents > 0 ? [{ label: g.summary.discountLabel || "Discount", cents: -g.discount_cents }] : []),
       ...(g.tax_cents > 0 ? [{ label: g.summary.taxLabel || "Sales tax", cents: g.tax_cents }] : []),
     ];
     return { g, a, where, rows };
@@ -47,10 +49,11 @@ export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string
     ]),
     `Piñatas: ${usd(cart.merch_cents)}`,
     `Delivery: ${usd(cart.shipping_cents)}`,
+    ...(cart.discount_cents > 0 ? [`Discount (${cart.discount_codes}): ${usd(-cart.discount_cents)}`] : []),
     `Sales tax: ${usd(cart.tax_cents)}`,
     `Total paid: ${usd(cart.total_cents)}`,
     "",
-    "Each piñata ships on its own. You'll get a shipping email with tracking for each one.",
+    "Each piñata ships on its own. We'll email you its tracking link when it ships.",
     `See your order any time: ${confirmUrl}`,
   ].join("\n");
 
@@ -76,13 +79,38 @@ ${rows.map((r) => `<tr><td ${cell}>${esc(r.label)}</td><td ${cell} align="right"
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:16px 0">
 <tr><td ${cell}>Piñatas</td><td ${cell} align="right">${usd(cart.merch_cents)}</td></tr>
 <tr><td ${cell}>Delivery</td><td ${cell} align="right">${usd(cart.shipping_cents)}</td></tr>
+${cart.discount_cents > 0 ? `<tr><td ${cell}>Discount (${esc(cart.discount_codes)})</td><td ${cell} align="right">${usd(-cart.discount_cents)}</td></tr>` : ""}
 <tr><td ${cell}>Sales tax</td><td ${cell} align="right">${usd(cart.tax_cents)}</td></tr>
 <tr><td ${cell}><strong>Total paid</strong></td><td ${cell} align="right"><strong>${usd(cart.total_cents)}</strong></td></tr>
 </table>
-<p style="font-size:14px">Each piñata ships on its own. You'll get a shipping email with tracking for each one.</p>
+<p style="font-size:14px">Each piñata ships on its own. We'll email you its tracking link when it ships.</p>
 <p style="font-size:14px"><a href="${esc(confirmUrl)}" style="color:#3b4cca">See your order</a></p>
 </div></body></html>`;
   return { subject, text, html };
+}
+
+export function shippedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
+  const a = gift.recipient;
+  const carrier = gift.tracking_carrier
+    ? /usps/i.test(gift.tracking_carrier)
+      ? "USPS"
+      : /fedex/i.test(gift.tracking_carrier)
+        ? "FedEx"
+        : gift.tracking_carrier
+    : gift.carrier === "usps"
+      ? "USPS"
+      : "FedEx";
+  const subject = `Your piñata for ${a.name} has shipped`;
+  const line = `The piñata for ${a.name} in ${a.city}, ${a.province} is on its way with ${carrier}.`;
+  const track = gift.tracking_number ? `Tracking number: ${gift.tracking_number}` : "";
+  const url = gift.tracking_url && /^https:\/\//.test(gift.tracking_url) ? gift.tracking_url : "";
+  return {
+    subject,
+    text: [line, `Expected: ${gift.summary.arrives}`, track, url ? `Track it: ${url}` : "", "", `Order reference: ${cart.ref} (${gift.ref})`]
+      .filter((l, i) => l !== "" || i === 4)
+      .join("\n"),
+    html: `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><h1 style="font-size:22px;margin:0 0 8px">It's on its way!</h1><p style="font-size:15px">${esc(line)}</p><p style="font-size:14px">Expected: ${esc(gift.summary.arrives)}</p>${track ? `<p style="font-size:14px">${esc(track)}</p>` : ""}${url ? `<p style="font-size:15px"><a href="${esc(url)}" style="color:#3b4cca">Track this piñata</a></p>` : ""}<p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+  };
 }
 
 export function refundEmail(cart: CartRow, gift: GiftRow, cents: number): ReceiptEmail {

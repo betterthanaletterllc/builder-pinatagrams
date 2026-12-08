@@ -1,10 +1,10 @@
 -- Several recipients in one cart, paid through Stripe (MULTI_ADDRESS_CHECKOUT).
 --
 -- The builder had no database before this. These tables hold a cart from
--- the moment the buyer presses "Pay" until every piñata has its Shopify
--- order: what was charged, who each piñata goes to, and how far order
--- creation, the tax record, the receipt and any refund have got. Money is
--- integer cents everywhere.
+-- the moment the buyer presses "Pay" until every piñata has been handed to
+-- fulfillment (Paper Next, or a Shopify order each): what was charged, who
+-- each piñata goes to, and how far the hand-off, the tax record, the emails
+-- and any refund have got. Money is integer cents everywhere.
 --
 -- Safe to run more than once. Run with: npm run db:migrate
 
@@ -12,7 +12,8 @@ create sequence if not exists builder_multi_ref_seq start 1001;
 
 create table if not exists builder_multi_carts (
   id                  text primary key,            -- mc_…
-  ref                 text not null unique,        -- MA-1001: the group reference on every order
+  ref                 text not null unique,        -- MA-1001: the order's reference everywhere
+  fulfillment         text not null check (fulfillment in ('paper', 'shopify')),  -- where it goes after payment
   token               text not null unique,        -- unguessable: the buyer's confirmation link
   client_key          text not null unique,        -- the browser's key for this attempt (no double carts)
   content_hash        text not null,               -- what was in the cart when the key was first used
@@ -23,8 +24,10 @@ create table if not exists builder_multi_carts (
   buyer_name          text,
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
+  discount_cents      integer not null default 0 check (discount_cents >= 0),
+  discount_codes      text not null default '',    -- the codes that took something off, comma-separated
   tax_cents           integer not null check (tax_cents >= 0),
-  total_cents         integer not null check (total_cents = merch_cents + shipping_cents + tax_cents),
+  total_cents         integer not null check (total_cents = merch_cents + shipping_cents - discount_cents + tax_cents),
   stripe_session_id   text unique,
   stripe_session_url  text,
   stripe_expires_at   timestamptz,
@@ -32,6 +35,10 @@ create table if not exists builder_multi_carts (
   paid_cents          integer,
   paid_at             timestamptz,
   livemode            boolean,
+  paper_order_id      text,                        -- Paper Next's id for the order, once it has it
+  analytics           jsonb not null default '{}'::jsonb,  -- visit ids + storefront, for the paid-order event
+  paid_event          text not null default 'none' check (paid_event in ('none', 'sending', 'sent')),
+  paid_event_at       timestamptz,
   receipt_status      text not null default 'none' check (receipt_status in ('none', 'sending', 'sent', 'failed')),
   receipt_attempts    integer not null default 0,
   receipt_claimed_at  timestamptz,
@@ -43,31 +50,40 @@ create table if not exists builder_multi_carts (
 create index if not exists builder_multi_carts_status_idx on builder_multi_carts (status, created_at);
 create index if not exists builder_multi_carts_pi_idx on builder_multi_carts (stripe_payment_intent);
 
--- One row per piñata. Each becomes exactly one Shopify order.
+-- One row per piñata: one unit in Paper Next (or one Shopify order).
 create table if not exists builder_multi_gifts (
   id                  text primary key,            -- mg_…
   cart_id             text not null references builder_multi_carts (id) on delete cascade,
   position            integer not null,            -- 1, 2, 3 … within the cart
-  ref                 text not null unique,        -- MA-1001-3: this piñata's own tag in Shopify
+  ref                 text not null unique,        -- MA-1001-3: this piñata's own reference
   recipient           jsonb not null,              -- name + address (private)
   summary             jsonb not null,              -- what the buyer saw: title, arrival, price rows
   carrier             text not null check (carrier in ('fedex', 'usps')),
   delivery_date       text not null check (delivery_date ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'),
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
+  discount_cents      integer not null default 0 check (discount_cents >= 0),
   tax_cents           integer not null check (tax_cents >= 0),
-  total_cents         integer not null check (total_cents = merch_cents + shipping_cents + tax_cents),
+  total_cents         integer not null check (total_cents = merch_cents + shipping_cents - discount_cents + tax_cents),
   tax                 jsonb not null,              -- the Stripe Tax calculation for this address
-  order_input         jsonb not null,              -- the Shopify order, frozen at payment time
-  shopify_status      text not null default 'pending'
-                      check (shopify_status in ('pending', 'creating', 'created', 'unknown', 'failed', 'canceled')),
-  shopify_attempts    integer not null default 0,
-  shopify_claimed_at  timestamptz,
-  shopify_error       text,
-  shopify_order_id    text unique,
-  shopify_order_name  text,
+  order_input         jsonb not null,              -- what fulfillment is sent, frozen at payment time
+  order_status      text not null default 'pending'
+                      check (order_status in ('pending', 'creating', 'created', 'unknown', 'failed', 'canceled')),
+  order_attempts    integer not null default 0,
+  order_claimed_at  timestamptz,
+  order_error       text,
+  order_id            text unique,                 -- Paper's unit id / the Shopify order id
+  order_name          text,                        -- the Shopify order number (Shopify route only)
+  ship_day            text,                        -- the day Paper plans to ship it
+  tracking_carrier    text,
+  tracking_number     text,
+  tracking_url        text,
+  shipped_at          timestamptz,
+  shipped_mail        text not null default 'none' check (shipped_mail in ('none', 'sending', 'sent', 'failed')),
+  shipped_mail_at     timestamptz,
   tax_txn_status      text not null default 'none' check (tax_txn_status in ('none', 'recorded', 'failed')),
   tax_txn_attempts    integer not null default 0,
+  tax_txn_claimed_at  timestamptz,
   tax_txn_id          text,
   tax_txn_error       text,
   tax_reversal_id     text,
@@ -87,9 +103,10 @@ create table if not exists builder_multi_gifts (
 create index if not exists builder_multi_gifts_cart_idx on builder_multi_gifts (cart_id);
 create index if not exists builder_multi_gifts_refund_idx on builder_multi_gifts (stripe_refund_id);
 
--- Every Stripe webhook event, by its id: a second delivery is recognised.
-create table if not exists builder_multi_stripe_events (
-  id          text primary key,                    -- evt_…
+-- Every webhook event received (Stripe's, Paper's), by its id: a second
+-- delivery is recognised.
+create table if not exists builder_multi_events (
+  id          text primary key,                    -- stripe:evt_… | paper:<event id>
   type        text not null,
   cart_id     text,
   received_at timestamptz not null,
@@ -108,8 +125,24 @@ create table if not exists builder_multi_log (
 );
 create index if not exists builder_multi_log_cart_idx on builder_multi_log (cart_id, id);
 
--- Sales-tax answers for the cart page, so re-showing a total doesn't ask
--- Stripe again. Never used for the charge itself (that asks afresh).
+-- Every use of a discount code on this path. Shopify's own counters never
+-- see a cart paid through Stripe, so this is the only record of them:
+-- 'held' while the payment page is open, 'used' once paid.
+create table if not exists builder_multi_redemptions (
+  id          bigserial primary key,
+  code        text not null,
+  cart_id     text not null references builder_multi_carts (id) on delete cascade,
+  buyer_email text not null,                       -- lower case
+  cents       integer not null check (cents >= 0),
+  status      text not null check (status in ('held', 'used')),
+  at          timestamptz not null,
+  unique (cart_id, code)
+);
+create index if not exists builder_multi_redemptions_code_idx on builder_multi_redemptions (code, status);
+
+-- Small answers kept so they needn't be asked again: sales tax for the cart
+-- page (never used for the charge itself — that asks afresh), and the
+-- fingerprint of a library design's print file.
 create table if not exists builder_multi_tax_cache (
   key        text primary key,
   result     jsonb not null,

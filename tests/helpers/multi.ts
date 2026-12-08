@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { PGlite } from "@electric-sql/pglite";
 import { vi } from "vitest";
 import type { Db } from "@/lib/multi/db";
+import type { PaperIntakeBody, PaperIntakeResult, PaperPort, PaperUnitStatus } from "@/lib/multi/paper";
 import type { MailPort, ReceiptEmail } from "@/lib/multi/receipt";
 import type {
   CreateOutcome,
@@ -27,7 +28,8 @@ import { fakeFetch, newWorld, type World } from "./harness";
 /**
  * Everything the several-recipient cart talks to, faked in memory: a real
  * Postgres (in-process) with the real migration, and stand-ins for Stripe,
- * Shopify and the mailer that remember what they were asked. No network.
+ * Paper Next, Shopify and the mailer that remember what they were asked.
+ * No network.
  */
 
 const MIGRATION = readFileSync(new URL("../../migrations/0001_multi_address.sql", import.meta.url), "utf8");
@@ -52,7 +54,7 @@ export async function freshDb(): Promise<{ db: Db; pg: PGlite }> {
 
 export async function wipe(pg: PGlite): Promise<void> {
   await pg.exec(
-    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_stripe_events, builder_multi_log, builder_multi_tax_cache;
+    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_events, builder_multi_log, builder_multi_tax_cache, builder_multi_redemptions;
      alter sequence builder_multi_ref_seq restart with 1001;`,
   );
 }
@@ -319,6 +321,177 @@ export class FakeShopify implements ShopifyOrdersPort {
   }
 }
 
+/* --- Paper Next ---------------------------------------------------------------- */
+
+/**
+ * Paper Next's intake as docs/overnight/HANDOFF.md describes it — the only
+ * counterpart this code has ever run against. It is deliberately strict:
+ * it refuses anything the contract doesn't name, a missing or badly shaped
+ * value, a body whose money doesn't add up, the same key with a different
+ * body, and a reference used under another key.
+ */
+const KEYS = {
+  top: ["channel", "reference", "placedAt", "buyer", "payment", "discount", "units"],
+  buyer: ["name", "email", "phone"],
+  payment: ["provider", "paymentIntentId", "paidCents", "currency"],
+  discount: ["code", "cents"],
+  unit: ["unitRef", "sku", "bodyStyle", "fillings", "addOns", "art", "message", "recipient", "requestedDate", "carrier",
+    "shippingTitle", "priceCents", "shippingCents", "taxCents", "discountCents"],
+  art: ["frontUrl", "insideUrl", "hash", "insideHash"],
+  recipient: ["name", "company", "address1", "address2", "city", "state", "zip", "country", "phone"],
+};
+
+type PaperUnitState = PaperUnitStatus & { paperUnitId: string };
+
+export class FakePaper implements PaperPort {
+  orders = new Map<string, { key: string; raw: string; body: PaperIntakeBody; orderId: string; units: PaperUnitState[] }>();
+  intakeCalls: { body: PaperIntakeBody; key: string }[] = [];
+  cancelCalls: string[] = [];
+  /** down = no answer, nothing made; lost = no answer, but the order WAS
+   *  made; refuse = a 4xx with `refusal`. */
+  mode: "ok" | "down" | "lost" | "refuse" = "ok";
+  refusal = { error: "zip is not a US ZIP code", field: "units[1].recipient.zip" };
+  statusDown = false;
+  cancelDown = false;
+  private n = 0;
+
+  private problem(b: PaperIntakeBody): { error: string; field?: string } | null {
+    const extra = (o: object, allowed: string[], at: string) => {
+      const k = Object.keys(o).find((x) => !allowed.includes(x));
+      return k ? { error: `unknown field`, field: `${at}${k}` } : null;
+    };
+    const str = (v: unknown) => typeof v === "string" && v.length > 0;
+    const cents = (v: unknown) => Number.isInteger(v) && (v as number) >= 0;
+    const bad = (field: string, error = "missing or invalid") => ({ error, field });
+    let p = extra(b, KEYS.top, "") ?? extra(b.buyer ?? {}, KEYS.buyer, "buyer.") ?? extra(b.payment ?? {}, KEYS.payment, "payment.");
+    if (p) return p;
+    if (b.channel !== "builder-multi") return bad("channel");
+    if (!/^[A-Za-z0-9-]{3,24}$/.test(b.reference)) return bad("reference");
+    if (!Number.isFinite(Date.parse(b.placedAt))) return bad("placedAt");
+    if (!str(b.buyer?.name)) return bad("buyer.name");
+    if (!/^\S+@\S+\.\S+$/.test(b.buyer?.email ?? "")) return bad("buyer.email");
+    if (b.payment?.provider !== "stripe" || !str(b.payment.paymentIntentId) || b.payment.currency !== "usd") return bad("payment");
+    if (!cents(b.payment.paidCents)) return bad("payment.paidCents");
+    if (b.discount !== null) {
+      p = extra(b.discount, KEYS.discount, "discount.");
+      if (p) return p;
+      if (!str(b.discount.code) || !cents(b.discount.cents) || b.discount.cents === 0) return bad("discount");
+    }
+    if (!Array.isArray(b.units) || b.units.length === 0) return bad("units");
+    const seen = new Set<string>();
+    for (let i = 0; i < b.units.length; i++) {
+      const u = b.units[i];
+      const at = `units[${i}].`;
+      p = extra(u, KEYS.unit, at) ?? extra(u.art ?? {}, KEYS.art, `${at}art.`) ?? extra(u.recipient ?? {}, KEYS.recipient, `${at}recipient.`);
+      if (p) return p;
+      if (!str(u.unitRef) || seen.has(u.unitRef)) return bad(`${at}unitRef`);
+      seen.add(u.unitRef);
+      for (const k of ["sku", "bodyStyle", "shippingTitle"] as const) if (!str(u[k])) return bad(`${at}${k}`);
+      if (typeof u.message !== "string") return bad(`${at}message`);
+      if (!Array.isArray(u.fillings) || !u.fillings.every(str)) return bad(`${at}fillings`);
+      if (!Array.isArray(u.addOns) || !u.addOns.every(str)) return bad(`${at}addOns`);
+      if (!/^https:\/\//.test(u.art?.frontUrl ?? "")) return bad(`${at}art.frontUrl`);
+      if (!/^[a-f0-9]{64}$/.test(u.art?.hash ?? "")) return bad(`${at}art.hash`);
+      for (const k of ["name", "address1", "city"] as const) if (!str(u.recipient?.[k])) return bad(`${at}recipient.${k}`);
+      if (!/^[A-Z]{2}$/.test(u.recipient.state)) return bad(`${at}recipient.state`);
+      if (!/^\d{5}(-\d{4})?$/.test(u.recipient.zip)) return bad(`${at}recipient.zip`);
+      if (u.recipient.country !== "US") return bad(`${at}recipient.country`);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(u.requestedDate)) return bad(`${at}requestedDate`);
+      if (u.carrier !== "usps" && u.carrier !== "fedex") return bad(`${at}carrier`);
+      for (const k of ["priceCents", "shippingCents", "taxCents", "discountCents"] as const) if (!cents(u[k])) return bad(`${at}${k}`);
+    }
+    const sum = b.units.reduce((t, u) => t + u.priceCents + u.shippingCents + u.taxCents - u.discountCents, 0);
+    if (sum !== b.payment.paidCents) return bad("payment.paidCents", `units add up to ${sum}, payment says ${b.payment.paidCents}`);
+    const off = b.units.reduce((t, u) => t + u.discountCents, 0);
+    if (off !== (b.discount?.cents ?? 0)) return bad("discount.cents", "does not match the units' discounts");
+    return null;
+  }
+
+  async intake(body: PaperIntakeBody, key: string): Promise<PaperIntakeResult> {
+    // as it travels: JSON, so what the fake sees is what the wire carries
+    const raw = JSON.stringify(body);
+    this.intakeCalls.push({ body: JSON.parse(raw), key });
+    if (this.mode === "down") return { ok: false, refused: false, error: "no answer from Paper: timeout" };
+    if (this.mode === "refuse") return { ok: false, refused: true, error: `${this.refusal.error} (${this.refusal.field})` };
+    if (!key) return { ok: false, refused: true, error: "Idempotency-Key is required" };
+    const answer = (o: { orderId: string; units: PaperUnitState[] }): PaperIntakeResult => ({
+      ok: true,
+      orderId: o.orderId,
+      units: o.units.map((u) => ({ unitRef: u.unitRef, paperUnitId: u.paperUnitId, shipDay: u.shipDay })),
+    });
+    const sameKey = [...this.orders.values()].find((o) => o.key === key);
+    if (sameKey) {
+      return sameKey.raw === raw
+        ? answer(sameKey)
+        : { ok: false, refused: true, error: "that Idempotency-Key was used with a different order" };
+    }
+    const parsed = JSON.parse(raw) as PaperIntakeBody;
+    const p = this.problem(parsed);
+    if (p) return { ok: false, refused: true, error: `${p.error}${p.field ? ` (${p.field})` : ""}` };
+    if (this.orders.has(parsed.reference)) return { ok: false, refused: true, error: "reference already used (reference)" };
+    const order = {
+      key,
+      raw,
+      body: parsed,
+      orderId: `paper_order_${++this.n}`,
+      units: parsed.units.map((u) => ({
+        unitRef: u.unitRef,
+        paperUnitId: `paper_unit_${++this.n}`,
+        status: "scheduled",
+        // two days before the requested date, for the sake of an answer
+        shipDay: new Date(Date.parse(`${u.requestedDate}T12:00:00Z`) - 2 * 86_400_000).toISOString().slice(0, 10),
+        carrier: u.carrier,
+        trackingNumber: null,
+        trackingUrl: null,
+      })),
+    };
+    this.orders.set(parsed.reference, order);
+    if (this.mode === "lost") return { ok: false, refused: false, error: "no answer from Paper: timeout" };
+    return answer(order);
+  }
+
+  unit(reference: string, unitRef: string): PaperUnitState {
+    return this.orders.get(reference)!.units.find((u) => u.unitRef === unitRef)!;
+  }
+
+  async status(reference: string): Promise<PaperUnitStatus[] | null> {
+    if (this.statusDown) throw new Error("Paper answered HTTP 503");
+    const o = this.orders.get(reference);
+    return o ? o.units.map(({ paperUnitId: _id, ...u }) => u) : null;
+  }
+
+  async cancelUnit(reference: string, unitRef: string) {
+    this.cancelCalls.push(unitRef);
+    if (this.cancelDown) return { ok: false as const, tooLate: false, error: "no answer from Paper: timeout" };
+    const u = this.orders.get(reference)?.units.find((x) => x.unitRef === unitRef);
+    if (!u) return { ok: false as const, tooLate: false, error: "no such unit" };
+    if (u.status === "labelled" || u.status === "shipped") {
+      return { ok: false as const, tooLate: true, error: "already labelled or shipped" };
+    }
+    u.status = "cancelled";
+    return { ok: true as const };
+  }
+
+  /** The workshop buys a label: the unit ships. Returns the notice Paper
+   *  would send (unsigned). */
+  ship(reference: string, unitRef: string, tracking = "794600000001") {
+    const u = this.unit(reference, unitRef);
+    u.status = "shipped";
+    u.trackingNumber = tracking;
+    u.trackingUrl = `https://www.fedex.com/fedextrack/?trknbr=${tracking}`;
+    return {
+      event: "unit.shipped" as const,
+      eventId: `evt_${reference}_${unitRef}_${tracking}`,
+      reference,
+      unitRef,
+      carrier: u.carrier ?? "fedex",
+      trackingNumber: tracking,
+      trackingUrl: u.trackingUrl,
+      shippedAt: new Date().toISOString(),
+    };
+  }
+}
+
 /* --- mail ----------------------------------------------------------------------- */
 
 export class FakeMail implements MailPort {
@@ -336,26 +509,41 @@ export class FakeMail implements MailPort {
 
 /* --- putting it together ----------------------------------------------------------- */
 
-export type Fakes = { stripe: FakeStripe; shopify: FakeShopify; mail: FakeMail; hub: World };
+export type Fakes = {
+  stripe: FakeStripe;
+  paper: FakePaper;
+  shopify: FakeShopify;
+  mail: FakeMail;
+  hub: World;
+  /** `order_paid` events handed to analytics. */
+  paidEvents: Record<string, unknown>[];
+};
 
 /** Install the fakes (and the hub's answers) for one test. */
 export async function install(hub: Partial<World> = {}): Promise<Fakes> {
   const fakes: Fakes = {
     stripe: new FakeStripe(),
+    paper: new FakePaper(),
     shopify: new FakeShopify(),
     mail: new FakeMail(),
     hub: newWorld(hub),
+    paidEvents: [],
   };
   vi.stubGlobal("fetch", fakeFetch(fakes.hub));
   vi.stubEnv("NEXT_PUBLIC_HUB_URL", HUB);
-  const [{ setStripeForTests }, { setShopifyOrdersForTests }, { setMailForTests }] = await Promise.all([
-    import("@/lib/multi/stripe"),
-    import("@/lib/multi/shopify-orders"),
-    import("@/lib/multi/receipt"),
-  ]);
+  const [{ setStripeForTests }, { setShopifyOrdersForTests }, { setMailForTests }, { setPaperForTests }, { setPaidReporterForTests }] =
+    await Promise.all([
+      import("@/lib/multi/stripe"),
+      import("@/lib/multi/shopify-orders"),
+      import("@/lib/multi/receipt"),
+      import("@/lib/multi/paper"),
+      import("@/lib/multi/settle"),
+    ]);
   setStripeForTests(fakes.stripe);
   setShopifyOrdersForTests(fakes.shopify);
   setMailForTests(fakes.mail);
+  setPaperForTests(fakes.paper);
+  setPaidReporterForTests(async (e) => void fakes.paidEvents.push(e));
   return fakes;
 }
 

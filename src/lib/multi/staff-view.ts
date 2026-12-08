@@ -18,14 +18,20 @@ function attentionFor(cart: CartRow, gifts: GiftRow[]): string {
   if (cart.status !== "paid") return "";
   if (cart.needs_review) return cart.needs_review;
   const p = cartProgress(cart, gifts);
-  if (p.complete) return "";
-  const live = gifts.filter((g) => g.refund_status === "none" && g.shopify_status !== "canceled");
-  const missing = live.filter((g) => g.shopify_status !== "created").length;
+  const mailStuck = gifts.some((g) => g.shipped_at && g.refund_status === "none" && g.shipped_mail !== "sent");
   const started = gifts.filter((g) => g.refund_status === "started").length;
+  if (p.complete && !mailStuck && !started) return "";
+  const live = gifts.filter((g) => g.refund_status === "none" && g.order_status !== "canceled");
+  const missing = live.filter((g) => g.order_status !== "created").length;
   const parts = [
-    missing ? `${missing} of ${gifts.length} Shopify orders not created` : "",
+    missing
+      ? cart.fulfillment === "shopify"
+        ? `${missing} of ${gifts.length} Shopify orders not created`
+        : "PAID, NOT DELIVERED — the workshop (Paper) doesn't have this order yet"
+      : "",
     live.some((g) => g.tax_txn_status !== "recorded") ? "tax record missing" : "",
     cart.receipt_status !== "sent" ? "receipt not sent" : "",
+    mailStuck ? "a shipped email didn't go out" : "",
     started ? `${started} refund${started === 1 ? "" : "s"} not finished` : "",
   ].filter(Boolean);
   return parts.join(" · ") || "not finished";
@@ -44,13 +50,12 @@ export async function staffCarts(db: Db, limit = 60): Promise<CartLine[]> {
   const out: CartLine[] = [];
   for (const cart of carts) {
     const gifts = await giftsOf(db, cart.id);
-    const started = gifts.some((g) => g.refund_status === "started");
     out.push({
       cart,
       gifts: gifts.length,
-      made: gifts.filter((g) => g.shopify_status === "created").length,
+      made: gifts.filter((g) => g.order_status === "created").length,
       refunded: gifts.filter((g) => g.refund_status === "refunded").length,
-      attention: attentionFor(cart, gifts) || (started ? "a refund is not finished" : ""),
+      attention: attentionFor(cart, gifts),
     });
   }
   return out.sort((a, b) => Number(!!b.attention) - Number(!!a.attention));

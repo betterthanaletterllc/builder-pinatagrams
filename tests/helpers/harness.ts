@@ -27,6 +27,9 @@ export type World = {
   shopifyCalls: ShopifyCall[];
   draftsCreated: number;
   hubRequests: string[];
+  /** Print files downloaded from the store's CDN (to fingerprint them). */
+  artRequests: string[];
+  artDown: boolean;
 };
 
 export function newWorld(over: Partial<World> = {}): World {
@@ -38,6 +41,8 @@ export function newWorld(over: Partial<World> = {}): World {
     shopifyCalls: [],
     draftsCreated: 0,
     hubRequests: [],
+    artRequests: [],
+    artDown: false,
     ...over,
   };
 }
@@ -62,6 +67,12 @@ export function fakeFetch(world: World): typeof fetch {
         return json({ discount: world.discounts[code] ?? null });
       }
       return json({ error: "not found" }, 404);
+    }
+    if (url.startsWith("https://cdn.shopify.com/")) {
+      world.artRequests.push(url);
+      if (world.artDown) return new Response("gone", { status: 404 });
+      // each address serves its own (made-up) bytes
+      return new Response(`print file at ${url}`, { status: 200, headers: { "Content-Type": "image/png" } });
     }
     if (url === `https://${SHOP}.myshopify.com/admin/oauth/access_token`) {
       return json({ access_token: "shpat_test", scope: "write_draft_orders,read_products", expires_in: 86399 });

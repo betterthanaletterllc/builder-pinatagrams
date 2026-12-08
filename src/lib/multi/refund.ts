@@ -1,6 +1,7 @@
 import type { Db } from "./db";
+import { UNKNOWN_WAIT_MS } from "./deliver";
+import { paper } from "./paper";
 import { mail, refundEmail } from "./receipt";
-import { UNKNOWN_WAIT_MS } from "./settle";
 import { shopifyOrders } from "./shopify-orders";
 import { cartById, giftById, logEvent, nowIso } from "./store";
 import { stripe } from "./stripe";
@@ -10,19 +11,26 @@ import type { CartRow, GiftRow } from "./types";
  * Refund ONE piñata of a cart paid through Stripe (a staff action).
  *
  * The whole of that piñata comes back: the piñata, its add-ons, its
- * shipping and its sales tax. In order, so a piñata is never refunded and
- * then shipped anyway:
+ * delivery and its sales tax, less any discount it had. In order, so a
+ * piñata is never refunded and then shipped anyway:
  *
- *   1. its Shopify order is cancelled (if it has not shipped);
+ *   1. Paper is told to cancel that unit. If Paper has already labelled or
+ *      shipped it, Paper says no — and the refund stops there unless staff
+ *      ticked "refund even if it has shipped";
  *   2. Stripe refunds the money to the buyer's card;
- *   3. the refund is recorded on the Shopify order, so Shopify's books
- *      agree with Stripe's;
- *   4. the Stripe Tax record for that piñata is reversed;
- *   5. the buyer gets a short email.
+ *   3. the Stripe Tax record for that piñata is reversed;
+ *   4. the buyer gets a short email.
  *
- * It can stop part-way (Shopify or Stripe down): the staff page shows how
- * far it got and the same button carries on from there. Nothing is done
- * twice — each step checks what already exists before acting.
+ * A piñata whose cart hasn't reached Paper yet (Paper was down) can be
+ * refunded too: the money goes back now, and when the cart does reach
+ * Paper that unit is cancelled there (lib/multi/deliver).
+ *
+ * It can stop part-way (Paper or Stripe down): the staff page shows how far
+ * it got and the same button carries on from there. Nothing is done twice —
+ * each step checks what already exists before acting.
+ *
+ * (On the unused Shopify route the order is cancelled in Shopify instead,
+ * and the refund is also recorded on the Shopify order.)
  */
 
 export type RefundResult =
@@ -78,12 +86,13 @@ export async function refundGift(
   if (gift.refund_status === "refunded") {
     return { ok: true, done: true, message: "This piñata was already refunded." };
   }
+  const viaShopify = cart.fulfillment === "shopify";
   // An order that may be mid-creation is left alone until we know.
-  const claimedAt = gift.shopify_claimed_at ? new Date(gift.shopify_claimed_at).getTime() : 0;
-  if (
-    (gift.shopify_status === "creating" || gift.shopify_status === "unknown") &&
-    Date.now() - claimedAt < UNKNOWN_WAIT_MS
-  ) {
+  const claimedAt = gift.order_claimed_at ? new Date(gift.order_claimed_at).getTime() : 0;
+  if (gift.order_status === "creating" && Date.now() - claimedAt < 2 * 60_000) {
+    return { ok: false, code: "busy", error: "This cart is being sent to fulfillment right now — try again in a couple of minutes." };
+  }
+  if (viaShopify && gift.order_status === "unknown" && Date.now() - claimedAt < UNKNOWN_WAIT_MS) {
     return {
       ok: false,
       code: "busy",
@@ -95,9 +104,9 @@ export async function refundGift(
   if (gift.refund_status === "none") {
     // Shipped already? Then the piñata is with the carrier; a refund is a
     // decision, not a cancellation.
-    if (gift.shopify_order_id && !opts.evenIfShipped) {
+    if (viaShopify && gift.order_id && !opts.evenIfShipped) {
       try {
-        const state = await orders.orderState(gift.shopify_order_id);
+        const state = await orders.orderState(gift.order_id);
         if (state?.shipped && !state.cancelled) {
           return {
             ok: false,
@@ -114,10 +123,11 @@ export async function refundGift(
           set refund_status = 'started', refund_step = 'claimed', refund_reason = $2, refund_by = $3,
               refund_started_at = $4, refund_cents = total_cents, refund_error = null, updated_at = $4
         where id = $1 and refund_status = 'none'
-          and (shopify_status in ('pending', 'failed', 'created', 'canceled')
-               or (shopify_status in ('creating', 'unknown') and shopify_claimed_at < $5::timestamptz))
+          and (order_status in ('pending', 'failed', 'created', 'canceled')
+               or (order_status in ('creating', 'unknown') and order_claimed_at < $5::timestamptz))
         returning *`,
-      [gift.id, reason, actor, nowIso(), new Date(Date.now() - UNKNOWN_WAIT_MS).toISOString()],
+      [gift.id, reason, actor, nowIso(),
+        new Date(Date.now() - (viaShopify ? UNKNOWN_WAIT_MS : 2 * 60_000)).toISOString()],
     );
     if (!claim.rows[0]) {
       return { ok: false, code: "busy", error: "This piñata is being worked on — try again in a moment." };
@@ -131,36 +141,66 @@ export async function refundGift(
   const cents = gift.refund_cents ?? gift.total_cents;
   const note = `Refunded by ${gift.refund_by ?? actor}: ${gift.refund_reason ?? reason}`.slice(0, 255);
 
-  // 1. The Shopify order: find it if a try was lost, cancel it if it hasn't
-  //    shipped, and make sure none is created later.
+  // 1. Fulfillment: stop the piñata being made or shipped.
   if (!past(gift, "canceled")) {
-    try {
-      if (!gift.shopify_order_id && gift.shopify_attempts > 0) {
-        const found = await orders.findByTag(gift.ref);
-        if (found) {
+    if (!viaShopify) {
+      if (gift.order_status === "created") {
+        const c = await paper()
+          .cancelUnit(cart.ref, gift.ref)
+          .catch((e) => ({ ok: false as const, tooLate: false, error: errText(e) }));
+        if (c.ok) {
+          await db.query(`update builder_multi_gifts set order_status = 'canceled', updated_at = $2 where id = $1`, [
+            gift.id,
+            nowIso(),
+          ]);
+        } else if (c.tooLate && !opts.evenIfShipped) {
+          // Nothing has been done: give the piñata back untouched.
           await db.query(
-            `update builder_multi_gifts set shopify_status = 'created', shopify_order_id = $2, shopify_order_name = $3, updated_at = $4 where id = $1`,
-            [gift.id, found.id, found.name, nowIso()],
+            `update builder_multi_gifts
+                set refund_status = 'none', refund_step = null, refund_reason = null, refund_by = null,
+                    refund_started_at = null, refund_cents = null, refund_error = null, updated_at = $2
+              where id = $1 and refund_status = 'started' and stripe_refund_id is null`,
+            [gift.id, nowIso()],
           );
-          gift = { ...gift, shopify_status: "created", shopify_order_id: found.id, shopify_order_name: found.name };
+          return {
+            ok: false,
+            code: "shipped",
+            error: "Paper has already labelled or shipped this piñata. Refund it anyway only if that is what you mean.",
+          };
+        } else if (!c.tooLate) {
+          return stop(db, gift, `Paper didn't cancel the piñata: ${c.error}`);
         }
       }
-      if (gift.shopify_order_id) {
-        const state = await orders.orderState(gift.shopify_order_id);
-        if (state && !state.cancelled && !state.shipped) {
-          const c = await orders.cancelOrder(gift.shopify_order_id, note);
-          if (!c.ok) return stop(db, gift, `Shopify wouldn't cancel the order: ${c.error}`);
+      // Not at Paper yet: it is cancelled there when its cart arrives.
+    } else {
+      try {
+        if (!gift.order_id && gift.order_attempts > 0) {
+          const found = await orders.findByTag(gift.ref);
+          if (found) {
+            await db.query(
+              `update builder_multi_gifts set order_status = 'created', order_id = $2, order_name = $3, updated_at = $4 where id = $1`,
+              [gift.id, found.id, found.name, nowIso()],
+            );
+            gift = { ...gift, order_status: "created", order_id: found.id, order_name: found.name };
+          }
         }
-      } else {
-        // Never made: it never will be (settle skips refunded piñatas, and
-        // this marks it plainly).
-        await db.query(
-          `update builder_multi_gifts set shopify_status = 'canceled', updated_at = $2 where id = $1 and shopify_order_id is null`,
-          [gift.id, nowIso()],
-        );
+        if (gift.order_id) {
+          const state = await orders.orderState(gift.order_id);
+          if (state && !state.cancelled && !state.shipped) {
+            const c = await orders.cancelOrder(gift.order_id, note);
+            if (!c.ok) return stop(db, gift, `Shopify wouldn't cancel the order: ${c.error}`);
+          }
+        } else {
+          // Never made: it never will be (delivery skips refunded piñatas,
+          // and this marks it plainly).
+          await db.query(
+            `update builder_multi_gifts set order_status = 'canceled', updated_at = $2 where id = $1 and order_id is null`,
+            [gift.id, nowIso()],
+          );
+        }
+      } catch (e) {
+        return stop(db, gift, `Couldn't reach Shopify: ${errText(e)}`);
       }
-    } catch (e) {
-      return stop(db, gift, `Couldn't reach Shopify: ${errText(e)}`);
     }
     gift = await setStep(db, gift, "canceled");
   }
@@ -196,11 +236,11 @@ export async function refundGift(
     }
   }
 
-  // 3. Record the refund on the Shopify order (no money moves there).
+  // 3. (Shopify route only) record the refund on the Shopify order.
   if (!past(gift, "recorded")) {
-    if (gift.shopify_order_id) {
+    if (viaShopify && gift.order_id) {
       try {
-        const state = await orders.orderState(gift.shopify_order_id);
+        const state = await orders.orderState(gift.order_id);
         if (state && state.refundedCents < cents) {
           const r = await orders.recordRefund(state, cents, note, `ma-refund-${gift.id}`);
           if (!r.ok) return stop(db, gift, `The money is refunded, but Shopify didn't record it: ${r.error}`);

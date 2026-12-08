@@ -18,11 +18,17 @@ export type PublicGift = {
   arrives: string;
   carrier: string;
   rows: PriceRow[];
+  discountCents: number;
+  discountLabel: string;
   taxCents: number;
   taxLabel: string;
   totalCents: number;
-  /** "#201845" once Shopify has the order; null while it is being set up. */
-  orderName: string | null;
+  /** Handed to fulfillment (it will be made and shipped). */
+  placed: boolean;
+  /** The day it is planned to ship, when known (YYYY-MM-DD). */
+  shipDay: string | null;
+  trackingNumber: string | null;
+  trackingUrl: string | null;
   refunded: boolean;
 };
 
@@ -32,6 +38,8 @@ export type PublicCart = {
   email: string;
   merchCents: number;
   shippingCents: number;
+  discountCents: number;
+  discountCodes: string;
   taxCents: number;
   totalCents: number;
   /** Back to Stripe, while the payment page is still open. */
@@ -51,6 +59,8 @@ export function publicCart(cart: CartRow, gifts: GiftRow[]): PublicCart {
     email: cart.buyer_email,
     merchCents: cart.merch_cents,
     shippingCents: cart.shipping_cents,
+    discountCents: cart.discount_cents,
+    discountCodes: cart.discount_codes,
     taxCents: cart.tax_cents,
     totalCents: cart.total_cents,
     payUrl: open ? cart.stripe_session_url : null,
@@ -62,10 +72,15 @@ export function publicCart(cart: CartRow, gifts: GiftRow[]): PublicCart {
       arrives: g.summary.arrives,
       carrier: g.carrier === "usps" ? "USPS First Class" : "FedEx",
       rows: g.summary.rows,
+      discountCents: g.discount_cents,
+      discountLabel: g.summary.discountLabel,
       taxCents: g.tax_cents,
       taxLabel: g.summary.taxLabel,
       totalCents: g.total_cents,
-      orderName: g.shopify_order_name,
+      placed: g.order_status === "created",
+      shipDay: g.ship_day,
+      trackingNumber: g.tracking_number,
+      trackingUrl: g.tracking_url && /^https:\/\//.test(g.tracking_url) ? g.tracking_url : null,
       refunded: g.refund_status === "refunded",
     })),
   };

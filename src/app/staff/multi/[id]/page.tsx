@@ -27,20 +27,20 @@ const when = (d: Date | string | null) =>
       })
     : "—";
 
-const ORDER_WORDS: Record<GiftRow["shopify_status"], [string, string]> = {
-  pending: ["Not created yet", "pillWait"],
-  creating: ["Being created…", "pillWait"],
-  created: ["Created", "pillGood"],
-  unknown: ["Shopify didn't answer — checking again 10 minutes after the try", "pillWait"],
-  failed: ["Shopify refused it", "pillBad"],
-  canceled: ["Never created (refunded first)", "pill"],
+const ORDER_WORDS: Record<GiftRow["order_status"], [string, string]> = {
+  pending: ["Not sent yet", "pillWait"],
+  creating: ["Being sent…", "pillWait"],
+  created: ["Paper has it", "pillGood"],
+  unknown: ["No answer — checking again 10 minutes after the try", "pillWait"],
+  failed: ["Not delivered — Paper didn't take the order", "pillBad"],
+  canceled: ["Cancelled (refunded)", "pill"],
 };
 
 const REFUND_STEPS: Record<string, string> = {
-  claimed: "started; Shopify order not cancelled yet",
-  canceled: "order cancelled; money NOT refunded yet",
-  money: "money refunded; not yet recorded on the Shopify order",
-  recorded: "refunded and recorded; Stripe Tax record not reversed yet",
+  claimed: "started; the piñata is NOT cancelled in Paper yet and no money has moved",
+  canceled: "cancelled in Paper; money NOT refunded yet",
+  money: "money refunded; Stripe Tax record not reversed yet",
+  recorded: "money refunded; Stripe Tax record not reversed yet",
   tax: "finishing",
 };
 
@@ -78,6 +78,12 @@ async function Detail({ id }: { id: string }) {
               <td>Delivery</td>
               <td className={s.num}>{formatCents(cart.shipping_cents)}</td>
             </tr>
+            {cart.discount_cents > 0 && (
+              <tr>
+                <td>Discount ({cart.discount_codes})</td>
+                <td className={s.num}>−{formatCents(cart.discount_cents)}</td>
+              </tr>
+            )}
             <tr>
               <td>Sales tax</td>
               <td className={s.num}>{formatCents(cart.tax_cents)}</td>
@@ -95,7 +101,17 @@ async function Detail({ id }: { id: string }) {
         <p className={s.small}>
           Stripe payment: {cart.stripe_payment_intent ?? "—"} · Receipt:{" "}
           {cart.receipt_status === "sent" ? `sent ${when(cart.receipt_sent_at)} CT` : cart.receipt_status}
-          {cart.receipt_error ? ` (${cart.receipt_error})` : ""} · Find the orders in Shopify by tag <code>{cart.ref}</code>
+          {cart.receipt_error ? ` (${cart.receipt_error})` : ""} ·{" "}
+          {cart.fulfillment === "shopify" ? (
+            <>
+              Find the orders in Shopify by tag <code>{cart.ref}</code>
+            </>
+          ) : (
+            <>
+              In Paper this is order <code>{cart.ref}</code> (channel builder-multi)
+              {cart.paper_order_id ? "" : " — NOT there yet"}. There is no Shopify order.
+            </>
+          )}
         </p>
       </div>
 
@@ -103,7 +119,7 @@ async function Detail({ id }: { id: string }) {
 
       <h2>Piñatas ({gifts.length})</h2>
       {gifts.map((g) => {
-        const [words, pill] = ORDER_WORDS[g.shopify_status];
+        const [words, pill] = ORDER_WORDS[g.order_status];
         const a = g.recipient;
         return (
           <div key={g.id} className={s.card}>
@@ -119,17 +135,40 @@ async function Detail({ id }: { id: string }) {
               {g.summary.arrives} · {g.carrier === "usps" ? "USPS First Class" : "FedEx"} · tag <code>{g.ref}</code>
             </p>
             <p style={{ margin: "0 0 4px" }}>
-              Shopify order: <span className={`${s.pill} ${s[pill] ?? ""}`}>{words}</span>{" "}
-              {g.shopify_order_name && <strong>{g.shopify_order_name}</strong>}{" "}
-              {g.shopify_attempts > 0 && g.shopify_status !== "created" && (
+              {cart.fulfillment === "shopify" ? "Shopify order" : "Workshop (Paper)"}:{" "}
+              <span className={`${s.pill} ${s[pill] ?? ""}`}>{words}</span>{" "}
+              {g.order_name && <strong>{g.order_name}</strong>}{" "}
+              {g.ship_day && g.order_status === "created" && !g.shipped_at && (
+                <span className={s.small}>ships {g.ship_day}</span>
+              )}{" "}
+              {g.order_attempts > 0 && g.order_status !== "created" && (
                 <span className={s.small}>
-                  ({g.shopify_attempts} {g.shopify_attempts === 1 ? "try" : "tries"}, last {when(g.shopify_claimed_at)} CT)
+                  ({g.order_attempts} {g.order_attempts === 1 ? "try" : "tries"}, last {when(g.order_claimed_at)} CT)
                 </span>
               )}
             </p>
-            {g.shopify_error && g.shopify_status !== "created" && <p className={s.err}>{g.shopify_error}</p>}
+            {g.order_error && g.order_status !== "created" && <p className={s.err}>{g.order_error}</p>}
+            {g.shipped_at && (
+              <p style={{ margin: "0 0 4px" }}>
+                <span className={`${s.pill} ${s.pillGood}`}>Shipped {when(g.shipped_at)} CT</span>{" "}
+                {g.tracking_url ? (
+                  <a href={g.tracking_url} rel="noreferrer">
+                    {g.tracking_carrier} {g.tracking_number}
+                  </a>
+                ) : (
+                  <>
+                    {g.tracking_carrier} {g.tracking_number}
+                  </>
+                )}{" "}
+                <span className={s.small}>
+                  · shipped email:{" "}
+                  {g.shipped_mail === "sent" ? "sent" : g.shipped_mail === "failed" ? "FAILED — retried daily" : "not yet"}
+                </span>
+              </p>
+            )}
             <p className={s.small} style={{ margin: "0 0 4px" }}>
-              Piñata {formatCents(g.merch_cents)} · delivery {formatCents(g.shipping_cents)} · tax{" "}
+              Piñata {formatCents(g.merch_cents)} · delivery {formatCents(g.shipping_cents)}
+              {g.discount_cents > 0 ? ` · discount −${formatCents(g.discount_cents)}` : ""} · tax{" "}
               {formatCents(g.tax_cents)}
               {g.tax.notCollecting ? " (no tax collected in this state)" : ""} · Stripe Tax record:{" "}
               {g.tax_txn_status === "recorded" ? "recorded" : g.tax_txn_status === "failed" ? "failed" : "not yet"}

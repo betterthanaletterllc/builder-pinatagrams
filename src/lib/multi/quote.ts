@@ -14,8 +14,9 @@ import {
 } from "../order-core";
 import { validateAddress } from "../../v2/lib/address";
 import { MULTI_MAX_GIFTS } from "./config";
+import { applyCodes, type Described, type GiftDiscount } from "./discount";
 import { TaxUnavailable, type TaxAnswer, type TaxRequest } from "./tax";
-import type { CartQuote, GiftInput, GiftQuote, GiftTax, PriceRow } from "./types";
+import type { CartQuote, CodeLine, GiftInput, GiftQuote, GiftTax, PriceRow } from "./types";
 
 /**
  * Price a several-recipient cart: every gift checked and priced by the SAME
@@ -147,16 +148,26 @@ export function priceGift(
   };
 }
 
-/** What Stripe Tax is asked about one gift. */
-export function taxRequest(g: PricedGift): TaxRequest {
+/** What Stripe Tax is asked about one gift — AFTER its discount: tax is
+ *  worked out on what the buyer actually pays for each line. */
+export function taxRequest(g: PricedGift, off?: GiftDiscount): TaxRequest {
+  const cents = lineCents(g);
   return {
     address: g.line.address,
     lines: [
-      { reference: "pinata", cents: g.unitCents },
-      ...g.line.addons.map((a) => ({ reference: `addon:${a.id}`, cents: a.priceCents })),
+      { reference: "pinata", cents: cents[0] - (off?.lines[0] ?? 0) },
+      ...g.line.addons.map((a, i) => ({
+        reference: `addon:${a.id}`,
+        cents: cents[i + 1] - (off?.lines[i + 1] ?? 0),
+      })),
     ],
-    shippingCents: g.shippingCents,
+    shippingCents: g.shippingCents - (off?.shippingCents ?? 0),
   };
+}
+
+/** A gift's priced lines: the piñata, then each add-on. */
+export function lineCents(g: PricedGift): number[] {
+  return [g.unitCents, ...g.line.addons.map((a) => a.priceCents)];
 }
 
 export type QuoteResult = {
@@ -164,6 +175,8 @@ export type QuoteResult = {
   /** Same order as the input; null where the gift has problems. */
   priced: (PricedGift | null)[];
   taxes: (GiftTax | null)[];
+  /** What the codes take off each gift (zeros when none apply). */
+  discounts: GiftDiscount[];
 };
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T, i: number) => Promise<R>): Promise<R[]> {
@@ -177,9 +190,12 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (t: T, i: number) =
   return out;
 }
 
+const NO_CODES: Described = { rules: [], unknown: [], unchecked: [], refused: [] };
+
 /**
  * The whole cart, priced. `taxFor` is how tax is asked (cached for the cart
- * page, fresh for the charge); pass null to price without tax. Throws
+ * page, fresh for the charge); pass null to price without tax. `codes` are
+ * the discount codes as the hub described them just now. Throws
  * TaxUnavailable when Stripe can't be asked — the caller says so and takes
  * no payment.
  */
@@ -187,6 +203,7 @@ export async function quoteCart(
   gifts: GiftInput[],
   world: World,
   taxFor: ((req: TaxRequest) => Promise<TaxAnswer>) | null,
+  codes: { sent: string[]; described: Described } = { sent: [], described: NO_CODES },
 ): Promise<QuoteResult> {
   const seen = new Set<string>();
   const checked = gifts.map((g, i) => {
@@ -200,11 +217,30 @@ export async function quoteCart(
   });
   const priced = checked.map((r) => (r.ok ? r.gift : null));
   const allOk = priced.every(Boolean);
+
+  // Codes act on the whole cart, so they wait until every gift is buyable.
+  const none: GiftDiscount = { lines: [], shippingCents: 0, totalCents: 0 };
+  const applied = allOk
+    ? applyCodes(
+        (priced as PricedGift[]).map((g) => ({ lines: lineCents(g), shippingCents: g.shippingCents })),
+        codes.described,
+        codes.sent,
+      )
+    : { perGift: priced.map(() => none), codes: [] as CodeLine[], totalCents: 0 };
+  const off = applied.perGift;
+  // A code can lower a piñata's price; it can't make one free here (Stripe
+  // takes no $0 lines, and a free piñata is a staff decision, not a code's).
+  const free = (i: number) => {
+    const g = priced[i]!;
+    return g.merchCents + g.shippingCents - off[i].totalCents <= 0;
+  };
+  const anyFree = allOk && priced.some((_, i) => free(i));
+
   // Tax only once every gift is buyable: no paid Stripe calls for a cart
   // that can't be bought yet.
   const answers: (TaxAnswer | null)[] =
-    taxFor && allOk
-      ? await mapLimit(priced as PricedGift[], 4, (g) => taxFor(taxRequest(g)))
+    taxFor && allOk && !anyFree
+      ? await mapLimit(priced as PricedGift[], 4, (g, i) => taxFor(taxRequest(g, off[i])))
       : priced.map(() => null);
 
   const quotes: GiftQuote[] = checked.map((r, i) => {
@@ -218,6 +254,7 @@ export async function quoteCart(
         rows: [],
         merchCents: 0,
         shippingCents: 0,
+        discountCents: 0,
         taxCents: null,
         taxLabel: "",
         totalCents: null,
@@ -233,27 +270,27 @@ export async function quoteCart(
       rows: g.rows,
       merchCents: g.merchCents,
       shippingCents: g.shippingCents,
+      discountCents: off[i].totalCents,
     };
+    const stop = (code: string, message: string) => ({
+      ...base,
+      problems: [{ code, message }],
+      taxCents: null,
+      taxLabel: "",
+      totalCents: null,
+    });
+    if (anyFree && free(i)) {
+      return stop("discount_too_large", "A code can't cover the whole price of a piñata here — remove the code to continue.");
+    }
     if (a && !a.ok) {
-      return {
-        ...base,
-        problems: [
-          {
-            code: "address_tax",
-            message: "We couldn't place this address for sales tax — check the street, city, state and ZIP code.",
-          },
-        ],
-        taxCents: null,
-        taxLabel: "",
-        totalCents: null,
-      };
+      return stop("address_tax", "We couldn't place this address for sales tax — check the street, city, state and ZIP code.");
     }
     return {
       ...base,
       problems: [],
       taxCents: a ? a.tax.taxCents : null,
       taxLabel: a ? a.tax.label : "",
-      totalCents: a ? g.merchCents + g.shippingCents + a.tax.taxCents : null,
+      totalCents: a ? g.merchCents + g.shippingCents - off[i].totalCents + a.tax.taxCents : null,
     };
   });
   const taxes = answers.map((a) => (a && a.ok ? a.tax : null));
@@ -264,12 +301,15 @@ export async function quoteCart(
       gifts: quotes,
       merchCents: sum((q) => q.merchCents),
       shippingCents: sum((q) => q.shippingCents),
+      discountCents: sum((q) => q.discountCents),
+      codes: applied.codes,
       taxCents: ready ? sum((q) => q.taxCents ?? 0) : null,
       totalCents: ready ? sum((q) => q.totalCents ?? 0) : null,
       ready,
     },
     priced,
     taxes,
+    discounts: off,
   };
 }
 

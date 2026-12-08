@@ -31,6 +31,8 @@ export type MultiCart = {
   v: 1;
   gifts: MultiGift[];
   email: string;
+  /** Discount codes typed on the cart page (at most two are used). */
+  codes: string[];
   /** The key sent with "Pay", and what the cart looked like when it was
    *  made: the same cart re-sends the same key (one payment page); a
    *  changed cart gets a new one. */
@@ -50,6 +52,7 @@ export const EMPTY_MULTI: MultiCart = {
   v: 1,
   gifts: [],
   email: "",
+  codes: [],
   clientKey: null,
   keyFor: null,
   lastToken: null,
@@ -109,6 +112,9 @@ export function parseMultiCart(raw: string | null): MultiCart {
       v: 1,
       gifts,
       email: str(o.email),
+      codes: Array.isArray(o.codes)
+        ? o.codes.filter((x): x is string => typeof x === "string" && !!x.trim()).slice(0, 2)
+        : [],
       clientKey: str(o.clientKey) || null,
       keyFor: str(o.keyFor) || null,
       lastToken: str(o.lastToken) || null,
@@ -193,8 +199,8 @@ export function wireGifts(gifts: MultiGift[]): GiftInput[] {
 }
 
 /** Changes whenever anything that would be charged or sent changes. */
-export function cartSignature(gifts: MultiGift[], email: string): string {
-  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts)]);
+export function cartSignature(gifts: MultiGift[], email: string, codes: string[] = []): string {
+  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts), codes]);
 }
 
 export function newClientKey(): string {

@@ -71,7 +71,7 @@ async function List() {
         <th>Group</th>
         <th>Buyer</th>
         <th>Where it stands</th>
-        <th>Shopify orders</th>
+        <th>At the workshop</th>
         <th className={s.num}>Paid</th>
       </tr>
     </thead>
@@ -83,7 +83,8 @@ async function List() {
         <SignOut />
       </div>
       <p className={s.sub}>
-        Carts with several recipients, paid through Stripe. Each piñata becomes its own Shopify order after payment.
+        Carts with several recipients, paid through Stripe. After payment the whole cart goes straight to Paper
+        (the workshop system) as one order — there is no Shopify order for these.
       </p>
 
       <div className={`${s.card} ${on && !missing.length ? s.ok : s.warn}`}>
