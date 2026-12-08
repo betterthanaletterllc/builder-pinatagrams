@@ -8,21 +8,22 @@ import type { PaperUnit } from "./types";
  * as ONE order with a unit per piñata; Paper schedules, prints and labels
  * each unit, and tells the builder when one ships.
  *
- * The shape is the contract in docs/overnight/HANDOFF.md ("Builder → Paper
- * Next, paid multi-recipient carts"). Paper refuses unknown fields, so only
- * documented ones are sent; and it refuses the same Idempotency-Key with a
- * different body, so the body for a cart is built from saved values only and
- * is the same on every try.
+ * The contract is docs/overnight/intake-orders.md, written by the Paper
+ * side once its half was built; lib/multi/paper-contract is that document
+ * as code. Paper refuses unknown fields, so only documented ones are sent;
+ * and it refuses the same Idempotency-Key with a different body, so the
+ * body for a cart is built from saved values only and is the same on every
+ * try.
  *
- * Built against a fake (tests/helpers/multi.ts): the receiving side was
- * being written at the same time and has never been called from here.
+ * Still never CALLED from here: built and tested against a stand-in
+ * (tests/helpers/multi.ts) that applies the contract's rules.
  */
 
 export type PaperIntakeBody = {
   channel: "builder-multi";
   reference: string;
   placedAt: string;
-  buyer: { name: string; email: string };
+  buyer: { name: string; email: string; phone?: string };
   payment: { provider: "stripe"; paymentIntentId: string; paidCents: number; currency: "usd" };
   discount: { code: string; cents: number } | null;
   units: PaperUnit[];

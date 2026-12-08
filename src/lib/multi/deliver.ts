@@ -57,14 +57,19 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
     channel: "builder-multi",
     reference: cart.ref,
     placedAt: new Date(cart.paid_at ?? cart.created_at).toISOString(),
-    buyer: { name: cart.buyer_name || cart.buyer_email, email: cart.buyer_email },
+    buyer: {
+      name: (cart.buyer_name || cart.buyer_email).slice(0, 120),
+      email: cart.buyer_email,
+      ...(cart.buyer_phone ? { phone: cart.buyer_phone } : {}),
+    },
     payment: {
       provider: "stripe",
       paymentIntentId: cart.stripe_payment_intent ?? "",
       paidCents: cart.paid_cents ?? cart.total_cents,
       currency: "usd",
     },
-    discount: cart.discount_cents > 0 ? { code: cart.discount_codes, cents: cart.discount_cents } : null,
+    // (Paper takes one code field of up to 80 characters; two codes go in it, comma-separated.)
+    discount: cart.discount_cents > 0 ? { code: cart.discount_codes.slice(0, 80), cents: cart.discount_cents } : null,
     units: gifts.flatMap((g) => (g.order_input.kind === "paper" ? [g.order_input.unit] : [])),
   };
 }

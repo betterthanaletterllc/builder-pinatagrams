@@ -45,6 +45,7 @@ const start = (over: Partial<StartInput> = {}) =>
   startMultiCheckout(db, {
     gifts: TWO,
     email: "buyer@example.com",
+    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: TWO_TOTAL,
     reqHost: HOST,

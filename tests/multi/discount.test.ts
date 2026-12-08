@@ -7,6 +7,7 @@ import { loadWorld, quoteCart } from "@/lib/multi/quote";
 import { freshGiftTax } from "@/lib/multi/tax";
 import { discountAmountCents, type HubDiscount } from "@/lib/hub";
 import { ADDRESS_B, NOW } from "../helpers/fixtures";
+import { artSha } from "../helpers/harness";
 import { freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
 
 let db: Db;
@@ -294,9 +295,8 @@ describe("fingerprinting a library design's print file", () => {
   const URL_A = "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png";
 
   it("is the sha256 of the file's bytes, downloaded once and then remembered", async () => {
-    const { createHash } = await import("node:crypto");
     const sha = await artHash(db, URL_A);
-    expect(sha).toBe(createHash("sha256").update(`print file at ${URL_A}`).digest("hex"));
+    expect(sha).toBe(artSha(URL_A));
     expect(await artHash(db, URL_A)).toBe(sha);
     expect(f.hub.artRequests).toEqual([URL_A]);
   });

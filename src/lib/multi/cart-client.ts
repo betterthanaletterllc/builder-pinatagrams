@@ -31,6 +31,9 @@ export type MultiCart = {
   v: 1;
   gifts: MultiGift[];
   email: string;
+  /** The buyer's own phone number, asked once on the cart page: it goes on
+   *  the label of every FedEx piñata that has no number of its own. */
+  phone: string;
   /** Discount codes typed on the cart page (at most two are used). */
   codes: string[];
   /** The key sent with "Pay", and what the cart looked like when it was
@@ -54,6 +57,7 @@ export const EMPTY_MULTI: MultiCart = {
   v: 1,
   gifts: [],
   email: "",
+  phone: "",
   codes: [],
   clientKey: null,
   keyFor: null,
@@ -62,6 +66,9 @@ export const EMPTY_MULTI: MultiCart = {
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+/** The longest phone number a delivery label takes. */
+export const PHONE_MAX = 32;
 
 function cleanGift(raw: unknown): MultiGift | null {
   if (!raw || typeof raw !== "object") return null;
@@ -114,6 +121,7 @@ export function parseMultiCart(raw: string | null): MultiCart {
       v: 1,
       gifts,
       email: str(o.email),
+      phone: str(o.phone).trim().slice(0, PHONE_MAX),
       codes: Array.isArray(o.codes)
         ? o.codes.filter((x): x is string => typeof x === "string" && !!x.trim()).slice(0, 2)
         : [],
@@ -141,8 +149,14 @@ export function loadMultiCart(): MultiCart {
 export function saveMultiCart(cart: MultiCart): boolean {
   if (typeof window === "undefined") return false;
   try {
-    // Nothing worth keeping (the email and codes stay with an empty cart).
-    if (cart.gifts.length === 0 && !cart.lastToken && !cart.email.trim() && cart.codes.length === 0) {
+    // Nothing worth keeping (the email, phone and codes stay with an empty cart).
+    if (
+      cart.gifts.length === 0 &&
+      !cart.lastToken &&
+      !cart.email.trim() &&
+      !cart.phone.trim() &&
+      cart.codes.length === 0
+    ) {
       window.localStorage.removeItem(KEY);
     }
     else window.localStorage.setItem(KEY, JSON.stringify(cart));
@@ -208,6 +222,24 @@ export function discountCodeProblem(raw: string): string | null {
   return "That doesn't look like a discount code. Codes are 2 to 64 letters and numbers (spaces, -, _ and # are fine too).";
 }
 
+/** The buyer's phone box: why a typed number can't go on a delivery label,
+ *  or null. A label takes at least 10 digits and at most 32 characters:
+ *  digits, spaces and + - ( ) . with an optional extension ("x12", "ext 12").
+ *  An empty box gets the same sentence — the page decides whether a number
+ *  is needed at all. */
+export function phoneProblem(phone: string): string | null {
+  const t = phone.trim();
+  const digits = t.replace(/\D/g, "").length;
+  if (
+    digits >= 10 &&
+    t.length <= PHONE_MAX &&
+    /^[\d +().-]+(?:(?:x|ext)[\d +().-]*)?$/i.test(t)
+  ) {
+    return null;
+  }
+  return "Enter a phone number with area code — FedEx needs one for every delivery.";
+}
+
 /** What goes to the server: the selection, without the editor's design
  *  document or preview image (the server prints from the uploaded file). */
 export function wireGifts(gifts: MultiGift[]): GiftInput[] {
@@ -230,8 +262,8 @@ export function wireGifts(gifts: MultiGift[]): GiftInput[] {
 }
 
 /** Changes whenever anything that would be charged or sent changes. */
-export function cartSignature(gifts: MultiGift[], email: string, codes: string[] = []): string {
-  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts), codes]);
+export function cartSignature(gifts: MultiGift[], email: string, codes: string[] = [], phone = ""): string {
+  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts), codes, phone.trim()]);
 }
 
 export function newClientKey(): string {

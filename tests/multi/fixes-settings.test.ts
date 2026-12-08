@@ -71,8 +71,8 @@ describe("settings", () => {
     STRIPE_SECRET_KEY: "sk_test_fake",
     STRIPE_WEBHOOK_SECRET: "whsec_fake",
     PAPER_INTAKE_URL: "https://paper.test",
-    PAPER_INTAKE_SECRET: "intake-token-for-tests",
-    PAPER_NOTIFY_SECRET: "notify-secret-for-tests",
+    PAPER_INTAKE_SECRET: "intake-token-for-tests-0123456789abcdef",
+    PAPER_NOTIFY_SECRET: "notify-secret-for-tests-0123456789abcdef",
     RESEND_API_KEY: "re_fake",
     MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
   };
@@ -132,6 +132,7 @@ describe("flagging a cart tells the alert address — references only", () => {
     const r = await startMultiCheckout(db, {
       gifts: [gift({ id: "a" })],
       email: "buyer@example.com",
+    phone: "512-555-0100",
       clientKey: clientKey(),
       expectedTotalCents: 4871,
       reqHost: HOST,

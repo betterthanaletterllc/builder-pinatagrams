@@ -1,17 +1,18 @@
 import { createHash } from "node:crypto";
 import { CLASSIC_GRAPHIC } from "../flow";
 import type { Db } from "./db";
+import { artUrlProblem, BUILDER_ART_HOST, PAPER_ART_MAX_BYTES } from "./paper-contract";
 
 /**
  * The fingerprint (sha256) of a design's print file.
  *
- * Paper Next takes every unit's front image with its sha256, so the bytes
- * it prints are provably the bytes that were sold. Designs made in the
- * editor and graphics uploaded in the hub already carry one. Library
- * designs — print files on the store's CDN — never had one (a Shopify order
- * didn't need it), so the builder downloads the file once and works it out,
- * then remembers it by address (a CDN address with its ?v= never changes
- * what it serves).
+ * Paper Next takes every unit's front image with its sha256, copies the
+ * file into its own storage while it answers, and REFUSES the whole paid
+ * cart if a file is missing, too big, not a picture, or (for files in the
+ * builder's art store) doesn't match its fingerprint. So before any payment
+ * the builder fetches every design file itself, once, checks the same
+ * things, and works the fingerprint out from the bytes — remembered by
+ * address (an address never changes what it serves).
  *
  * Only files in THIS store's own folder on Shopify's CDN are ever fetched.
  * (cdn.shopify.com serves every Shopify store's uploads; a cart that names
@@ -27,11 +28,28 @@ export function storeCdnPrefix(): string {
   return m ? m[0] : "https://cdn.shopify.com/s/files/none/";
 }
 
-const MAX_BYTES = 25 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
 
+/** PNG, JPEG or WebP — told from the first bytes, as Paper tells it. */
+function isPicture(head: Uint8Array): boolean {
+  const at = (i: number, ...bytes: number[]) => bytes.every((b, k) => head[i + k] === b);
+  return (
+    at(0, 0x89, 0x50, 0x4e, 0x47) || // PNG
+    at(0, 0xff, 0xd8, 0xff) || // JPEG
+    (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) // RIFF....WEBP
+  );
+}
+
+/**
+ * The sha256 of the file at `url`, or null when it is not a file Paper
+ * would take: not in the store's own folder on Shopify's CDN or in the
+ * builder's own art store, not found, empty, over 12 MB, or not a picture.
+ * A null stops the checkout before any payment.
+ */
 export async function artHash(db: Db, url: string): Promise<string | null> {
-  if (!url.startsWith(storeCdnPrefix()) || /[\s\\]/.test(url)) return null;
+  const mine =
+    url.startsWith(storeCdnPrefix()) || (url.startsWith(`https://${BUILDER_ART_HOST}/`) && artUrlProblem(url) === null);
+  if (!mine || /[\s\\]/.test(url)) return null;
   const key = `art:${url}`;
   try {
     const hit = await db.query<{ result: { sha256?: string } }>(
@@ -48,18 +66,20 @@ export async function artHash(db: Db, url: string): Promise<string | null> {
     if (!res.ok || !res.body) return null;
     const hash = createHash("sha256");
     let size = 0;
+    let head: Uint8Array | null = null;
     const reader = res.body.getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!head) head = value.slice(0, 16);
       size += value.byteLength;
-      if (size > MAX_BYTES) {
+      if (size > PAPER_ART_MAX_BYTES) {
         await reader.cancel().catch(() => {});
         return null;
       }
       hash.update(value);
     }
-    if (size === 0) return null;
+    if (size === 0 || !head || !isPicture(head)) return null;
     const sha256 = hash.digest("hex");
     await db
       .query(

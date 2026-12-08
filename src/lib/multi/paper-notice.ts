@@ -11,8 +11,8 @@ import type { CartRow, GiftRow } from "./types";
  * straight to Paper nobody else will.
  *
  * The rule everything here follows: the buyer is only ever told what Paper
- * says RIGHT NOW. Paper announces a label being bought ("unit.shipped") but
- * never one being voided, so a notice is only a hint to go and ask
+ * says RIGHT NOW. Paper announces a shipment ("unit.shipped") but never a
+ * label being voided, so a notice is only a hint to go and ask
  * (GET /api/intake/orders/{reference}); what that answers is what is saved
  * and emailed. The daily sweep asks too, for every cart with a piñata that
  * hasn't shipped — so a notice that never arrives, or arrives before Paper
@@ -25,13 +25,16 @@ import type { CartRow, GiftRow } from "./types";
 export type NoticeResult = { status: 200 | 500; outcome: string };
 
 const https = (u: string | null) => (u && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : "");
-const CANCELLED = /cancel/i;
+/** Paper's word for "it has gone" (docs/overnight/intake-orders.md). A unit
+ *  that is only `labelled` has a tracking number but has NOT shipped yet —
+ *  its label was bought ahead of its ship day — and the buyer isn't told. */
+const SHIPPED = "shipped";
 
 /** Send one piñata's shipped email (once per tracking number). true = sent. */
 export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Promise<boolean> {
   if (gift.shipped_mail === "sent") return true;
   // Nothing to say about a piñata that was cancelled before it shipped.
-  if (!gift.shipped_at || !gift.tracking_number || gift.order_status === "canceled") return true;
+  if (!gift.shipped_at || gift.order_status === "canceled") return true;
   const now = nowIso();
   const claim = await db.query<GiftRow>(
     `update builder_multi_gifts set shipped_mail = 'sending', shipped_mail_at = $2, updated_at = $2
@@ -48,7 +51,7 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
     await mail().send(
       cart.buyer_email,
       shippedEmail(cart, mine, { replaced: mine.shipped_mails > 0 }),
-      `ma-shipped-${gift.id}-${mine.tracking_number}`.slice(0, 200),
+      `ma-shipped-${gift.id}-${mine.tracking_number || "no-tracking"}`.slice(0, 200),
     );
     await db.query(
       `update builder_multi_gifts
@@ -80,10 +83,12 @@ async function syncGift(
   shippedAtHint?: string,
 ): Promise<"shipped" | "not shipped" | "email pending"> {
   const tracking = (unit.trackingNumber ?? "").slice(0, 80);
-  if (!tracking || CANCELLED.test(unit.status)) {
-    // No label at Paper now. If we were holding one the buyer was never
-    // told about (it was voided first), forget it.
-    if (gift.tracking_number && gift.shipped_mails === 0 && gift.shipped_mail !== "sending") {
+  if (unit.status !== SHIPPED) {
+    // Not shipped at Paper now (scheduled, being made, labelled ahead of
+    // its day, held, cancelled — or shipped and then un-shipped by a voided
+    // label). If we were holding a shipment the buyer was never told about,
+    // forget it.
+    if (gift.shipped_at && gift.shipped_mails === 0 && gift.shipped_mail !== "sending") {
       await db.query(
         `update builder_multi_gifts
             set tracking_carrier = null, tracking_number = null, tracking_url = null, shipped_at = null,
@@ -95,22 +100,24 @@ async function syncGift(
     }
     return "not shipped";
   }
+  // Shipped. (A person in Paper can mark a piñata shipped without a
+  // tracking number: the buyer is still told it is on its way.)
   let row = gift;
-  if (gift.tracking_number !== tracking) {
+  if (!gift.shipped_at || (gift.tracking_number ?? "") !== tracking) {
     const at = shippedAtHint && Number.isFinite(Date.parse(shippedAtHint)) ? new Date(shippedAtHint).toISOString() : nowIso();
     const saved = await db.query<GiftRow>(
       `update builder_multi_gifts
           set tracking_carrier = $2, tracking_number = $3, tracking_url = $4,
               shipped_at = coalesce(shipped_at, $5), shipped_mail = 'none', updated_at = $6
-        where id = $1 and (tracking_number is distinct from $3)
+        where id = $1 and (shipped_at is null or coalesce(tracking_number, '') <> coalesce($3, ''))
         returning *`,
-      [gift.id, (unit.carrier ?? gift.carrier).slice(0, 40), tracking, https(unit.trackingUrl).slice(0, 500), at, nowIso()],
+      [gift.id, (unit.carrier ?? gift.carrier).slice(0, 40), tracking || null, https(unit.trackingUrl).slice(0, 500), at, nowIso()],
     );
     if (saved.rows[0]) {
       row = saved.rows[0];
       await logEvent(db, {
         cartId: cart.id, giftId: gift.id, actor: "paper",
-        action: gift.tracking_number ? "tracking_replaced" : "shipped",
+        action: gift.shipped_at ? "tracking_replaced" : "shipped",
         detail: { tracking },
       });
     } else {

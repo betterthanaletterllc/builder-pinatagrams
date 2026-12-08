@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { vi } from "vitest";
 import {
   ADDON_VARIANTS,
+  BLOB_HOST,
   catalog,
   CUSTOM_VARIANTS,
   HUB,
@@ -53,6 +55,14 @@ const json = (body: unknown, status = 200) =>
     headers: { "Content-Type": "application/json" },
   });
 
+/** What the made-up CDN and art store serve at an address: a (tiny, made-up)
+ *  PNG whose bytes depend on the address, so each file has its own fingerprint. */
+export function artBytes(url: string): Uint8Array {
+  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  return new Uint8Array([...png, ...new TextEncoder().encode(`print file at ${url}`)]);
+}
+export const artSha = (url: string) => createHash("sha256").update(artBytes(url)).digest("hex");
+
 export function fakeFetch(world: World): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
@@ -68,11 +78,10 @@ export function fakeFetch(world: World): typeof fetch {
       }
       return json({ error: "not found" }, 404);
     }
-    if (url.startsWith("https://cdn.shopify.com/")) {
+    if (url.startsWith("https://cdn.shopify.com/") || url.startsWith(`${BLOB_HOST}/`)) {
       world.artRequests.push(url);
       if (world.artDown) return new Response("gone", { status: 404 });
-      // each address serves its own (made-up) bytes
-      return new Response(`print file at ${url}`, { status: 200, headers: { "Content-Type": "image/png" } });
+      return new Response(new Blob([artBytes(url) as BlobPart]), { status: 200, headers: { "Content-Type": "image/png" } });
     }
     if (url === `https://${SHOP}.myshopify.com/admin/oauth/access_token`) {
       return json({ access_token: "shpat_test", scope: "write_draft_orders,read_products", expires_in: 86399 });

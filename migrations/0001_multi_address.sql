@@ -22,6 +22,7 @@ create table if not exists builder_multi_carts (
   host                text not null,
   buyer_email         text not null,
   buyer_name          text,
+  buyer_phone         text,                        -- for the carrier (FedEx needs one on every label)
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
   discount_cents      integer not null default 0 check (discount_cents >= 0),

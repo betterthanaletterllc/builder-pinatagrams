@@ -4,8 +4,9 @@ import { contentHash, startMultiCheckout, type StartInput } from "@/lib/multi/ch
 import type { Db } from "@/lib/multi/db";
 import { giftsOf } from "@/lib/multi/store";
 import type { CartRow, GiftInput, GiftRow, PaperUnit } from "@/lib/multi/types";
-import { ADDRESS_A, ADDRESS_B, CUSTOM_GRAPHIC, LIBRARY_GRAPHIC, NOW, SHA_A, USPS_DATE } from "../helpers/fixtures";
-import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
+import { ADDRESS_A, ADDRESS_B, CUSTOM_GRAPHIC, LIBRARY_GRAPHIC, NOW, USPS_DATE } from "../helpers/fixtures";
+import { artSha } from "../helpers/harness";
+import { clientKey, CUSTOM_REAL, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
 
 let db: Db;
 let pg: PGlite;
@@ -39,6 +40,7 @@ const start = (over: Partial<StartInput> = {}) =>
   startMultiCheckout(db, {
     gifts: TWO,
     email: "buyer@example.com",
+    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: TWO_TOTAL,
     reqHost: HOST,
@@ -70,6 +72,7 @@ describe("Pay", () => {
     expect(cart).toMatchObject({
       status: "awaiting_payment",
       buyer_email: "buyer@example.com",
+      buyer_phone: "512-555-0100",
       merch_cents: 7398,
       shipping_cents: 1650,
       tax_cents: 388,
@@ -273,29 +276,198 @@ describe("what Paper will be sent, decided at payment time", () => {
     }
   });
 
-  it("a library design's print file is fingerprinted once (sha256 of the file itself) and remembered", async () => {
-    const { createHash } = await import("node:crypto");
+  it("a library design's print file is fetched and fingerprinted once (sha256 of the file itself) and remembered", async () => {
     const r = await start();
     if (!r.ok) throw new Error(r.error);
     const [cart] = await carts();
     const [a, b] = await giftsOf(db, cart.id);
-    const expected = createHash("sha256").update(`print file at ${LIBRARY_GRAPHIC.art}`).digest("hex");
-    expect(unit(a).art.hash).toBe(expected);
-    expect(unit(b).art.hash).toBe(expected);
+    expect(unit(a).art.hash).toBe(artSha(LIBRARY_GRAPHIC.art));
+    expect(unit(b).art.hash).toBe(artSha(LIBRARY_GRAPHIC.art));
     expect(f.hub.artRequests).toEqual([LIBRARY_GRAPHIC.art]); // two piñatas, one download
     await start({ gifts: [TWO[0]], expectedTotalCents: 5087 });
     expect(f.hub.artRequests).toHaveLength(1); // remembered
   });
 
-  it("a design made in the editor keeps the fingerprint it was saved with — nothing is downloaded", async () => {
+  it("a design made in the editor: its file is fetched too, and must still be the file that was saved with it", async () => {
     // version-b: 3499 + 500 custom art + 1000; Texas tax 330 + 83
-    const r = await start({ gifts: [gift({ id: "c", graphic: CUSTOM_GRAPHIC, styleId: "pink-uni" })], expectedTotalCents: 3999 + 1000 + 413 });
+    const total = 3999 + 1000 + 413;
+    const r = await start({ gifts: [gift({ id: "c", graphic: CUSTOM_REAL, styleId: "pink-uni" })], expectedTotalCents: total });
     if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
     const [cart] = await carts();
     const [g] = await giftsOf(db, cart.id);
-    expect(unit(g).art).toEqual({ frontUrl: CUSTOM_GRAPHIC.art, hash: SHA_A });
-    expect(unit(g).sku).toBe("CUSTOM-PINK UNICORN");
-    expect(f.hub.artRequests).toHaveLength(0);
+    expect(unit(g).art).toEqual({ frontUrl: CUSTOM_REAL.art, hash: artSha(CUSTOM_REAL.art) });
+    // Paper takes a SKU without spaces, and a body style naming the same body
+    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
+    expect(f.hub.artRequests).toEqual([CUSTOM_REAL.art]);
+
+    // the file at that address is NOT the one the design was saved with: Paper would refuse the
+    // paid cart (422), so it is refused here, before payment, with what to do about it
+    const stale = await start({ gifts: [gift({ id: "d", graphic: CUSTOM_GRAPHIC, styleId: "pink-uni" })], expectedTotalCents: total });
+    expect(stale).toMatchObject({ ok: false, status: 409, code: "art_unavailable" });
+    if (stale.ok) throw new Error();
+    expect(stale.error).toMatch(/needs saving again/);
+    expect(await carts()).toHaveLength(1);
+  });
+
+  it("a file that is not a picture, or is too big for Paper (12 MB), stops the checkout before payment", async () => {
+    const real = globalThis.fetch;
+    const serve = (body: Uint8Array) =>
+      vi.stubGlobal("fetch", ((u: RequestInfo | URL, init?: RequestInit) =>
+        String(u).startsWith("https://cdn.shopify.com/") ? Promise.resolve(new Response(new Blob([body as BlobPart]), { status: 200 })) : real(u, init)) as typeof fetch);
+    serve(new TextEncoder().encode("<html>not a picture</html>"));
+    expect(await start()).toMatchObject({ ok: false, code: "art_unavailable" });
+    const big = new Uint8Array(12 * 1024 * 1024 + 1);
+    big.set([0x89, 0x50, 0x4e, 0x47]);
+    serve(big);
+    expect(await start()).toMatchObject({ ok: false, code: "art_unavailable" });
+    expect(await carts()).toHaveLength(0);
+    expect(f.stripe.sessions.size).toBe(0);
+  });
+});
+
+describe("what Paper would refuse is refused before payment", () => {
+  it("FedEx needs a phone number: without the buyer's, no payment is taken; with it, it goes on every FedEx label and not on USPS ones", async () => {
+    expect(await start({ phone: "" })).toMatchObject({ ok: false, status: 400, code: "phone" });
+    expect(await start({ phone: "555-0100" })).toMatchObject({ ok: false, status: 400, code: "phone" }); // 7 digits
+    expect(await carts()).toHaveLength(0);
+    const r = await start();
+    if (!r.ok) throw new Error(r.error);
+    const [cart] = await carts();
+    const [a, b] = await giftsOf(db, cart.id);
+    expect(unit(a).recipient.phone).toBe("512-555-0100");
+    expect(unit(b).recipient).not.toHaveProperty("phone"); // USPS
+    // an all-USPS cart needs no phone at all
+    const usps = await start({ phone: "", gifts: [TWO[1]], expectedTotalCents: 4349 });
+    expect(usps.ok).toBe(true);
+  });
+
+  it("an address line too long for a label, FedEx to a military address, and a Chonky by USPS are stopped on the cart page", async () => {
+    const { quoteCart, loadWorld } = await import("@/lib/multi/quote");
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const problems = async (g: GiftInput) => (await quoteCart([g], w, null)).quote.gifts[0].problems.map((p) => p.message);
+    expect(await problems(gift({ address: { ...ADDRESS_A, address1: `${"1 Very Long Street Name ".repeat(5)}Apt 2` } }))).toEqual([
+      "That address line is too long for a shipping label — shorten it to 100 characters.",
+    ]);
+    expect(await problems(gift({ carrier: "fedex", address: { ...ADDRESS_A, city: "APO", zip: "09021" } }))).toEqual([
+      "FedEx can't deliver to a military address — choose USPS for this one.",
+    ]);
+    expect(await problems(gift({ carrier: "usps", deliveryDate: USPS_DATE, address: { ...ADDRESS_A, city: "APO", zip: "09021" } }))).toEqual([]);
+    expect(await problems(TWO[0])).toEqual([]);
+  });
+
+  it("EVERY request the builder builds from a real cart passes every rule of Paper's contract — and the rules do bite", async () => {
+    const { intakeProblem } = await import("@/lib/multi/paper-contract");
+    const { paperIntakeBody } = await import("@/lib/multi/deliver");
+    const { recordPayment } = await import("@/lib/multi/settle");
+    f = await install({ variant: "version-b", discounts: { "SAVE 10": { code: "SAVE 10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 }, "SHIP#FREE": { code: "SHIP#FREE", kind: "shipping", type: "fixed", value: 0, minSubtotalCents: 0 } } });
+    const { quoteCart, loadWorld } = await import("@/lib/multi/quote");
+    const { freshGiftTax } = await import("@/lib/multi/tax");
+    const { describeCodes } = await import("@/lib/multi/discount");
+    const gifts = [
+      gift({ id: "a", addons: ["double-candy"], message: "Line one\nLine two" }),
+      gift({ id: "b", carrier: "usps", deliveryDate: USPS_DATE, address: { ...ADDRESS_B, zip: "741031234" }, message: "" }),
+      gift({ id: "c", graphic: CUSTOM_REAL, styleId: "pink-uni", filling: "Dog Treats", address: { ...ADDRESS_A, name: "Pat Lee", address2: "Suite 9", phone: "(737) 555-0142" } }),
+    ];
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const codes = ["SAVE 10", "SHIP#FREE"];
+    const q = await quoteCart(gifts, w, freshGiftTax, { sent: codes, described: await describeCodes(codes, { db }) });
+    const r = await start({ gifts, discountCodes: codes, expectedTotalCents: q.quote.totalCents! });
+    if (!r.ok) throw new Error(`${r.code}: ${r.error}`);
+    const [cart] = await carts();
+    f.stripe.pay(cart.stripe_session_id!);
+    const paid = (await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test"))!.cart;
+    const body = paperIntakeBody(paid, await giftsOf(db, paid.id));
+    const opts = { key: paid.id, today: "2026-12-08", nowMs: Date.now() };
+    expect(intakeProblem(JSON.parse(JSON.stringify(body)), opts)).toBeNull();
+
+    // spot-check what the contract fixes the form of
+    expect(body).toMatchObject({
+      channel: "builder-multi",
+      reference: "MA-1001",
+      buyer: { name: "Alex Buyer", email: "buyer@example.com", phone: "512-555-0100" },
+      payment: { provider: "stripe", currency: "usd" },
+      discount: { code: "SAVE 10,SHIP#FREE" },
+    });
+    expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
+      ["MA-1001-1", "CUSTOM-GOOGLY", "googly", "78701", "512-555-0100", "fedex"],
+      ["MA-1001-2", "CUSTOM-GOOGLY", "googly", "74103-1234", undefined, "usps"],
+      ["MA-1001-3", "CUSTOM-PINK-UNICORN", "pink unicorn", "78701", "(737) 555-0142", "fedex"],
+    ]);
+    expect(body.units[1].message).toBe("");
+
+    // …and each rule refuses what it should: one change at a time to a body that passed
+    const broken = (change: (b: Record<string, any>) => void) => {
+      const b = JSON.parse(JSON.stringify(body));
+      change(b);
+      return intakeProblem(b, opts)?.field ?? null;
+    };
+    const cases: [string, (b: Record<string, any>) => void][] = [
+      ["(body)", (b) => (b.note = "hello")],
+      ["units[0]", (b) => (b.units[0].designCode = "HBD01")],
+      ["units[0].recipient", (b) => (b.units[0].recipient.province = "TX")],
+      ["units[0].art", (b) => (b.units[0].art.title = "x")],
+      ["channel", (b) => (b.channel = "builder")],
+      ["reference", (b) => (b.reference = "B-1001")],
+      ["reference", (b) => (b.reference = "MA 1001")],
+      ["reference", (b) => (b.reference = "-MA1001")],
+      ["placedAt", (b) => (b.placedAt = "2026-12-08 12:00")],
+      ["placedAt", (b) => (b.placedAt = "2026-12-09T18:00:00Z")],
+      ["buyer.name", (b) => (b.buyer.name = "")],
+      ["buyer.email", (b) => (b.buyer.email = "nope")],
+      ["payment.paymentIntentId", (b) => (b.payment.paymentIntentId = "pi 1")],
+      ["payment.currency", (b) => (b.payment.currency = "cad")],
+      ["discount", (b) => delete b.discount],
+      ["discount.code", (b) => (b.discount.code = "X".repeat(81))],
+      ["units", (b) => (b.units = [])],
+      ["units[1].unitRef", (b) => (b.units[1].unitRef = b.units[0].unitRef)],
+      ["units[0].unitRef", (b) => (b.units[0].unitRef = " MA-1001-1")],
+      ["units[2].sku", (b) => (b.units[2].sku = "CUSTOM-PINK UNICORN")],
+      ["units[0].bodyStyle", (b) => (b.units[0].bodyStyle = "standard")],
+      ["units[0].fillings", (b) => (b.units[0].fillings = "Candy")],
+      ["units[0].addOns", (b) => (b.units[0].addOns = [""])],
+      ["units[0].art.frontUrl", (b) => (b.units[0].art.frontUrl = "https://evil.example/x.png")],
+      ["units[2].art.frontUrl", (b) => (b.units[2].art.frontUrl = b.units[2].art.frontUrl.replace("/builder-art/", "/other/"))],
+      ["units[0].art.hash", (b) => (b.units[0].art.hash = null)],
+      ["units[0].art.insideHash", (b) => (b.units[0].art.insideHash = "a".repeat(64))],
+      ["units[0].message", (b) => (b.units[0].message = "x".repeat(5001))],
+      ["units[0].recipient.name", (b) => (b.units[0].recipient.name = "N".repeat(81))],
+      ["units[0].recipient.address1", (b) => (b.units[0].recipient.address1 = "A".repeat(101))],
+      ["units[0].recipient.state", (b) => (b.units[0].recipient.state = "Texas")],
+      ["units[1].recipient.zip", (b) => (b.units[1].recipient.zip = "741031234")],
+      ["units[0].recipient.country", (b) => (b.units[0].recipient.country = "CA")],
+      ["units[0].recipient.phone", (b) => delete b.units[0].recipient.phone],
+      ["units[0].recipient.phone", (b) => (b.units[0].recipient.phone = "555-0100")],
+      ["units[0].recipient.address1", (b) => (b.units[0].recipient.address1 = "PO Box 12")],
+      ["units[0].recipient.state", (b) => (b.units[0].recipient.city = "APO")],
+      ["units[0].requestedDate", (b) => (b.units[0].requestedDate = "2026-02-30")],
+      ["units[0].requestedDate", (b) => (b.units[0].requestedDate = "2026-12-07")],
+      ["units[0].requestedDate", (b) => (b.units[0].requestedDate = "2028-06-01")],
+      ["units[0].carrier", (b) => (b.units[0].carrier = "ups")],
+      ["units[0].shippingTitle", (b) => (b.units[0].shippingTitle = "Overnight")],
+      ["units[0].taxCents", (b) => (b.units[0].taxCents = 3.5)],
+      ["units[0].priceCents", (b) => (b.units[0].priceCents = -1)],
+    ];
+    for (const [field, change] of cases) expect([field, broken(change)]).toEqual([field, field]);
+    expect(intakeProblem(body, { ...opts, key: "" })?.field).toBe("Idempotency-Key");
+    expect(intakeProblem(body, { ...opts, key: "has space" })?.field).toBe("Idempotency-Key");
+  });
+
+  it("every shipping title the builder can produce is one Paper's table recognises", async () => {
+    const { shippingTitle } = await import("@/lib/order-core");
+    const { unitProblem } = await import("@/lib/multi/paper-contract");
+    const r = await start();
+    if (!r.ok) throw new Error(r.error);
+    const [cart] = await carts();
+    const base = unit((await giftsOf(db, cart.id))[0]);
+    for (const carrier of ["fedex", "usps"] as const)
+      for (const guaranteeCents of [null, 500])
+        for (const guaranteedUnits of [0, 1])
+          for (const freeShip of [false, true]) {
+            const title = shippingTitle({ carrier, guaranteeCents, guaranteedUnits, freeShip });
+            expect([title, unitProblem({ ...base, shippingTitle: title }, "units[0]")]).toEqual([title, null]);
+          }
   });
 });
 

@@ -14,6 +14,7 @@ import {
 } from "../order-core";
 import { validateAddress } from "../../v2/lib/address";
 import { MULTI_MAX_GIFTS } from "./config";
+import { fedexCannotDeliver } from "./paper-contract";
 import { applyCodes, type Described, type GiftDiscount } from "./discount";
 import { TaxUnavailable, type TaxAnswer, type TaxRequest } from "./tax";
 import type { CartQuote, CodeLine, GiftInput, GiftQuote, GiftTax, PriceRow } from "./types";
@@ -108,6 +109,23 @@ export function priceGift(
   const addr = validateAddress(line.address, carrier, ctx.uspsOffered);
   for (const message of Object.values(addr)) {
     if (message) problems.push({ code: "address_invalid", message });
+  }
+  // What the workshop could not put a label on (docs/overnight/
+  // intake-orders.md) — said here, before anyone pays.
+  const a = line.address;
+  if (a.address1.length > 100 || a.address2.length > 100) {
+    problems.push({ code: "address_invalid", message: "That address line is too long for a shipping label — shorten it to 100 characters." });
+  }
+  if (carrier === "fedex" && fedexCannotDeliver({ ...a, state: a.province }) === "military") {
+    problems.push({
+      code: "address_invalid",
+      message: ctx.uspsOffered
+        ? "FedEx can't deliver to a military address — choose USPS for this one."
+        : "FedEx can't deliver to a military address.",
+    });
+  }
+  if (carrier === "usps" && /chonky/i.test(`${line.styleId} ${line.styleName}`)) {
+    problems.push({ code: "carrier_unavailable", message: "The Chonky piñata can't go by USPS — choose FedEx." });
   }
   if (problems.length) return { ok: false, id, carrier, problems };
 

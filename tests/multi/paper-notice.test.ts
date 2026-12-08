@@ -47,6 +47,7 @@ async function paidCart() {
   const r = await startMultiCheckout(db, {
     gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })],
     email: "buyer@example.com",
+    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: 4871 + 4499,
     reqHost: HOST,
@@ -139,6 +140,42 @@ describe("a piñata ships", () => {
       [null, null],
     ]);
     expect((await staffCart(db, cart.id))!.log.map((l) => l.action)).toEqual(expect.arrayContaining(["shipped", "shipped_email_sent"]));
+  });
+
+  it("a label bought AHEAD of the ship day (Paper says 'labelled') is not 'shipped': the buyer hears nothing until it is", async () => {
+    const { cart, token } = await paidCart();
+    f.paper.label("MA-1001", "MA-1001-1", "794600000001");
+    expect(await sweep(db)).toMatchObject({ shippedEmails: 0 });
+    expect(f.mail.sent).toHaveLength(1);
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: null, shipped_at: null });
+    expect((await cartStatus(db, token, { nudge: false }))!.gifts[0].trackingNumber).toBeNull();
+    // its ship day comes: Paper counts it shipped and says so
+    expect(await handlePaperNotice(db, f.paper.ship("MA-1001", "MA-1001-1", "794600000001"))).toEqual({ status: 200, outcome: "shipped" });
+    expect(f.mail.sent).toHaveLength(2);
+  });
+
+  it("a piñata a person in Paper marked shipped WITHOUT a tracking number: the buyer is still told, with no tracking line", async () => {
+    const { cart } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1", null);
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "shipped" });
+    const g = (await giftsOf(db, cart.id))[0];
+    expect(g).toMatchObject({ tracking_number: null, shipped_mail: "sent" });
+    expect(g.shipped_at).not.toBeNull();
+    const mail = f.mail.sent[1].mail;
+    expect(mail.subject).toBe("Your piñata for Sam Rivera has shipped");
+    expect(mail.text).not.toMatch(/Tracking number|Track it/);
+    // the same notice again: nothing more
+    await handlePaperNotice(db, notice);
+    expect(f.mail.sent).toHaveLength(2);
+  });
+
+  it("a label voided after Paper called it shipped, before the buyer was emailed: forgotten, not announced", async () => {
+    const { cart } = await paidCart();
+    const notice = f.paper.ship("MA-1001", "MA-1001-1");
+    f.paper.voidLabel("MA-1001", "MA-1001-1");
+    expect(await handlePaperNotice(db, notice)).toEqual({ status: 200, outcome: "out of date" });
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ tracking_number: null, shipped_at: null });
+    expect(f.mail.sent).toHaveLength(1);
   });
 
   it("the same notice again (Paper retries), or twice at once, sends no second email", async () => {

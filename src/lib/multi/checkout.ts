@@ -15,6 +15,7 @@ import { refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, type GiftDiscount } from "./discount";
 import { giftsProblem, loadWorld, quoteCart, taxRequest, TaxUnavailable, type PricedGift, type World } from "./quote";
+import { unitProblem } from "./paper-contract";
 import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
 import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso, releaseCodes } from "./store";
@@ -73,6 +74,9 @@ export type StartInput = {
   replacesToken?: string | null;
   /** Discount codes as typed (at most two are used). */
   discountCodes?: unknown;
+  /** The buyer's phone: goes on every FedEx label that has no number of
+   *  its own (FedEx makes no label without one). */
+  phone?: unknown;
   analytics?: unknown;
   reqHost: string;
   /** https://builder.pinatagrams.com — where Stripe sends the buyer back. */
@@ -89,7 +93,7 @@ const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 
 /** What makes two carts "the same cart" for a retry of the same key. */
-export function contentHash(gifts: GiftInput[], email: string, codes: string[] = []): string {
+export function contentHash(gifts: GiftInput[], email: string, codes: string[] = [], phone = ""): string {
   const g = (x: GiftInput) => [
     x.id,
     x.styleId,
@@ -106,7 +110,7 @@ export function contentHash(gifts: GiftInput[], email: string, codes: string[] =
     [x.address?.name, x.address?.address1, x.address?.address2, x.address?.city, x.address?.province, x.address?.zip],
   ];
   return createHash("sha256")
-    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g), codes]))
+    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g), codes, ...(phone ? [phone] : [])]))
     .digest("hex");
 }
 
@@ -145,17 +149,27 @@ export function paperUnit(o: {
   world: World;
   giftRef: string;
   artSha256: string | null;
+  /** The buyer's phone, for a FedEx label with no number of its own. */
+  buyerPhone?: string;
 }): PaperUnit {
   const { gift, tax, off } = o;
   const l = gift.line;
   const a = l.address;
+  // The body's name as the store's SKU spells it ("PINK UNICORN"). Paper
+  // takes a SKU without spaces and a body style that names the same body,
+  // compared ignoring case and punctuation — so the SKU goes with hyphens
+  // ("CUSTOM-PINK-UNICORN") and the body style in plain words.
+  const body = customSkuFor(l.styleId).replace(/^CUSTOM-/, "");
+  const ownPhone = phoneOk(a.phone) ? a.phone.trim() : "";
+  const phone = ownPhone || (gift.carrier === "fedex" ? (o.buyerPhone ?? "") : "");
   return {
     unitRef: o.giftRef,
-    sku: customSkuFor(l.styleId),
-    bodyStyle: l.styleId,
+    sku: `CUSTOM-${body.trim().replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
+    bodyStyle: body.toLowerCase(),
     fillings: [l.filling],
     addOns: l.addons.map((x) => x.label),
-    art: { frontUrl: l.frontGraphic, hash: l.frontGraphicSha256 || o.artSha256 },
+    // the fingerprint worked out from the file itself (lib/multi/art-hash)
+    art: { frontUrl: l.frontGraphic, hash: o.artSha256 },
     message: l.message,
     recipient: {
       name: oneLine(a.name),
@@ -166,7 +180,7 @@ export function paperUnit(o: {
       // "787011234" and "78701-1234" are the same ZIP+4; send the usual form
       zip: /^\d{9}$/.test(a.zip) ? `${a.zip.slice(0, 5)}-${a.zip.slice(5)}` : a.zip,
       country: "US",
-      ...(a.phone ? { phone: a.phone } : {}),
+      ...(phone ? { phone } : {}),
     },
     requestedDate: l.deliveryDate,
     carrier: gift.carrier,
@@ -275,6 +289,24 @@ export function frozenOrder(o: {
     },
     totalCents: gift.merchCents + gift.shippingCents - off.totalCents + tax.taxCents,
   };
+}
+
+/** A number a carrier can use: 10 digits or more, 32 characters at most. */
+export const phoneOk = (v: unknown): v is string =>
+  typeof v === "string" && v.trim().length <= 32 && v.replace(/\D/g, "").length >= 10 && /^[\d\s()+.\-xXet]+$/.test(v.trim());
+
+/** Today's date where the workshop is (Central time), YYYY-MM-DD. */
+const centralToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago" }).format(new Date());
+
+/** What to tell the buyer when the workshop would not take a piñata as it
+ *  is. These are rules the cart page already checks; reaching one here
+ *  means the page and the workshop disagree, so it is logged loudly. */
+function unitRefusal(field: string): string {
+  if (field.endsWith("recipient.phone")) return "FedEx needs a phone number for every delivery — add yours above the Pay button.";
+  if (field.includes("recipient.")) return "One of the addresses can't go on a shipping label as it is — check it and try again.";
+  if (field.includes("art.")) return "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.";
+  if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
+  return "One of the piñatas can't be ordered as it is just now — nothing was charged. Please try again, or contact us.";
 }
 
 const fail = (status: number, code: string, error: string, extra: Partial<StartResult> = {}): StartResult =>
@@ -429,8 +461,9 @@ export async function startMultiCheckout(
     return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
   }
   const codes = cleanCodes(input.discountCodes);
+  const buyerPhone = phoneOk(input.phone) ? input.phone.trim() : "";
 
-  const hash = contentHash(input.gifts, email, codes);
+  const hash = contentHash(input.gifts, email, codes, buyerPhone);
   const seen = await cartByClientKey(db, input.clientKey);
   if (seen) return resume(db, seen, hash, input.origin, input.expectedTotalCents);
 
@@ -491,18 +524,44 @@ export async function startMultiCheckout(
       }
     }
   } else {
-    // Paper takes every print file with its fingerprint. Library designs
-    // have none yet: work it out from the file itself (lib/multi/art-hash).
-    const need = [...new Set(priced.filter((g) => !g.line.frontGraphicSha256).map((g) => g.line.frontGraphic))];
-    // (A file outside the store's own CDN folder gets no fingerprint, so a
-    // cart naming one stops here — before any payment.)
-    for (const url of need) {
+    // FedEx makes no label without a phone number; Paper refuses the cart.
+    if (priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone)) && !buyerPhone) {
+      return fail(400, "phone", "Add your phone number — FedEx needs one for every delivery.");
+    }
+    // Paper copies every design file as it takes the order, and refuses the
+    // whole paid cart if one is missing, too big, not a picture, or doesn't
+    // match its fingerprint. So each file is fetched and fingerprinted HERE
+    // first (once; remembered by address) — lib/multi/art-hash.
+    for (const g of priced) {
+      const url = g.line.frontGraphic;
+      if (hashes.has(url)) continue;
       const sha = await artHash(db, url);
       if (!sha) {
-        console.error("multi: couldn't fingerprint a library design's print file");
+        console.error("multi: a design's print file couldn't be fetched and fingerprinted");
         return fail(502, "art_unavailable", "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.");
       }
+      if (g.line.frontGraphicSha256 && g.line.frontGraphicSha256 !== sha) {
+        // The file isn't the one that was saved with this design.
+        console.error("multi: a design's print file no longer matches the fingerprint saved with it");
+        return fail(409, "art_unavailable", `One of the designs needs saving again — edit that piñata, open Edit graphic, press "Use this design", then try again.`);
+      }
       hashes.set(url, sha);
+    }
+    // Every piñata, exactly as it will be sent, against every rule the
+    // workshop applies (lib/multi/paper-contract) — a cart it would refuse
+    // is never charged.
+    const today = centralToday();
+    for (let i = 0; i < priced.length; i++) {
+      const g = priced[i];
+      const draft = paperUnit({
+        gift: g, tax: taxes[i], off: offs[i], world, giftRef: `${refPrefix()}-0-${i + 1}`,
+        artSha256: hashes.get(g.line.frontGraphic) ?? null, buyerPhone,
+      });
+      const p = unitProblem(draft, `units[${i}]`, today);
+      if (p) {
+        console.error(`multi: piñata ${i + 1} would be refused by Paper at ${p.field}: ${p.error}`);
+        return fail(400, "not_ready", unitRefusal(p.field), { quote });
+      }
     }
   }
 
@@ -535,11 +594,11 @@ export async function startMultiCheckout(
         `insert into builder_multi_carts
            (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
             merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
-            analytics, created_at, updated_at)
-         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16)`,
+            analytics, created_at, updated_at, buyer_phone)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
-          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now],
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, buyerPhone || null],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];
@@ -563,7 +622,10 @@ export async function startMultiCheckout(
               }
             : {
                 kind: "paper",
-                unit: paperUnit({ gift, tax, off, world, giftRef, artSha256: hashes.get(gift.line.frontGraphic) ?? null }),
+                unit: paperUnit({
+                  gift, tax, off, world, giftRef, buyerPhone,
+                  artSha256: hashes.get(gift.line.frontGraphic) ?? null,
+                }),
               };
         const summary: GiftSummary = {
           title: gift.line.title,

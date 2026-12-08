@@ -24,6 +24,8 @@ import {
   loadMultiCart,
   MULTI_KEY,
   newClientKey,
+  PHONE_MAX,
+  phoneProblem,
   saveMultiCart,
   wireGifts,
   type MultiCart,
@@ -103,6 +105,16 @@ function todo(g: MultiGift): string | null {
   return null;
 }
 
+/** FedEx won't take a piñata without a phone number on its label; USPS will. */
+const needsPhone = (gifts: MultiGift[]) => gifts.some((g) => g.carrier !== "usps");
+
+/** The buyer's phone as it goes to checkout: what was typed — or nothing,
+ *  when no piñata needs one and what was typed isn't a phone number. */
+function phoneToSend(c: MultiCart): string {
+  const t = c.phone.trim();
+  return !t || (!needsPhone(c.gifts) && phoneProblem(t)) ? "" : t;
+}
+
 export default function SendCart(p: Props) {
   const [cart, setCart] = useState<MultiCart>(EMPTY_MULTI);
   const [ready, setReady] = useState(false);
@@ -118,6 +130,7 @@ export default function SendCart(p: Props) {
   const [busy, setBusy] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [emailTouched, setEmailTouched] = useState(false);
+  const [phoneTouched, setPhoneTouched] = useState(false);
   const [saveProblem, setSaveProblem] = useState(false);
   const [codeInput, setCodeInput] = useState("");
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -355,6 +368,14 @@ export default function SendCart(p: Props) {
   const emailBad = !cart.email.trim()
     ? "Enter your email — your receipt and shipping updates go there."
     : emailProblem(cart.email);
+  // Needed when any piñata goes by FedEx; with USPS only it can stay empty
+  // (a number typed anyway is still checked, but never stops the payment).
+  const phoneNeeded = needsPhone(cart.gifts);
+  const phoneBad = phoneNeeded
+    ? phoneProblem(cart.phone)
+    : cart.phone.trim() && phoneProblem(cart.phone)
+      ? "That phone number doesn't look right — check it, or leave it blank."
+      : null;
   const canPay = !!quote?.ready && quote.totalCents !== null && !editing && quoteCurrent;
 
   const pay = async () => {
@@ -362,8 +383,13 @@ export default function SendCart(p: Props) {
     const total = quote.totalCents;
     const keyNow = wireKey;
     setEmailTouched(true);
+    setPhoneTouched(true);
     if (emailBad) {
       document.getElementById("send-email")?.focus();
+      return;
+    }
+    if (phoneNeeded && phoneBad) {
+      document.getElementById("send-phone")?.focus();
       return;
     }
     inFlight.current = true;
@@ -371,7 +397,8 @@ export default function SendCart(p: Props) {
     setPayError(null);
     const attempt = async (again: boolean): Promise<void> => {
       let current = cartRef.current;
-      const sig = cartSignature(current.gifts, current.email, current.codes);
+      const phone = phoneToSend(current);
+      const sig = cartSignature(current.gifts, current.email, current.codes, phone);
       // The same cart re-sends the same key (one payment page, however many
       // taps); a changed cart gets a new key.
       let key = current.clientKey;
@@ -393,6 +420,7 @@ export default function SendCart(p: Props) {
           body: JSON.stringify({
             gifts: wireGifts(current.gifts),
             email: current.email.trim(),
+            phone,
             clientKey: key,
             expectedTotalCents: total,
             ...(current.codes.length ? { discountCodes: current.codes } : {}),
@@ -912,6 +940,20 @@ export default function SendCart(p: Props) {
               error={emailTouched && emailBad ? emailBad : undefined}
               onBlur={() => setEmailTouched(true)}
               onChange={(e) => commit({ ...cartRef.current, email: e.target.value })}
+            />
+            <TextField
+              id="send-phone"
+              label="Your phone number"
+              type="tel"
+              inputMode="tel"
+              autoComplete="tel"
+              maxLength={PHONE_MAX}
+              optional={!phoneNeeded}
+              hint="FedEx needs a phone number on every delivery. We'll put yours on the label — it's only used if there's a problem delivering."
+              value={cart.phone}
+              error={phoneTouched && phoneBad ? phoneBad : undefined}
+              onBlur={() => setPhoneTouched(true)}
+              onChange={(e) => commit({ ...cartRef.current, phone: e.target.value })}
             />
             {payError && (
               <Callout tone="error" role="alert">

@@ -100,6 +100,7 @@ export type CartRow = {
   host: string;
   buyer_email: string;
   buyer_name: string | null;
+  buyer_phone: string | null;
   merch_cents: number;
   shipping_cents: number;
   discount_cents: number;
@@ -212,7 +213,8 @@ export type PaperUnit = {
   bodyStyle: string;
   fillings: string[];
   addOns: string[];
-  art: { frontUrl: string; hash: string | null };
+  art: { frontUrl: string; hash: string | null; insideUrl?: string; insideHash?: string };
+  /** (`recipient.company` is in Paper's contract; the cart has no such field.) */
   message: string;
   recipient: {
     name: string;

@@ -64,6 +64,7 @@ async function atStripe(gifts = FIVE, total = FIVE_TOTAL, extra: { discountCodes
   const r = await startMultiCheckout(db, {
     gifts,
     email: "buyer@example.com",
+    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: total,
     reqHost: HOST,
@@ -113,7 +114,7 @@ describe("payment → the cart goes to Paper Next", () => {
     expect(await handleStripeEvent(db, completed(sessionId, cart.id))).toEqual({ status: 200, outcome: "complete" });
 
     const paid = (await cartById(db, cart.id))!;
-    expect(paid).toMatchObject({ status: "paid", paid_cents: FIVE_TOTAL, buyer_name: "Alex Buyer", livemode: false, receipt_status: "sent", paper_order_id: "paper_order_1" });
+    expect(paid).toMatchObject({ status: "paid", paid_cents: FIVE_TOTAL, buyer_name: "Alex Buyer", livemode: false, receipt_status: "sent", paper_order_id: "bulk:00000001" });
     expect(f.paper.intakeCalls).toHaveLength(1);
     expect(f.shopify.createCalls).toHaveLength(0);
     expect(f.hub.shopifyCalls).toHaveLength(0);
@@ -296,7 +297,7 @@ describe("payment → the cart goes to Paper Next", () => {
     expect(f.paper.intakeCalls).toHaveLength(1);
     const seen = (await staffCart(db, cart.id))!;
     expect(seen.attention).toMatch(/PAID, NOT DELIVERED/);
-    expect(seen.gifts[0].order_error).toBe("zip is not a US ZIP code (units[1].recipient.zip)");
+    expect(seen.gifts[0].order_error).toBe("A ZIP is five digits, or ZIP+4. (units[1].recipient.zip)");
     expect(seen.log.map((l) => l.action)).toContain("paper_refused");
     // …and it tells nobody but staff: no second receipt, the money is safe at Stripe
     expect(f.mail.sent).toHaveLength(1);

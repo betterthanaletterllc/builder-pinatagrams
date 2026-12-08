@@ -77,8 +77,10 @@ export function multiMissing(): string[] {
   if (!/^https:\/\//.test(paperUrl()) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(paperUrl())) {
     missing.push("PAPER_INTAKE_URL");
   }
-  if (!paperSecret()) missing.push("PAPER_INTAKE_SECRET");
-  if (!paperNotifySecret()) missing.push("PAPER_NOTIFY_SECRET");
+  // Paper refuses to work with either secret under 32 characters, so a
+  // shorter one here can't be the right value.
+  if (paperSecret().length < 32) missing.push("PAPER_INTAKE_SECRET");
+  if (paperNotifySecret().length < 32) missing.push("PAPER_NOTIFY_SECRET");
   if (!resendApiKey()) missing.push("RESEND_API_KEY");
   if (!receiptFrom()) missing.push("MULTI_RECEIPT_FROM");
   return missing;

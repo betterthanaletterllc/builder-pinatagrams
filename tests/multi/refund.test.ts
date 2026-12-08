@@ -43,6 +43,7 @@ async function paidCart(opts: { codes?: string[]; total?: number } = {}) {
   const r = await startMultiCheckout(db, {
     gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })],
     email: "buyer@example.com",
+    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: opts.total ?? TOTAL,
     discountCodes: opts.codes,
