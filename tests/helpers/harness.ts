@@ -1,0 +1,171 @@
+import { vi } from "vitest";
+import {
+  ADDON_VARIANTS,
+  catalog,
+  CUSTOM_VARIANTS,
+  HUB,
+  PRICE,
+  SHOP,
+  type VariantName,
+} from "./fixtures";
+
+/**
+ * A fake of everything the checkout route talks to — the hub's public API
+ * and Shopify's Admin API — so the route can be run for real, end to end,
+ * with no network. Every Shopify GraphQL call is recorded.
+ */
+
+export type ShopifyCall = { query: string; variables: Record<string, unknown> | undefined };
+
+export type World = {
+  variant: VariantName;
+  /** Hub answers for /api/public/discount?code= (absent = unknown code). */
+  discounts: Record<string, unknown>;
+  hubDown: boolean;
+  /** draftOrderCreate fails (userErrors) from this call number on (1-based). */
+  failDraftFrom: number | null;
+  shopifyCalls: ShopifyCall[];
+  draftsCreated: number;
+  hubRequests: string[];
+};
+
+export function newWorld(over: Partial<World> = {}): World {
+  return {
+    variant: "default",
+    discounts: {},
+    hubDown: false,
+    failDraftFrom: null,
+    shopifyCalls: [],
+    draftsCreated: 0,
+    hubRequests: [],
+    ...over,
+  };
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+
+export function fakeFetch(world: World): typeof fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.startsWith(HUB)) {
+      world.hubRequests.push(url.replace(/fresh=\d+/, "fresh=<now>"));
+      if (world.hubDown) return json({ error: "down" }, 503);
+      const u = new URL(url);
+      if (u.pathname === "/api/public/catalog") return json(catalog(world.variant));
+      if (u.pathname === "/api/public/price") return json(PRICE);
+      if (u.pathname === "/api/public/discount") {
+        const code = u.searchParams.get("code") ?? "";
+        return json({ discount: world.discounts[code] ?? null });
+      }
+      return json({ error: "not found" }, 404);
+    }
+    if (url === `https://${SHOP}.myshopify.com/admin/oauth/access_token`) {
+      return json({ access_token: "shpat_test", scope: "write_draft_orders,read_products", expires_in: 86399 });
+    }
+    if (url.startsWith(`https://${SHOP}.myshopify.com/admin/api/`)) {
+      const body = JSON.parse(String(init?.body ?? "{}")) as ShopifyCall;
+      world.shopifyCalls.push({ query: body.query, variables: body.variables });
+      const q = body.query;
+      if (q.includes("product(id: $id)")) {
+        return json({ data: { product: { variants: { nodes: CUSTOM_VARIANTS } } } });
+      }
+      if (q.includes("productVariants(first: 5")) {
+        const want = String(body.variables?.q ?? "");
+        return json({
+          data: {
+            productVariants: {
+              nodes: ADDON_VARIANTS.filter((v) => want === `sku:${JSON.stringify(v.sku)}`),
+            },
+          },
+        });
+      }
+      if (q.includes("draftOrderCreate")) {
+        world.draftsCreated++;
+        if (world.failDraftFrom !== null && world.draftsCreated >= world.failDraftFrom) {
+          return json({
+            data: {
+              draftOrderCreate: {
+                draftOrder: null,
+                userErrors: [{ field: ["input", "lineItems"], message: "nope" }],
+              },
+            },
+          });
+        }
+        const n = 9000 + world.draftsCreated;
+        return json({
+          data: {
+            draftOrderCreate: {
+              draftOrder: {
+                id: `gid://shopify/DraftOrder/${n}`,
+                invoiceUrl: `https://${SHOP}.myshopify.com/invoices/${n}`,
+              },
+              userErrors: [],
+            },
+          },
+        });
+      }
+      return json({ data: {} });
+    }
+    throw new Error(`unexpected fetch in test: ${url}`);
+  }) as typeof fetch;
+}
+
+let ipCounter = 0;
+
+/**
+ * Run POST /api/checkout once, in a fresh copy of the route module (so its
+ * per-instance caches and rate-limit buckets never leak between tests).
+ * `after()` callbacks are swallowed: they are cleanup, not the answer.
+ */
+export async function runCheckout(
+  world: World,
+  body: unknown,
+  opts: { creds?: boolean; host?: string } = {},
+): Promise<{ status: number; json: unknown; draftInputs: unknown[] }> {
+  vi.resetModules();
+  vi.stubGlobal("fetch", fakeFetch(world));
+  vi.stubEnv("NEXT_PUBLIC_HUB_URL", HUB);
+  if (opts.creds === false) {
+    vi.stubEnv("SHOPIFY_SHOP", "");
+    vi.stubEnv("SHOPIFY_CLIENT_ID", "");
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", "");
+  } else {
+    vi.stubEnv("SHOPIFY_SHOP", SHOP);
+    vi.stubEnv("SHOPIFY_CLIENT_ID", "client-id");
+    vi.stubEnv("SHOPIFY_CLIENT_SECRET", "client-secret");
+  }
+  vi.doMock("next/server", async (orig) => ({
+    ...(await orig<typeof import("next/server")>()),
+    after: () => {},
+  }));
+  const { POST } = await import("@/app/api/checkout/route");
+  const before = world.shopifyCalls.length;
+  const res = await POST(
+    new Request("https://builder.pinatagrams.com/api/checkout", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        host: opts.host ?? "builder.pinatagrams.com",
+        "x-forwarded-for": `10.0.0.${++ipCounter % 250}`,
+        "x-pg-flow": "v2",
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+  const draftInputs = world.shopifyCalls
+    .slice(before)
+    .filter((c) => c.query.includes("draftOrderCreate"))
+    .map((c) => c.variables?.input);
+  return { status: res.status, json: scrub(await res.json()), draftInputs: scrub(draftInputs) as unknown[] };
+}
+
+/** Replace the per-draft random nonce so answers compare across runs. */
+export function scrub<T>(v: T): T {
+  return JSON.parse(
+    JSON.stringify(v).replace(/"[a-f0-9]{32}"/g, '"<nonce>"'),
+  ) as T;
+}

@@ -1,0 +1,2090 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`checkout route, as Shopify receives it > USPS order on a two-carrier store 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder2.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "version-b (tiered/fedex+usps)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Dec 15 – Dec 19",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-17",
+            },
+            {
+              "key": "_carrier",
+              "value": "usps",
+            },
+            {
+              "key": "_requestedWindow",
+              "value": "2026-12-15..2026-12-19",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "36.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "6.50",
+          "currencyCode": "USD",
+        },
+        "title": "USPS First Class — arrives around your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-version-b",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > a free-shipping code below its minimum leaves shipping charged 1`] = `
+{
+  "draftInputs": [
+    {
+      "allowDiscountCodesInCheckout": false,
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "discountCodes": [
+        "FREESHIP",
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "10.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > a free-shipping code zeroes the shipping line and rides on the draft 1`] = `
+{
+  "draftInputs": [
+    {
+      "allowDiscountCodesInCheckout": false,
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "discountCodes": [
+        "FREESHIP",
+        "TENOFF",
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "0.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates — free shipping",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > a long message is capped to nine lines; a custom design on a no-library request keeps its rails 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Your custom design",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "custom",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/11111111-1111-4111-8111-111111111111/front.png",
+            },
+            {
+              "key": "_frontGraphicSha256",
+              "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "key": "_designJson",
+              "value": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/11111111-1111-4111-8111-111111111111/design.json",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "line 1
+line 2
+line 3
+line 4
+line 5
+line 6
+line 7
+line 8
+line 9 line 10 line 11 line 12",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "10.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > all-in store with the paid guaranteed date on one of two piñatas 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "all-in (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "Guaranteed date",
+              "value": "Yes",
+            },
+            {
+              "key": "_guaranteedDate",
+              "value": "true",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "40.00",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Standard",
+            },
+            {
+              "key": "Body style",
+              "value": "Standard",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Add-ons",
+              "value": "Double Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "standard",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_addons",
+              "value": "Double Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "40.00",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1002",
+        },
+        {
+          "priceOverride": {
+            "amount": "4.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/2001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "27.00",
+          "currencyCode": "USD",
+        },
+        "title": "FedEx delivery — guaranteed date",
+      },
+      "tags": [
+        "builder",
+        "variant-all-in",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > all-in store, nobody bought the guarantee 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "all-in (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "40.00",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "10.00",
+          "currencyCode": "USD",
+        },
+        "title": "FedEx delivery",
+      },
+      "tags": [
+        "builder",
+        "variant-all-in",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > dry run without Shopify credentials 1`] = `
+{
+  "draftInputs": [],
+  "json": {
+    "draftOrders": [
+      {
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "input": {
+          "customAttributes": [
+            {
+              "key": "_builderHost",
+              "value": "builder2.pinatagrams.com",
+            },
+            {
+              "key": "_builderFlow",
+              "value": "v2",
+            },
+            {
+              "key": "_builderVariant",
+              "value": "version-b (tiered/fedex+usps)",
+            },
+            {
+              "key": "_builderCatalog",
+              "value": "2026-12-08T17:00:00.000Z",
+            },
+            {
+              "key": "_builderNonce",
+              "value": "<nonce>",
+            },
+          ],
+          "lineItems": [
+            {
+              "customAttributes": [
+                {
+                  "key": "Graphic",
+                  "value": "Happy Birthday Confetti — Googly",
+                },
+                {
+                  "key": "Body style",
+                  "value": "Googly",
+                },
+                {
+                  "key": "Filling",
+                  "value": "Candy",
+                },
+                {
+                  "key": "Add-ons",
+                  "value": "Double Candy",
+                },
+                {
+                  "key": "Arrives",
+                  "value": "Tue, Dec 15",
+                },
+                {
+                  "key": "_bodyStyle",
+                  "value": "googly",
+                },
+                {
+                  "key": "_design",
+                  "value": "HBD01",
+                },
+                {
+                  "key": "_frontGraphic",
+                  "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+                },
+                {
+                  "key": "_fillings",
+                  "value": "Candy",
+                },
+                {
+                  "key": "_addons",
+                  "value": "Double Candy",
+                },
+                {
+                  "key": "_requestedDate",
+                  "value": "2026-12-15",
+                },
+                {
+                  "key": "_carrier",
+                  "value": "fedex",
+                },
+                {
+                  "key": "message",
+                  "value": "Happy birthday!
+From: Alex",
+                },
+              ],
+              "originalUnitPrice": "36.99",
+              "quantity": 1,
+              "requiresShipping": true,
+              "title": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "originalUnitPrice": "4.99",
+              "quantity": 1,
+              "requiresShipping": true,
+              "title": "Double Candy",
+            },
+          ],
+          "shippingAddress": {
+            "address1": "100 Example St",
+            "address2": null,
+            "city": "Austin",
+            "countryCode": "US",
+            "firstName": "Sam",
+            "lastName": "Rivera",
+            "phone": null,
+            "province": "TX",
+            "zip": "78701",
+          },
+          "shippingLine": {
+            "priceWithCurrency": {
+              "amount": "10.00",
+              "currencyCode": "USD",
+            },
+            "title": "Guaranteed delivery on your selected dates",
+          },
+          "tags": [
+            "builder",
+            "variant-version-b",
+          ],
+        },
+        "lines": [
+          {
+            "addons": [
+              {
+                "id": "double-candy",
+                "label": "Double Candy",
+                "priceCents": 499,
+                "sku": "DOUBLE-FILLING",
+              },
+            ],
+            "address": {
+              "address1": "100 Example St",
+              "address2": "",
+              "city": "Austin",
+              "name": "Sam Rivera",
+              "phone": "",
+              "province": "TX",
+              "zip": "78701",
+            },
+            "deliveryDate": "2026-12-15",
+            "design": "HBD01",
+            "designJson": "",
+            "filling": "Candy",
+            "fillingCents": 0,
+            "frontGraphic": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            "frontGraphicSha256": "",
+            "graphicAttr": "Happy Birthday Confetti — Googly",
+            "guaranteed": false,
+            "lineId": "l1",
+            "message": "Happy birthday!
+From: Alex",
+            "name": "Happy Birthday Confetti (Googly)",
+            "qty": 1,
+            "styleId": "googly",
+            "styleName": "Googly",
+            "tierCents": 200,
+            "title": "Happy Birthday Confetti — Googly",
+            "window": null,
+          },
+        ],
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+    "dryRun": true,
+    "invoiceEmail": false,
+    "reason": "Shopify credentials aren't configured (needs SHOPIFY_SHOP, SHOPIFY_CLIENT_ID, SHOPIFY_CLIENT_SECRET). This is exactly what would be sent:",
+    "supersedes": {
+      "draftOrderId": "gid://shopify/DraftOrder/1",
+      "nonce": "<nonce>",
+    },
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > every problem with every line comes back at once 1`] = `
+{
+  "draftInputs": [],
+  "json": {
+    "error": "15 things need fixing before checkout. Happy Birthday Confetti (Googly): That body style no longer exists — remove it and pick another.",
+    "lineErrors": [
+      {
+        "code": "style_unavailable",
+        "lineId": "p1",
+        "message": "Happy Birthday Confetti (Googly): That body style no longer exists — remove it and pick another.",
+      },
+      {
+        "code": "style_out_of_stock",
+        "lineId": "p2",
+        "message": "Happy Birthday Confetti (Camo): The Camo body is out of stock right now — swap its style and try again.",
+      },
+      {
+        "code": "quantity_invalid",
+        "lineId": "p2",
+        "message": "Happy Birthday Confetti (Camo): Quantity must be between 1 and 25.",
+      },
+      {
+        "code": "filling_unavailable",
+        "lineId": "p2",
+        "message": "Happy Birthday Confetti (Camo): That filling isn't available anymore — edit the piñata and pick another.",
+      },
+      {
+        "code": "addon_not_allowed",
+        "lineId": "p3",
+        "message": "Happy Birthday Confetti (Googly): Double Candy isn't available with Realsy Dates — edit the piñata and try again.",
+      },
+      {
+        "code": "date_too_soon",
+        "lineId": "p3",
+        "message": "Happy Birthday Confetti (Googly): That's too soon — the earliest it can arrive is Fri, Dec 11.",
+      },
+      {
+        "code": "addon_unavailable",
+        "lineId": "p4",
+        "message": "Happy Birthday Confetti (Googly): One of its add-ons is no longer available — edit the piñata and re-pick.",
+      },
+      {
+        "code": "date_missing",
+        "lineId": "p4",
+        "message": "Happy Birthday Confetti (Googly): Pick a delivery date.",
+      },
+      {
+        "code": "address_incomplete",
+        "lineId": "p4",
+        "message": "Happy Birthday Confetti (Googly): The delivery address is missing the city and the ZIP code.",
+      },
+      {
+        "code": "address_incomplete",
+        "lineId": "p5",
+        "message": "Your design (Googly): Add a delivery address.",
+      },
+      {
+        "code": "design_needs_resave",
+        "lineId": "p5",
+        "message": "Your design (Googly): This design was saved before a recent update — edit the piñata, open Edit graphic, press "Use this design", then try again.",
+      },
+      {
+        "code": "design_not_saved",
+        "lineId": "p6",
+        "message": "Your design (Googly): The design hasn't finished saving — give it a few seconds and try again (or edit the piñata, open Edit graphic, and press "Use this design" to re-save).",
+      },
+      {
+        "code": "graphic_unavailable",
+        "lineId": "p7",
+        "message": "x (Googly): That graphic is no longer available — edit the piñata and pick another.",
+      },
+      {
+        "code": "graphic_style_mismatch",
+        "lineId": "p8",
+        "message": "Your graphic (Standard): That graphic isn't offered on the Standard body — swap the body style or the graphic.",
+      },
+      {
+        "code": "graphic_missing",
+        "lineId": "p9",
+        "message": "Your piñata (Googly): Pick or design a graphic.",
+      },
+    ],
+  },
+  "status": 400,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > hub down, and a second draft that Shopify refuses 1`] = `
+{
+  "down": {
+    "draftInputs": [],
+    "json": {
+      "error": "The catalog is unavailable right now — try again shortly.",
+    },
+    "status": 503,
+  },
+  "partial": {
+    "draftInputs": [
+      {
+        "customAttributes": [
+          {
+            "key": "_builderHost",
+            "value": "builder.pinatagrams.com",
+          },
+          {
+            "key": "_builderFlow",
+            "value": "v2",
+          },
+          {
+            "key": "_builderVariant",
+            "value": "default (flat/fedex)",
+          },
+          {
+            "key": "_builderCatalog",
+            "value": "2026-12-08T17:00:00.000Z",
+          },
+          {
+            "key": "_builderNonce",
+            "value": "<nonce>",
+          },
+        ],
+        "lineItems": [
+          {
+            "customAttributes": [
+              {
+                "key": "Graphic",
+                "value": "Happy Birthday Confetti — Googly",
+              },
+              {
+                "key": "Body style",
+                "value": "Googly",
+              },
+              {
+                "key": "Filling",
+                "value": "Candy",
+              },
+              {
+                "key": "Arrives",
+                "value": "Tue, Dec 15",
+              },
+              {
+                "key": "_bodyStyle",
+                "value": "googly",
+              },
+              {
+                "key": "_design",
+                "value": "HBD01",
+              },
+              {
+                "key": "_frontGraphic",
+                "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+              },
+              {
+                "key": "_fillings",
+                "value": "Candy",
+              },
+              {
+                "key": "_requestedDate",
+                "value": "2026-12-15",
+              },
+              {
+                "key": "message",
+                "value": "Happy birthday!
+From: Alex",
+              },
+            ],
+            "priceOverride": {
+              "amount": "34.99",
+              "currencyCode": "USD",
+            },
+            "quantity": 1,
+            "variantId": "gid://shopify/ProductVariant/1001",
+          },
+        ],
+        "shippingAddress": {
+          "address1": "100 Example St",
+          "address2": null,
+          "city": "Austin",
+          "countryCode": "US",
+          "firstName": "Sam",
+          "lastName": "Rivera",
+          "phone": null,
+          "province": "TX",
+          "zip": "78701",
+        },
+        "shippingLine": {
+          "priceWithCurrency": {
+            "amount": "10.00",
+            "currencyCode": "USD",
+          },
+          "title": "Guaranteed delivery on your selected dates",
+        },
+        "tags": [
+          "builder",
+          "variant-default",
+        ],
+      },
+      {
+        "customAttributes": [
+          {
+            "key": "_builderHost",
+            "value": "builder.pinatagrams.com",
+          },
+          {
+            "key": "_builderFlow",
+            "value": "v2",
+          },
+          {
+            "key": "_builderVariant",
+            "value": "default (flat/fedex)",
+          },
+          {
+            "key": "_builderCatalog",
+            "value": "2026-12-08T17:00:00.000Z",
+          },
+          {
+            "key": "_builderNonce",
+            "value": "<nonce>",
+          },
+        ],
+        "lineItems": [
+          {
+            "customAttributes": [
+              {
+                "key": "Graphic",
+                "value": "Happy Birthday Confetti — Googly",
+              },
+              {
+                "key": "Body style",
+                "value": "Googly",
+              },
+              {
+                "key": "Filling",
+                "value": "Candy",
+              },
+              {
+                "key": "Arrives",
+                "value": "Tue, Dec 15",
+              },
+              {
+                "key": "_bodyStyle",
+                "value": "googly",
+              },
+              {
+                "key": "_design",
+                "value": "HBD01",
+              },
+              {
+                "key": "_frontGraphic",
+                "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+              },
+              {
+                "key": "_fillings",
+                "value": "Candy",
+              },
+              {
+                "key": "_requestedDate",
+                "value": "2026-12-15",
+              },
+              {
+                "key": "message",
+                "value": "Happy birthday!
+From: Alex",
+              },
+            ],
+            "priceOverride": {
+              "amount": "34.99",
+              "currencyCode": "USD",
+            },
+            "quantity": 1,
+            "variantId": "gid://shopify/ProductVariant/1001",
+          },
+        ],
+        "shippingAddress": {
+          "address1": "22 Sample Ave",
+          "address2": "Apt 4",
+          "city": "Tulsa",
+          "countryCode": "US",
+          "lastName": "Grandma",
+          "phone": null,
+          "province": "OK",
+          "zip": "74103",
+        },
+        "shippingLine": {
+          "priceWithCurrency": {
+            "amount": "10.00",
+            "currencyCode": "USD",
+          },
+          "title": "Guaranteed delivery on your selected dates",
+        },
+        "tags": [
+          "builder",
+          "variant-default",
+        ],
+      },
+    ],
+    "json": {
+      "createdSoFar": [
+        {
+          "draftOrderId": "gid://shopify/DraftOrder/9001",
+          "groupKey": "sam rivera|100 example st||austin|tx|78701",
+          "invoiceSent": false,
+          "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+          "nonce": "<nonce>",
+          "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+        },
+      ],
+      "error": "Some of your orders were created (listed below) — don't re-order those. The rest couldn't be set up just now; please try again in a minute.",
+    },
+    "status": 502,
+  },
+}
+`;
+
+exports[`checkout route, as Shopify receives it > one library piñata, FedEx-only flat store 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "10.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > refuses mixed carriers, USPS where it isn't offered, empty and oversized carts 1`] = `
+{
+  "badEmail": {
+    "draftInputs": [],
+    "json": {
+      "error": "That email doesn't look right.",
+    },
+    "status": 400,
+  },
+  "empty": {
+    "draftInputs": [],
+    "json": {
+      "error": "Cart is empty.",
+    },
+    "status": 400,
+  },
+  "mixed": {
+    "draftInputs": [],
+    "json": {
+      "error": "One delivery speed per order — open your cart, re-save a piñata to apply one carrier to everything, and try again.",
+    },
+    "status": 400,
+  },
+  "notOffered": {
+    "draftInputs": [],
+    "json": {
+      "error": "USPS isn't offered on this store — open your cart (shipping updates to FedEx automatically) and try again.",
+    },
+    "status": 400,
+  },
+  "tooMany": {
+    "draftInputs": [],
+    "json": {
+      "error": "That's a lot of piñatas — the builder caps at 20 lines. For bulk orders use the quote form.",
+    },
+    "status": 400,
+  },
+}
+`;
+
+exports[`checkout route, as Shopify receives it > tiered store: Classic, library with add-on, custom design, hub graphic, filling price 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder2.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "version-b (tiered/fedex+usps)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+        {
+          "key": "_phDistinctId",
+          "value": "ph-1",
+        },
+        {
+          "key": "_phSessionId",
+          "value": "s-1",
+        },
+        {
+          "key": "_gaClientId",
+          "value": "1.2",
+        },
+        {
+          "key": "_fbp",
+          "value": "fb.1",
+        },
+        {
+          "key": "_fbc",
+          "value": "fb.c",
+        },
+      ],
+      "email": "buyer@example.com",
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Classic Piñatagrams — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "STANDARD",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/1116/8788/files/STANDARD_front.png?v=1728860086",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "_carrier",
+              "value": "fedex",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Add-ons",
+              "value": "Double Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_addons",
+              "value": "Double Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "_carrier",
+              "value": "fedex",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "36.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 2,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Your custom design",
+            },
+            {
+              "key": "Body style",
+              "value": "Pink Uni",
+            },
+            {
+              "key": "Filling",
+              "value": "Dog Treats",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "pink-uni",
+            },
+            {
+              "key": "_design",
+              "value": "custom",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/11111111-1111-4111-8111-111111111111/front.png",
+            },
+            {
+              "key": "_frontGraphicSha256",
+              "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            },
+            {
+              "key": "_designJson",
+              "value": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/11111111-1111-4111-8111-111111111111/design.json",
+            },
+            {
+              "key": "_fillings",
+              "value": "Dog Treats",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "_carrier",
+              "value": "fedex",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "41.49",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1003",
+        },
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Your selected graphic",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "H0001",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/library/graphics/H0001.png",
+            },
+            {
+              "key": "_frontGraphicSha256",
+              "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "_carrier",
+              "value": "fedex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "36.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+        {
+          "priceOverride": {
+            "amount": "4.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 2,
+          "variantId": "gid://shopify/ProductVariant/2001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "50.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-version-b",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
+
+exports[`checkout route, as Shopify receives it > two addresses in one request become two drafts 1`] = `
+{
+  "draftInputs": [
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "100 Example St",
+        "address2": null,
+        "city": "Austin",
+        "countryCode": "US",
+        "firstName": "Sam",
+        "lastName": "Rivera",
+        "phone": null,
+        "province": "TX",
+        "zip": "78701",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "20.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+    {
+      "customAttributes": [
+        {
+          "key": "_builderHost",
+          "value": "builder.pinatagrams.com",
+        },
+        {
+          "key": "_builderFlow",
+          "value": "v2",
+        },
+        {
+          "key": "_builderVariant",
+          "value": "default (flat/fedex)",
+        },
+        {
+          "key": "_builderCatalog",
+          "value": "2026-12-08T17:00:00.000Z",
+        },
+        {
+          "key": "_builderNonce",
+          "value": "<nonce>",
+        },
+      ],
+      "lineItems": [
+        {
+          "customAttributes": [
+            {
+              "key": "Graphic",
+              "value": "Happy Birthday Confetti — Googly",
+            },
+            {
+              "key": "Body style",
+              "value": "Googly",
+            },
+            {
+              "key": "Filling",
+              "value": "Candy",
+            },
+            {
+              "key": "Arrives",
+              "value": "Tue, Dec 15",
+            },
+            {
+              "key": "_bodyStyle",
+              "value": "googly",
+            },
+            {
+              "key": "_design",
+              "value": "HBD01",
+            },
+            {
+              "key": "_frontGraphic",
+              "value": "https://cdn.shopify.com/s/files/1/0000/0001/files/HBD01_front.png",
+            },
+            {
+              "key": "_fillings",
+              "value": "Candy",
+            },
+            {
+              "key": "_requestedDate",
+              "value": "2026-12-15",
+            },
+            {
+              "key": "message",
+              "value": "Happy birthday!
+From: Alex",
+            },
+          ],
+          "priceOverride": {
+            "amount": "34.99",
+            "currencyCode": "USD",
+          },
+          "quantity": 1,
+          "variantId": "gid://shopify/ProductVariant/1001",
+        },
+      ],
+      "shippingAddress": {
+        "address1": "22 Sample Ave",
+        "address2": "Apt 4",
+        "city": "Tulsa",
+        "countryCode": "US",
+        "lastName": "Grandma",
+        "phone": null,
+        "province": "OK",
+        "zip": "74103",
+      },
+      "shippingLine": {
+        "priceWithCurrency": {
+          "amount": "10.00",
+          "currencyCode": "USD",
+        },
+        "title": "Guaranteed delivery on your selected dates",
+      },
+      "tags": [
+        "builder",
+        "variant-default",
+      ],
+    },
+  ],
+  "json": {
+    "dryRun": false,
+    "orders": [
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9001",
+        "groupKey": "sam rivera|100 example st||austin|tx|78701",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9001",
+        "nonce": "<nonce>",
+        "shipTo": "Sam Rivera — 100 Example St, Austin, TX 78701",
+      },
+      {
+        "draftOrderId": "gid://shopify/DraftOrder/9002",
+        "groupKey": "grandma|22 sample ave|apt 4|tulsa|ok|74103",
+        "invoiceSent": false,
+        "invoiceUrl": "https://test-shop.myshopify.com/invoices/9002",
+        "nonce": "<nonce>",
+        "shipTo": "Grandma — 22 Sample Ave, Tulsa, OK 74103",
+      },
+    ],
+  },
+  "status": 200,
+}
+`;
