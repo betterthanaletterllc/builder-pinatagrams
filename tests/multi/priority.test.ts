@@ -58,11 +58,25 @@ async function quoteOne(g: GiftInput) {
   return (await quoteCart([g], w, null)).quote.gifts[0];
 }
 
+const startCart = (first: GiftInput, priorityConfirmed?: string[]) =>
+  startMultiCheckout(db, {
+    gifts: [first, gift({ id: "b", address: ADDRESS_B })],
+    email: "buyer@example.com",
+    clientKey: clientKey(),
+    expectedTotalCents: 4871 + 4499,
+    reqHost: HOST,
+    origin: `https://${HOST}`,
+    flow: "v2",
+    previewVariant: null,
+    ...(priorityConfirmed ? { priorityConfirmed } : {}),
+  });
+
 async function paidCart(first: GiftInput = gift({ id: "a" })) {
   const r = await startMultiCheckout(db, {
     gifts: [first, gift({ id: "b", address: ADDRESS_B })],
     email: "buyer@example.com",
-    phone: "512-555-0100",
+    // the buyer said "OK, ship by USPS Priority" (the cart page's pop-up)
+    priorityConfirmed: ["a"],
     clientKey: clientKey(),
     expectedTotalCents: 4871 + 4499,
     reqHost: HOST,
@@ -136,6 +150,27 @@ describe("before payment: a FedEx piñata to a PO box or military address", () =
   });
 });
 
+describe("the buyer must confirm the switch before paying", () => {
+  it("a Priority piñata the buyer hasn't confirmed is refused before payment, naming that recipient", async () => {
+    const r = await startCart(gift({ id: "a", address: PO_BOX }));
+    expect(r).toMatchObject({
+      ok: false,
+      status: 409,
+      code: "priority_unconfirmed",
+      giftId: "a",
+      error: "Sam Rivera's piñata will ship by USPS Priority Mail — confirm that, then pay.",
+    });
+    expect(f.stripe.sessions.size).toBe(0);
+    // confirming another piñata doesn't count
+    expect(await startCart(gift({ id: "a", address: PO_BOX }), ["b"])).toMatchObject({ code: "priority_unconfirmed" });
+    expect((await startCart(gift({ id: "a", address: PO_BOX }), ["a"])).ok).toBe(true);
+  });
+
+  it("an ordinary FedEx cart needs no confirmation", async () => {
+    expect((await startCart(gift({ id: "a" }))).ok).toBe(true);
+  });
+});
+
 describe("after payment: what Paper, the buyer and staff see", () => {
   it("Paper gets carrier usps with a USPS Priority title; the receipt, confirmation page and staff page all say Priority and why", async () => {
     const { cart, token } = await paidCart(gift({ id: "a", address: PO_BOX }));
@@ -146,7 +181,7 @@ describe("after payment: what Paper, the buyer and staff see", () => {
     });
     expect(body.units[1]).toMatchObject({ carrier: "fedex" });
     // within Paper's contract (a PO box by USPS is fine)
-    expect(intakeProblem(body, { key: f.paper.intakeCalls[0].key, today: "2026-12-08", nowMs: NOW.getTime() })).toBeNull();
+    expect(intakeProblem(body, { key: f.paper.intakeCalls[0].key, today: "2026-12-08", nowMs: NOW.getTime(), fedexNeedsPhone: false })).toBeNull();
 
     const receipt = f.mail.sent[0].mail;
     expect(receipt.text).toContain("(USPS Priority Mail)");

@@ -4,7 +4,7 @@ import { startMultiCheckout, type StartInput } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
 import { deliverPaidCart } from "@/lib/multi/deliver";
 import { realPaper } from "@/lib/multi/paper";
-import { forgetPaperCatalog, paperBodyProblems, paperCatalog } from "@/lib/multi/paper-catalog";
+import { forgetPaperCatalog, paperCartProblems, paperCatalog } from "@/lib/multi/paper-catalog";
 import { loadWorld, quoteCart } from "@/lib/multi/quote";
 import { recordPayment } from "@/lib/multi/settle";
 import { cartById, giftsOf } from "@/lib/multi/store";
@@ -15,8 +15,9 @@ import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/
 /**
  * Paper's catalog (GET /api/intake/catalog) and dry run (POST
  * /api/intake/orders?dryRun=1), per its updated contract:
- * - the buyer is asked for a phone only while Paper has no number of its
- *   own for FedEx labels (the owner prefers Paper's number);
+ * - nobody is asked for a phone: FedEx labels carry the company number
+ *   Paper holds. Paper saying it needs one means that number isn't set:
+ *   FedEx is refused before payment (USPS offered) and staff are told;
  * - a body the hub sells that Paper doesn't know is refused before payment,
  *   and staff are told the two catalogs disagree;
  * - Paper's dry run is the last thing before the payment page; anything but
@@ -51,7 +52,6 @@ const start = (over: Partial<StartInput> = {}) =>
   startMultiCheckout(db, {
     gifts: TWO,
     email: "buyer@example.com",
-    phone: "512-555-0100",
     clientKey: clientKey(),
     expectedTotalCents: 4871 + 4499,
     reqHost: HOST,
@@ -62,51 +62,78 @@ const start = (over: Partial<StartInput> = {}) =>
   });
 const alerts = () => f.mail.sent.filter((m) => m.to === "owner@example.com");
 
-describe("the phone: asked only while Paper has no number of its own", () => {
-  it("Paper has its own number: no phone is needed, and none goes on the labels — not even the buyer's", async () => {
-    f.paper.fedexNeedsRecipientPhone = false;
-    const none = await start({ phone: "" });
-    expect(none.ok).toBe(true);
-    const withPhone = await start({ phone: "512-555-0100", gifts: [gift({ id: "c" }), gift({ id: "d", address: ADDRESS_B })] });
-    expect(withPhone.ok).toBe(true);
-    const carts = (await db.query<CartRow>("select * from builder_multi_carts order by ref")).rows;
-    for (const cart of carts) {
-      for (const g of await giftsOf(db, cart.id)) {
-        if (g.order_input.kind !== "paper") throw new Error("expected Paper");
-        expect(g.order_input.unit.recipient.phone).toBeUndefined();
-      }
-    }
-    // the dry run saw the same: FedEx piñatas without phones, which Paper takes now
-    expect(f.paper.dryRunCalls.every((b) => b.units.every((u) => u.recipient.phone === undefined))).toBe(true);
-  });
-
-  it("Paper needs one (or its catalog can't be read): the buyer must give one, and it goes on each FedEx label", async () => {
-    expect(await start({ phone: "" })).toMatchObject({ ok: false, code: "phone" });
-    forgetPaperCatalog();
-    f.paper.catalogDown = true;
-    expect(await start({ phone: "" })).toMatchObject({ ok: false, code: "phone" });
-    const r = await start();
-    expect(r.ok).toBe(true);
+describe("the phone: nobody is asked; FedEx labels carry Paper's company number", () => {
+  it("Paper has its number (the owner's set-up): no phone anywhere — not on labels, not from the buyer", async () => {
+    expect((await start()).ok).toBe(true);
     const cart = (await db.query<CartRow>("select * from builder_multi_carts")).rows[0];
-    const [a] = await giftsOf(db, cart.id);
-    expect(a.order_input.kind === "paper" && a.order_input.unit.recipient.phone).toBe("512-555-0100");
+    for (const g of await giftsOf(db, cart.id)) {
+      if (g.order_input.kind !== "paper") throw new Error("expected Paper");
+      expect(g.order_input.unit.recipient.phone).toBeUndefined();
+    }
+    expect(f.paper.dryRunCalls[0].units.every((u) => u.recipient.phone === undefined)).toBe(true);
   });
 
-  it("the cart page is told which (and the catalog is asked once per five minutes, not per request)", async () => {
+  it("Paper's number isn't set: FedEx is refused before payment in plain words, and staff are told (once a day)", async () => {
+    f.paper.fedexNeedsRecipientPhone = true;
+    const r = await start();
+    // (this store offers FedEx only, so there is no USPS to suggest)
+    expect(r).toMatchObject({
+      ok: false,
+      status: 400,
+      code: "fedex_unavailable",
+      error: "FedEx delivery isn't available just now — please try again later.",
+    });
+    expect(f.stripe.sessions.size).toBe(0);
+    await start();
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0].mail.subject).toBe("Group orders: FedEx is off — Paper's FedEx label number isn't set");
+    expect(alerts()[0].mail.text).toContain("Settings → Buying labels");
+
+    // the cart page says it beside each FedEx piñata, offering USPS where the store sells it
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
     const { quote } = await quoteCart(TWO, w, null);
-    expect(await paperBodyProblems(quote, TWO)).toEqual({ fedexNeedsPhone: true });
-    f.paper.fedexNeedsRecipientPhone = false;
-    expect(await paperBodyProblems(quote, TWO)).toEqual({ fedexNeedsPhone: true }); // still the kept answer
+    await paperCartProblems(quote, TWO, true);
+    expect(quote.ready).toBe(false);
+    expect(quote.gifts.map((g) => g.problems.map((p) => p.code))).toEqual([["carrier_unavailable"], ["carrier_unavailable"]]);
+    expect(quote.gifts[0].problems[0].message).toBe(
+      "FedEx delivery isn't available just now — choose USPS for this piñata, or try again later.",
+    );
+  });
+
+  it("Paper's catalog can't be read: its dry run decides, and a phone refusal reads the same to the buyer", async () => {
+    f.paper.catalogDown = true;
+    expect((await start()).ok).toBe(true); // Paper has its number: fine
+    f.paper.fedexNeedsRecipientPhone = true;
+    const r = await start({ gifts: [gift({ id: "c" }), gift({ id: "d", address: ADDRESS_B })] });
+    expect(r).toMatchObject({
+      ok: false,
+      code: "not_ready",
+      error: "FedEx delivery isn't available just now — choose USPS, or try again later. Nothing was charged.",
+    });
+    expect(alerts().some((a) => a.mail.text.includes("recipient.phone"))).toBe(true);
+  });
+
+  it("the catalog is asked once per five minutes, not per request", async () => {
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const fresh = async () => (await quoteCart(TWO, w, null)).quote;
+    let q = await fresh();
+    await paperCartProblems(q, TWO, false);
+    expect(q.gifts[0].problems).toEqual([]);
+    f.paper.bodies = ["STANDARD"];
+    q = await fresh();
+    await paperCartProblems(q, TWO, false);
+    expect(q.gifts[0].problems).toEqual([]); // still the kept answer
     vi.setSystemTime(new Date(NOW.getTime() + 301_000));
-    expect(await paperBodyProblems(quote, TWO)).toEqual({ fedexNeedsPhone: false });
+    q = await fresh();
+    await paperCartProblems(q, TWO, false);
+    expect(q.gifts[0].problems.map((p) => p.code)).toEqual(["style_unavailable"]);
     expect(f.paper.catalogCalls).toBe(2);
   });
 
-  it("paid while Paper had its own number: the order goes to Paper without phones", async () => {
-    f.paper.fedexNeedsRecipientPhone = false;
-    const r = await start({ phone: "" });
+  it("paid, the order goes to Paper without phones", async () => {
+    const r = await start();
     if (!r.ok) throw new Error(r.error);
     let cart = (await db.query<CartRow>("select * from builder_multi_carts")).rows[0];
     f.stripe.pay(cart.stripe_session_id!);
@@ -123,7 +150,7 @@ describe("a body the hub sells that Paper doesn't know", () => {
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
     const { quote } = await quoteCart(TWO, w, null);
-    await paperBodyProblems(quote, TWO);
+    await paperCartProblems(quote, TWO, false);
     expect(quote.ready).toBe(false);
     expect(quote.totalCents).toBeNull();
     expect(quote.gifts[0].problems.map((p) => p.message)).toContain(

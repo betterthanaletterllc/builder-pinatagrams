@@ -3,7 +3,7 @@ import { multiEnabled } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
 import { cleanCodes, describeCodes } from "@/lib/multi/discount";
 import { requestInfo } from "@/lib/multi/http";
-import { paperBodyProblems } from "@/lib/multi/paper-catalog";
+import { paperCartProblems } from "@/lib/multi/paper-catalog";
 import { giftsProblem, loadWorld, quoteCart, TaxUnavailable } from "@/lib/multi/quote";
 import { quotedGiftTax } from "@/lib/multi/tax";
 import type { GiftInput } from "@/lib/multi/types";
@@ -57,18 +57,17 @@ export async function POST(req: Request) {
         (r) => quotedGiftTax(db, r, Date.now(), { visitor }),
         codes,
       );
-      const paper = await paperBodyProblems(quote, body.gifts as GiftInput[]);
-      return NextResponse.json({ quote, fedexNeedsPhone: paper.fedexNeedsPhone });
+      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx.uspsOffered);
+      return NextResponse.json({ quote });
     } catch (e) {
       if (!(e instanceof TaxUnavailable)) throw e;
       console.error(`multi quote: tax unavailable: ${e.message}`);
       // Still show the prices; say plainly that tax is missing. Payment
       // stays closed until it can be worked out.
       const { quote } = await quoteCart(body.gifts as GiftInput[], world, null, codes);
-      const paper = await paperBodyProblems(quote, body.gifts as GiftInput[]);
+      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx.uspsOffered);
       return NextResponse.json({
         quote,
-        fedexNeedsPhone: paper.fedexNeedsPhone,
         taxError: "Sales tax couldn't be worked out just now — try again in a minute.",
       });
     }

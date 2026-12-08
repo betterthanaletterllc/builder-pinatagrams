@@ -30,7 +30,13 @@ export type PaperIntakeBody = {
 };
 
 export type PaperIntakeResult =
-  | { ok: true; orderId: string; units: { unitRef: string; paperUnitId: string; shipDay: string | null }[] }
+  | {
+      ok: true;
+      orderId: string;
+      /** carrierChanged: Paper moved this FedEx piñata to USPS Priority (a
+       *  PO box or military address it caught), once its own switch is on. */
+      units: { unitRef: string; paperUnitId: string; shipDay: string | null; carrierChanged?: boolean }[];
+    }
   /** refused = Paper read it and said no (a 4xx): trying the same thing
    *  again won't help. Otherwise it may simply be down. */
   | { ok: false; refused: boolean; error: string };
@@ -119,6 +125,11 @@ async function errorOf(res: Response): Promise<string> {
   return `${said ? `${said} — ` : ""}Paper answered HTTP ${res.status}${field}`.replace(/^(.*) — Paper answered HTTP \d+/, "$1").slice(0, 400);
 }
 
+const changedToUsps = (v: unknown) =>
+  v === true ||
+  (typeof v === "string" && v.toLowerCase() === "usps") ||
+  (!!v && typeof v === "object" && String((v as { to?: unknown }).to ?? "").toLowerCase() === "usps");
+
 const isRefusal = (status: number) => status >= 400 && status < 500 && ![401, 403, 404, 408, 425, 429].includes(status);
 
 export const realPaper: PaperPort = {
@@ -169,12 +180,20 @@ export const realPaper: PaperPort = {
     if (res.ok) {
       const j = (await res.json().catch(() => null)) as {
         orderId?: unknown;
-        units?: { unitRef?: unknown; paperUnitId?: unknown; shipDay?: unknown }[];
+        units?: { unitRef?: unknown; paperUnitId?: unknown; shipDay?: unknown; carrierChanged?: unknown }[];
       } | null;
       const units = Array.isArray(j?.units)
         ? j!.units.flatMap((u) =>
             str(u?.unitRef) && idOf(u?.paperUnitId)
-              ? [{ unitRef: str(u.unitRef)!, paperUnitId: idOf(u.paperUnitId)!, shipDay: str(u.shipDay) }]
+              ? [
+                  {
+                    unitRef: str(u.unitRef)!,
+                    paperUnitId: idOf(u.paperUnitId)!,
+                    shipDay: str(u.shipDay),
+                    // (its exact shape isn't in Paper's document yet: true, "usps" or { to: "usps" })
+                    ...(changedToUsps(u.carrierChanged) ? { carrierChanged: true } : {}),
+                  },
+                ]
               : [],
           )
         : [];

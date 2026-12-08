@@ -27,7 +27,14 @@ import {
 } from "./quote";
 import { alertStaff } from "./alert";
 import { paper, type PaperIntakeBody } from "./paper";
-import { bodyMismatchAlert, fedexNeedsPhone, paperCatalog, paperKnowsBody } from "./paper-catalog";
+import {
+  bodyMismatchAlert,
+  fedexLabelNumberMissing,
+  fedexNumberAlert,
+  fedexUnavailableText,
+  paperCatalog,
+  paperKnowsBody,
+} from "./paper-catalog";
 import { intakeProblem, unitProblem, type ContractOpts } from "./paper-contract";
 import { phoneOk } from "./phone";
 import { oneLine } from "./receipt";
@@ -88,8 +95,12 @@ export type StartInput = {
   replacesToken?: string | null;
   /** Discount codes as typed (at most two are used). */
   discountCodes?: unknown;
-  /** The buyer's phone: goes on every FedEx label that has no number of
-   *  its own (FedEx makes no label without one). */
+  /** The ids of the piñatas switched to USPS Priority (a PO box or military
+   *  address by FedEx) whose switch the buyer confirmed with "OK, ship by
+   *  USPS Priority". One not confirmed is refused before payment. */
+  priorityConfirmed?: unknown;
+  /** Ignored: nobody is asked for a phone (the owner's rule, 2026-12-08).
+   *  Accepted so an older page that still sends one isn't refused. */
   phone?: unknown;
   analytics?: unknown;
   reqHost: string;
@@ -101,7 +112,7 @@ export type StartInput = {
 
 export type StartResult =
   | { ok: true; url: string; token: string; ref: string }
-  | { ok: false; status: number; code: string; error: string; quote?: CartQuote; token?: string };
+  | { ok: false; status: number; code: string; error: string; quote?: CartQuote; token?: string; giftId?: string };
 
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
@@ -187,16 +198,14 @@ export function paperUnit(o: {
   world: World;
   giftRef: string;
   artSha256: string | null;
-  /** The buyer's phone, for a FedEx label with no number of its own — only
-   *  while Paper has no fallback number (catalog fedexNeedsRecipientPhone). */
-  buyerPhone?: string;
 }): PaperUnit {
   const { gift, tax, off } = o;
   const l = gift.line;
   const a = l.address;
   const { sku, bodyStyle } = paperSkuFor(l.styleId);
-  const ownPhone = phoneOk(a.phone) ? a.phone.trim() : "";
-  const phone = ownPhone || (gift.carrier === "fedex" ? (o.buyerPhone ?? "") : "");
+  // Only a number the recipient's saved address already carries. Nobody is
+  // asked for one: Paper puts the company number on a FedEx label without.
+  const phone = phoneOk(a.phone) ? a.phone.trim() : "";
   return {
     unitRef: o.giftRef,
     sku,
@@ -338,7 +347,7 @@ const centralToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America
  *  is. These are rules the cart page already checks; reaching one here
  *  means the page and the workshop disagree, so it is logged loudly. */
 function unitRefusal(field: string): string {
-  if (field.endsWith("recipient.phone")) return "FedEx needs a phone number for every delivery — add yours above the Pay button.";
+  if (field.endsWith("recipient.phone")) return "FedEx delivery isn't available just now — choose USPS, or try again later. Nothing was charged.";
   if (field.includes("recipient.")) return "One of the addresses can't go on a shipping label as it is — check it and try again.";
   if (field.includes("art.")) return "We couldn't get one of the designs ready just now — nothing was charged. Please try again in a minute.";
   if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
@@ -513,9 +522,9 @@ export async function startMultiCheckout(
     return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
   }
   const codes = cleanCodes(input.discountCodes);
-  const buyerPhone = phoneOk(input.phone) ? input.phone.trim() : "";
-
-  const hash = contentHash(input.gifts, email, codes, buyerPhone);
+  // Nobody is asked for a phone (the owner's rule): FedEx labels carry the
+  // company number Paper holds. A number a client still sends is ignored.
+  const hash = contentHash(input.gifts, email, codes);
   const seen = await cartByClientKey(db, input.clientKey);
   if (seen) return resume(db, seen, hash, input.origin, input.expectedTotalCents);
 
@@ -561,14 +570,27 @@ export async function startMultiCheckout(
   const priced = result.priced as PricedGift[];
   const taxes = result.taxes as GiftTax[];
   const offs = result.discounts;
+  // The owner's rule: a piñata switched to Priority is paid for only once
+  // the buyer has said OK to it (the cart page's pop-up), for this address.
+  const confirmed = new Set(
+    Array.isArray(input.priorityConfirmed) ? input.priorityConfirmed.filter((x): x is string => typeof x === "string") : [],
+  );
+  const unconfirmed = priced.find((g) => g.priority && !confirmed.has(g.id));
+  if (unconfirmed) {
+    return fail(
+      409,
+      "priority_unconfirmed",
+      `${oneLine(unconfirmed.line.address.name)}'s piñata will ship by USPS Priority Mail — confirm that, then pay.`,
+      { quote, giftId: unconfirmed.id },
+    );
+  }
   const usedCodes = quote.codes.filter((c) => c.cents > 0);
 
   // Everything fulfillment will need must be in hand BEFORE any money moves:
   // an order that can't be made must never be paid for.
   let variants = new Map<string, VariantInfo>();
-  // (Paper only) the phone that goes on FedEx labels, the catalog's rules,
-  // and the cart's number once taken for the dry run
-  let labelPhone = buyerPhone;
+  // (Paper only) the catalog's rules, and the cart's number once taken for
+  // the dry run
   let contractOpts: ContractOpts = {};
   let cartRef: string | null = null;
   const hashes = new Map<string, string>();
@@ -589,16 +611,18 @@ export async function startMultiCheckout(
     }
   } else {
     // What Paper takes right now (lib/multi/paper-catalog). Unreadable:
-    // ask for the phone as before, and leave the body check to the dry run.
+    // the phone and body rules are left to Paper's dry run below.
     const catalog = await paperCatalog();
-    const phoneNeeded = fedexNeedsPhone(catalog);
-    // FedEx makes no label without a phone number. While Paper has a number
-    // of its own for that (the owner's choice), the buyer isn't asked.
-    if (phoneNeeded && priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone)) && !buyerPhone) {
-      return fail(400, "phone", "Add your phone number — FedEx needs one for every delivery.");
+    // FedEx makes no label without a phone number, and nobody is asked for
+    // one: the label carries the company number Paper holds. Paper saying
+    // it needs the recipient's means that number isn't set — refuse FedEx
+    // (USPS offered) and tell staff.
+    const missing = fedexLabelNumberMissing(catalog);
+    if (missing && priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone))) {
+      await fedexNumberAlert();
+      return fail(400, "fedex_unavailable", fedexUnavailableText(world.ctx.uspsOffered), { quote });
     }
-    labelPhone = phoneNeeded ? buyerPhone : "";
-    contractOpts = { fedexNeedsPhone: phoneNeeded, ...(catalog ? { bodies: catalog.bodies } : {}) };
+    contractOpts = { fedexNeedsPhone: missing, ...(catalog ? { bodies: catalog.bodies } : {}) };
     // A body the hub sells that Paper doesn't know: Paper would refuse the
     // paid cart. Refuse it here and tell staff the two lists disagree.
     if (catalog) {
@@ -639,7 +663,7 @@ export async function startMultiCheckout(
       const g = priced[i];
       const draft = paperUnit({
         gift: g, tax: taxes[i], off: offs[i], world, giftRef: `${cartRef}-${i + 1}`,
-        artSha256: hashes.get(g.line.frontGraphic) ?? null, buyerPhone: labelPhone,
+        artSha256: hashes.get(g.line.frontGraphic) ?? null,
       });
       const p = unitProblem(draft, `units[${i}]`, today, contractOpts);
       if (p) {
@@ -655,7 +679,7 @@ export async function startMultiCheckout(
       channel: "builder-multi",
       reference: cartRef,
       placedAt: new Date().toISOString(),
-      buyer: { name: email.slice(0, 120), email, ...(buyerPhone ? { phone: buyerPhone } : {}) },
+      buyer: { name: email.slice(0, 120), email },
       payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
       discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
       units,
@@ -716,7 +740,7 @@ export async function startMultiCheckout(
          values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
-          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, buyerPhone || null],
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];
@@ -741,7 +765,7 @@ export async function startMultiCheckout(
             : {
                 kind: "paper",
                 unit: paperUnit({
-                  gift, tax, off, world, giftRef, buyerPhone: labelPhone,
+                  gift, tax, off, world, giftRef,
                   artSha256: hashes.get(gift.line.frontGraphic) ?? null,
                 }),
               };

@@ -2,6 +2,8 @@ import type { Carrier } from "../delivery";
 import type { CartLine, DeliveryAddress, GraphicChoice } from "../flow";
 import { EMPTY_ADDRESS, newLineId } from "../flow";
 import type { LogoZone } from "../hub";
+import { priorityNotice } from "./carrier-label";
+import { fedexCannotDeliver } from "./paper-contract";
 import { PHONE_MAX, phoneOk } from "./phone";
 import type { GiftInput } from "./types";
 
@@ -28,14 +30,17 @@ export type MultiGift = {
   carrier: Carrier;
   guaranteed: boolean;
   address: DeliveryAddress;
+  /** The address (addressKey) for which the buyer pressed "OK, ship by USPS
+   *  Priority" — the switch is confirmed for that address only. */
+  priorityOk?: string;
 };
 
 export type MultiCart = {
   v: 1;
   gifts: MultiGift[];
   email: string;
-  /** The buyer's own phone number, asked once on the cart page: it goes on
-   *  the label of every FedEx piñata that has no number of its own. */
+  /** No longer asked or sent (the owner's rule, 2026-12-08: FedEx labels
+   *  carry the company number Paper holds). Kept so older saved carts load. */
   phone: string;
   /** Discount codes typed on the cart page (at most two are used). */
   codes: string[];
@@ -92,6 +97,7 @@ function cleanGift(raw: unknown): MultiGift | null {
     deliveryDate: /^\d{4}-\d{2}-\d{2}$/.test(str(o.deliveryDate)) ? str(o.deliveryDate) : "",
     carrier: o.carrier === "usps" ? "usps" : "fedex",
     guaranteed: o.guaranteed === true,
+    ...(str(o.priorityOk) ? { priorityOk: str(o.priorityOk) } : {}),
     address: {
       name: str(a.name),
       address1: str(a.address1),
@@ -361,6 +367,41 @@ export function wireGifts(gifts: MultiGift[]): GiftInput[] {
     guaranteed: g.guaranteed,
     address: g.address,
   }));
+}
+
+/* --- FedEx to a PO box or military address: USPS Priority ------------------- */
+
+/**
+ * The owner's rule (2026-12-08): a FedEx piñata whose address FedEx can't
+ * reach (a PO box, a military address) goes by USPS Priority Mail instead —
+ * except a Chonky, which only FedEx carries (the server says so). Returns
+ * what the buyer is told, or null.
+ */
+export function priorityNote(g: Pick<MultiGift, "address" | "carrier" | "styleName">): string | null {
+  if (g.carrier !== "fedex" || /chonky/i.test(g.styleName)) return null;
+  const why = fedexCannotDeliver({ ...g.address, state: g.address.province });
+  return why ? priorityNotice(why) : null;
+}
+
+/** One address, as one comparable string (what a confirmation is tied to). */
+export function addressKey(a: DeliveryAddress): string {
+  return JSON.stringify([a.name, a.address1, a.address2, a.city, a.province, a.zip].map((x) => x.trim().toLowerCase()));
+}
+
+/** Goes by Priority, and the buyer hasn't said OK for THIS address yet
+ *  (a confirmation for an earlier address doesn't count). */
+export function needsPriorityOk(g: MultiGift): boolean {
+  return priorityNote(g) !== null && g.priorityOk !== addressKey(g.address);
+}
+
+/** The buyer pressed "OK, ship by USPS Priority" for this gift's address. */
+export function confirmPriority(g: MultiGift): MultiGift {
+  return { ...g, priorityOk: addressKey(g.address) };
+}
+
+/** The gifts whose switch to Priority the buyer confirmed, as sent at Pay. */
+export function priorityConfirmed(gifts: MultiGift[]): string[] {
+  return gifts.filter((g) => priorityNote(g) !== null && !needsPriorityOk(g)).map((g) => g.id);
 }
 
 /** Changes whenever anything that would be charged or sent changes. */

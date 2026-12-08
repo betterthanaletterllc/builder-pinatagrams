@@ -16,8 +16,7 @@ import {
 import { formatCents, type HubFilling } from "@/lib/hub";
 import { CORPORATE_URL } from "@/lib/links";
 import { ADDRESS_LIST_MAX, parseAddressList, type ParsedRow } from "@/lib/multi/address-list";
-import { PRIORITY_LABEL, priorityNotice } from "@/lib/multi/carrier-label";
-import { fedexCannotDeliver } from "@/lib/multi/paper-contract";
+import { PRIORITY_LABEL } from "@/lib/multi/carrier-label";
 import {
   cartSignature,
   discountCodeProblem,
@@ -28,8 +27,10 @@ import {
   loadMultiCart,
   MULTI_KEY,
   newClientKey,
-  PHONE_MAX,
-  phoneProblem,
+  confirmPriority,
+  needsPriorityOk,
+  priorityConfirmed,
+  priorityNote,
   retargetMessage,
   saveMultiCart,
   wireGifts,
@@ -55,6 +56,7 @@ import { Button, ButtonLink, OptionCard } from "@/v2/ui/controls";
 import { Callout } from "@/v2/ui/feedback";
 import { SelectField, TextArea, TextField } from "@/v2/ui/field";
 import { Pencil, Plus, Users } from "@/v2/ui/icons";
+import PriorityDialog from "./priority-dialog";
 import s from "./send.module.css";
 
 /**
@@ -115,28 +117,9 @@ function todo(g: MultiGift): string | null {
   return null;
 }
 
-/** FedEx won't take a piñata without a phone number on its label; USPS will. */
-const needsPhone = (gifts: MultiGift[]) => gifts.some((g) => g.carrier !== "usps");
-
-/** The owner's rule: a FedEx piñata whose address FedEx can't reach (a PO
- *  box, a military address) goes by USPS Priority instead — except a Chonky,
- *  which only FedEx carries. Returns what the buyer is told, or null. */
-function priorityNote(a: DeliveryAddress, carrier: Carrier, styleName: string): string | null {
-  if (carrier !== "fedex" || /chonky/i.test(styleName)) return null;
-  const why = fedexCannotDeliver({ ...a, state: a.province });
-  return why ? priorityNotice(why) : null;
-}
 /** The carrier the address is checked against (Priority takes PO boxes). */
 const checkedCarrier = (a: DeliveryAddress, carrier: Carrier, styleName: string): Carrier =>
-  priorityNote(a, carrier, styleName) ? "usps" : carrier;
-
-/** The buyer's phone as it goes to checkout: what was typed — or nothing,
- *  when the page isn't asking for one (Paper puts its own number on FedEx
- *  labels), or no piñata needs one and what was typed isn't a phone number. */
-function phoneToSend(c: MultiCart, asked: boolean): string {
-  const t = c.phone.trim();
-  return !asked || !t || (!needsPhone(c.gifts) && phoneProblem(t)) ? "" : t;
-}
+  priorityNote({ address: a, carrier, styleName }) ? "usps" : carrier;
 
 export default function SendCart(p: Props) {
   const [cart, setCart] = useState<MultiCart>(EMPTY_MULTI);
@@ -153,7 +136,6 @@ export default function SendCart(p: Props) {
   const [busy, setBusy] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const [emailTouched, setEmailTouched] = useState(false);
-  const [phoneTouched, setPhoneTouched] = useState(false);
   const [saveProblem, setSaveProblem] = useState(false);
   const [codeInput, setCodeInput] = useState("");
   const [codeError, setCodeError] = useState<string | null>(null);
@@ -161,12 +143,7 @@ export default function SendCart(p: Props) {
   /** Which cart (its wireKey) the quote on screen was worked out for. */
   const [quoteKey, setQuoteKey] = useState<string | null>(null);
   const [quoteFailed, setQuoteFailed] = useState(false);
-  // Paper's catalog says whether FedEx labels need the buyer's number (it
-  // may have one of its own). Until the server says otherwise: ask.
-  const [phoneAsked, setPhoneAsked] = useState(true);
   const [retry, setRetry] = useState(0);
-  /** Checkout said the buyer's phone is missing: shown on the phone box. */
-  const [phoneServerError, setPhoneServerError] = useState<string | null>(null);
   /** A Save that couldn't land (the piñata was removed in another tab). */
   const [goneNote, setGoneNote] = useState<string | null>(null);
   /** "Check out this piñata" couldn't move it to the one-person order. */
@@ -304,12 +281,10 @@ export default function SendCart(p: Props) {
           quote?: CartQuote;
           error?: string;
           taxError?: string;
-          fedexNeedsPhone?: boolean;
         } | null;
         if (timedOut) throw new Error("timed out");
         if (ctrl.signal.aborted) return;
         if (r.ok && j?.quote) {
-          if (typeof j.fedexNeedsPhone === "boolean") setPhoneAsked(j.fedexNeedsPhone);
           setQuote(j.quote);
           setQuoteNote(j.taxError ?? null);
           setQuoteFailed(!!j.taxError);
@@ -539,14 +514,6 @@ export default function SendCart(p: Props) {
   const emailBad = !cart.email.trim()
     ? "Enter your email — your receipt and shipping updates go there."
     : emailProblem(cart.email);
-  // Needed when any piñata goes by FedEx; with USPS only it can stay empty
-  // (a number typed anyway is still checked, but never stops the payment).
-  const phoneNeeded = phoneAsked && needsPhone(cart.gifts);
-  const phoneBad = phoneNeeded
-    ? phoneProblem(cart.phone)
-    : cart.phone.trim() && phoneProblem(cart.phone)
-      ? "That phone number doesn't look right — check it, or leave it blank."
-      : null;
   const canPay = !!quote?.ready && quote.totalCents !== null && !editing && quoteCurrent;
 
   const pay = async () => {
@@ -554,19 +521,15 @@ export default function SendCart(p: Props) {
     const total = quote.totalCents;
     const keyNow = wireKey;
     setEmailTouched(true);
-    setPhoneTouched(true);
     if (emailBad) {
       document.getElementById("send-email")?.focus();
       return;
     }
-    if (phoneNeeded && phoneBad) {
-      document.getElementById("send-phone")?.focus();
-      return;
-    }
+    // (the Priority pop-up is open while any switch is unconfirmed)
+    if (cartRef.current.gifts.some(needsPriorityOk)) return;
     inFlight.current = true;
     setBusy(true);
     setPayError(null);
-    setPhoneServerError(null);
     const attempt = async (again: boolean): Promise<void> => {
       let current = cartRef.current;
       // One piñata never goes to Stripe (another tab may have removed one).
@@ -575,8 +538,7 @@ export default function SendCart(p: Props) {
         setPayError(SINGLE_TEXT);
         return;
       }
-      const phone = phoneToSend(current, phoneAsked);
-      const sig = cartSignature(current.gifts, current.email, current.codes, phone);
+      const sig = cartSignature(current.gifts, current.email, current.codes);
       // The same cart re-sends the same key (one payment page, however many
       // taps); a changed cart gets a new key.
       let key = current.clientKey;
@@ -598,7 +560,7 @@ export default function SendCart(p: Props) {
           body: JSON.stringify({
             gifts: wireGifts(current.gifts),
             email: current.email.trim(),
-            phone,
+            priorityConfirmed: priorityConfirmed(current.gifts),
             clientKey: key,
             expectedTotalCents: total,
             ...(current.codes.length ? { discountCodes: current.codes } : {}),
@@ -618,6 +580,7 @@ export default function SendCart(p: Props) {
         code?: string;
         error?: string;
         quote?: CartQuote;
+        giftId?: string;
       } | null;
       if (res.ok && j?.url && j.token && /^https:\/\//.test(j.url)) {
         commit({ ...cartRef.current, lastToken: j.token, lastIds: current.gifts.map((g) => g.id) });
@@ -642,13 +605,11 @@ export default function SendCart(p: Props) {
         setQuote(j.quote);
         setQuoteKey(keyNow);
       }
-      if (j?.code === "phone") {
-        // said on the phone box itself, which gets the focus (shown again
-        // if Paper stopped having a number of its own since the page asked)
-        setPhoneAsked(true);
-        setPhoneTouched(true);
-        setPhoneServerError(j.error ?? "Add your phone number — FedEx needs one for every delivery.");
-        focusAfterPay.current = "send-phone";
+      if (j?.code === "priority_unconfirmed" && j.giftId) {
+        // A switch the server saw unconfirmed (another tab changed the
+        // address): forget any OK for it, so the pop-up asks again.
+        const base = cartRef.current;
+        commit({ ...base, gifts: base.gifts.map((g) => (g.id === j.giftId ? { ...g, priorityOk: undefined } : g)) });
         return;
       }
       focusAfterPay.current = "send-pay-error";
@@ -663,9 +624,28 @@ export default function SendCart(p: Props) {
 
   if (!ready) return <main className={s.wrap} aria-busy="true" />;
 
+  // The Priority pop-up: open while a piñata switched to USPS Priority
+  // hasn't been confirmed for its current address — right after the address
+  // is entered (or pasted), and again whenever it changes. Only "OK" or
+  // "Change the address" closes it.
+  const askPriority = !editing && !pasteOpen && !busy ? cart.gifts.find(needsPriorityOk) : undefined;
+
   const count = cart.gifts.length;
   return (
     <main className={s.wrap}>
+      {askPriority && (
+        <PriorityDialog
+          key={askPriority.id}
+          name={askPriority.address.name}
+          where={askPriority.address.address1 ? addressLine(askPriority.address) : ""}
+          notice={priorityNote(askPriority) ?? ""}
+          onOk={() => {
+            const base = cartRef.current;
+            commit({ ...base, gifts: base.gifts.map((g) => (g.id === askPriority.id ? confirmPriority(g) : g)) });
+          }}
+          onChange={() => openEdit(askPriority)}
+        />
+      )}
       <h1>Send to several people</h1>
       <p className={s.lead}>
         Each piñata goes to its own person, on its own day, with its own message. You pay once.
@@ -870,7 +850,7 @@ export default function SendCart(p: Props) {
                         onBlurField={(f) => setTouched((t) => ({ ...t, [f]: true }))}
                       />
                       {(() => {
-                        const note = priorityNote(editing.address, editing.carrier, editing.styleName);
+                        const note = priorityNote(editing);
                         return note ? (
                           <p className={s.notice} role="status">
                             {note}
@@ -1194,26 +1174,6 @@ export default function SendCart(p: Props) {
               onBlur={() => setEmailTouched(true)}
               onChange={(e) => commit({ ...cartRef.current, email: e.target.value })}
             />
-            {phoneAsked && (
-              <TextField
-                id="send-phone"
-                label="Your phone number"
-                type="tel"
-                inputMode="tel"
-                autoComplete="tel"
-                maxLength={PHONE_MAX}
-                optional={!phoneNeeded}
-                hint="FedEx needs a phone number on every delivery. We'll put yours on the label — it's only used if there's a problem delivering."
-                value={cart.phone}
-                disabled={busy}
-                error={phoneServerError ?? (phoneTouched && phoneBad ? phoneBad : undefined)}
-                onBlur={() => setPhoneTouched(true)}
-                onChange={(e) => {
-                  setPhoneServerError(null);
-                  commit({ ...cartRef.current, phone: e.target.value });
-                }}
-              />
-            )}
             {payError && (
               <div id="send-pay-error" tabIndex={-1}>
                 <Callout tone="error" role="alert">

@@ -52,7 +52,7 @@ export async function POST(req: Request) {
       expectedTotalCents: Number(body?.expectedTotalCents),
       replacesToken: typeof body?.replacesToken === "string" ? body.replacesToken : null,
       discountCodes: body?.discountCodes,
-      phone: body?.phone,
+      priorityConfirmed: body?.priorityConfirmed,
       analytics: body?.analytics,
       ...requestInfo(req, body?.previewVariant),
     });

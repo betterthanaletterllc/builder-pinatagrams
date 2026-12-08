@@ -72,7 +72,7 @@ describe("Pay", () => {
     expect(cart).toMatchObject({
       status: "awaiting_payment",
       buyer_email: "buyer@example.com",
-      buyer_phone: "512-555-0100",
+      buyer_phone: null, // nobody is asked for a phone (the owner's rule)
       merch_cents: 7398,
       shipping_cents: 1650,
       tax_cents: 388,
@@ -326,19 +326,16 @@ describe("what Paper will be sent, decided at payment time", () => {
 });
 
 describe("what Paper would refuse is refused before payment", () => {
-  it("FedEx needs a phone number: without the buyer's, no payment is taken; with it, it goes on every FedEx label and not on USPS ones", async () => {
-    expect(await start({ phone: "" })).toMatchObject({ ok: false, status: 400, code: "phone" });
-    expect(await start({ phone: "555-0100" })).toMatchObject({ ok: false, status: 400, code: "phone" }); // 7 digits
-    expect(await carts()).toHaveLength(0);
-    const r = await start();
+  it("nobody is asked for a phone: FedEx labels carry the company number Paper holds (a number a page still sends is ignored)", async () => {
+    const r = await start({ phone: "512-555-0100" });
     if (!r.ok) throw new Error(r.error);
     const [cart] = await carts();
+    expect(cart.buyer_phone).toBeNull();
     const [a, b] = await giftsOf(db, cart.id);
-    expect(unit(a).recipient.phone).toBe("512-555-0100");
-    expect(unit(b).recipient).not.toHaveProperty("phone"); // USPS
-    // an all-USPS cart needs no phone at all
-    const usps = await start({ phone: "", gifts: [TWO[1]], expectedTotalCents: 4349 });
-    expect(usps.ok).toBe(true);
+    expect(unit(a).recipient).not.toHaveProperty("phone");
+    expect(unit(b).recipient).not.toHaveProperty("phone");
+    expect(f.paper.dryRunCalls[0].buyer).not.toHaveProperty("phone");
+    expect((await start({ phone: "", clientKey: clientKey() })).ok).toBe(true);
   });
 
   it("an address line too long for a label, and a Chonky by USPS are stopped (FedEx to a military address switches to Priority) on the cart page", async () => {
@@ -378,19 +375,22 @@ describe("what Paper would refuse is refused before payment", () => {
     f.stripe.pay(cart.stripe_session_id!);
     const paid = (await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test"))!.cart;
     const body = paperIntakeBody(paid, await giftsOf(db, paid.id));
-    const opts = { key: paid.id, today: "2026-12-08", nowMs: Date.now() };
+    // (Paper's catalog says FedEx labels carry its own number — the owner's set-up)
+    const opts = { key: paid.id, today: "2026-12-08", nowMs: Date.now(), fedexNeedsPhone: false };
     expect(intakeProblem(JSON.parse(JSON.stringify(body)), opts)).toBeNull();
+    // with no number of Paper's own, the FedEx piñata without a phone would be refused
+    expect(intakeProblem(JSON.parse(JSON.stringify(body)), { ...opts, fedexNeedsPhone: true })?.field).toBe("units[0].recipient.phone");
 
     // spot-check what the contract fixes the form of
     expect(body).toMatchObject({
       channel: "builder-multi",
       reference: "MA-1001",
-      buyer: { name: "Alex Buyer", email: "buyer@example.com", phone: "512-555-0100" },
+      buyer: { name: "Alex Buyer", email: "buyer@example.com" },
       payment: { provider: "stripe", currency: "usd" },
       discount: { code: "SAVE 10,SHIP#FREE" },
     });
     expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
-      ["MA-1001-1", "CUSTOM-GOOGLY", "googly", "78701", "512-555-0100", "fedex"],
+      ["MA-1001-1", "CUSTOM-GOOGLY", "googly", "78701", undefined, "fedex"],
       ["MA-1001-2", "CUSTOM-GOOGLY", "googly", "74103-1234", undefined, "usps"],
       ["MA-1001-3", "CUSTOM-PINK UNICORN", "pink unicorn", "78701", "(737) 555-0142", "fedex"],
     ]);
@@ -439,7 +439,6 @@ describe("what Paper would refuse is refused before payment", () => {
       ["units[0].recipient.state", (b) => (b.units[0].recipient.state = "Texas")],
       ["units[1].recipient.zip", (b) => (b.units[1].recipient.zip = "741031234")],
       ["units[0].recipient.country", (b) => (b.units[0].recipient.country = "CA")],
-      ["units[0].recipient.phone", (b) => delete b.units[0].recipient.phone],
       ["units[0].recipient.phone", (b) => (b.units[0].recipient.phone = "555-0100")],
       ["units[0].recipient.phone", (b) => (b.units[0].recipient.phone = "512-555-0100 x1234567")],
       ["units[0].recipient.name", (b) => (b.units[0].recipient.name = "Sam\u0007Rivera")],
@@ -472,7 +471,7 @@ describe("what Paper would refuse is refused before payment", () => {
         for (const guaranteedUnits of [0, 1])
           for (const freeShip of [false, true]) {
             const title = shippingTitle({ carrier, guaranteeCents, guaranteedUnits, freeShip });
-            expect([title, unitProblem({ ...base, shippingTitle: title }, "units[0]")]).toEqual([title, null]);
+            expect([title, unitProblem({ ...base, shippingTitle: title }, "units[0]", undefined, { fedexNeedsPhone: false })]).toEqual([title, null]);
           }
   });
 });

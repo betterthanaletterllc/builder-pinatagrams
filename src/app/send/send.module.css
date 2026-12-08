@@ -206,3 +206,32 @@
 .single .problem {
   margin: 0;
 }
+
+/* The USPS Priority pop-up (priority-dialog.tsx) */
+.priority {
+  border: none;
+  border-radius: 16px;
+  padding: 22px 20px;
+  width: min(440px, calc(100vw - 32px));
+  background: #fff;
+  color: var(--pg-ink, #1f2a44);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.25);
+}
+.priority::backdrop {
+  background: rgba(20, 24, 40, 0.55);
+}
+.priorityText {
+  margin: 12px 0 6px;
+  font-size: 16px;
+  line-height: 1.45;
+  color: #7c4a03;
+  background: #fff7e6;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.priorityActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}

@@ -35,8 +35,30 @@ export const bodyKey = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, "");
 export const paperKnowsBody = (cat: PaperCatalog, bodyStyle: string) =>
   cat.bodies.some((b) => bodyKey(b) === bodyKey(bodyStyle));
 
-/** Must a FedEx piñata carry a phone? Unknown (catalog unreadable) = yes. */
-export const fedexNeedsPhone = (cat: PaperCatalog | null) => cat?.fedexNeedsRecipientPhone !== false;
+/**
+ * The owner's rule (2026-12-08): nobody is ever asked for a phone. FedEx
+ * labels carry the company number Paper holds (Settings → Buying labels).
+ * Paper's catalog saying a FedEx piñata needs a recipient phone means that
+ * number isn't set — a set-up problem, not the buyer's: FedEx is refused
+ * before payment (USPS offered) and staff are told. Unknown (catalog
+ * unreadable) = leave it to Paper's dry run.
+ */
+export const fedexLabelNumberMissing = (cat: PaperCatalog | null) => cat?.fedexNeedsRecipientPhone === true;
+
+/** What the buyer is told when FedEx can't be used for that reason. */
+export const fedexUnavailableText = (uspsOffered: boolean) =>
+  uspsOffered
+    ? "FedEx delivery isn't available just now — choose USPS for this piñata, or try again later."
+    : "FedEx delivery isn't available just now — please try again later.";
+
+/** Paper has no company number for FedEx labels (once a day). */
+export async function fedexNumberAlert(): Promise<void> {
+  const day = new Date().toISOString().slice(0, 10);
+  await alertStaff(`ma-paper-fedex-phone-${day}`, "Group orders: FedEx is off — Paper's FedEx label number isn't set", [
+    "Paper's catalog says a FedEx piñata needs the recipient's phone number, which means Paper has no number of its own to put on FedEx labels.",
+    "Group orders refuse FedEx until it is set (buyers are offered USPS). Set it in Paper: Settings → Buying labels → \"Phone on a FedEx label when the recipient has none\".",
+  ]);
+}
 
 /** The hub sells a body Paper doesn't know: tell staff (once a day per body). */
 export async function bodyMismatchAlert(styleName: string, bodyStyle: string, paperBodies: string[]): Promise<void> {
@@ -49,27 +71,37 @@ export async function bodyMismatchAlert(styleName: string, bodyStyle: string, pa
 }
 
 /**
- * For the cart page: whether to ask the buyer for a phone, and — when Paper's
- * catalog could be read — a plain problem on each piñata whose body Paper
- * doesn't know (the quote is then not payable, and staff are told).
- * Changes `quote` in place.
+ * For the cart page, when Paper's catalog could be read: a plain problem on
+ * each piñata Paper couldn't take as it stands — a body Paper doesn't know,
+ * or FedEx while Paper has no number for FedEx labels. The quote is then not
+ * payable, and staff are told. Changes `quote` in place.
  */
-export async function paperBodyProblems(quote: CartQuote, gifts: GiftInput[]): Promise<{ fedexNeedsPhone: boolean }> {
+export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], uspsOffered: boolean): Promise<void> {
   const cat = await paperCatalog();
-  if (cat) {
-    for (const g of quote.gifts) {
-      const input = gifts.find((x) => x?.id === g.id);
-      if (!input || typeof input.styleId !== "string") continue;
-      const { bodyStyle } = paperSkuFor(input.styleId);
-      if (paperKnowsBody(cat, bodyStyle)) continue;
-      g.problems.push({ code: "style_unavailable", message: "This piñata can't be ordered just now — remove it or choose another body style." });
+  if (!cat) return;
+  const noFedex = fedexLabelNumberMissing(cat);
+  let alerted = false;
+  for (const g of quote.gifts) {
+    const input = gifts.find((x) => x?.id === g.id);
+    if (!input || typeof input.styleId !== "string") continue;
+    const add = (code: string, message: string) => {
+      g.problems.push({ code, message });
       g.taxCents = null;
       g.totalCents = null;
       quote.ready = false;
       quote.taxCents = null;
       quote.totalCents = null;
+    };
+    const { bodyStyle } = paperSkuFor(input.styleId);
+    if (!paperKnowsBody(cat, bodyStyle)) {
+      add("style_unavailable", "This piñata can't be ordered just now — remove it or choose another body style.");
       await bodyMismatchAlert(String(input.styleName ?? input.styleId), bodyStyle, cat.bodies);
     }
+    // (a piñata already switched to Priority travels USPS: g.carrier)
+    if (noFedex && g.carrier === "fedex") {
+      add("carrier_unavailable", fedexUnavailableText(uspsOffered));
+      if (!alerted) await fedexNumberAlert();
+      alerted = true;
+    }
   }
-  return { fedexNeedsPhone: fedexNeedsPhone(cat) };
 }

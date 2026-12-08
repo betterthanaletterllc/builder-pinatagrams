@@ -2,6 +2,7 @@ import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
 import { paperCatalog } from "./paper-catalog";
+import { noteCarrierChange } from "./paper-notice";
 import { intakeProblem } from "./paper-contract";
 import { orderCreateVariables, shopifyOrders } from "./shopify-orders";
 import { flagForReview, giftsOf, logEvent, nowIso } from "./store";
@@ -259,6 +260,16 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
       [cart.id, u.unitRef, u.paperUnitId, u.shipDay, nowIso()],
     );
     made += r.rows.length;
+  }
+  // Paper moved a FedEx piñata to USPS Priority as it took the order: save
+  // it and tell the buyer (lib/multi/paper-notice). A failure here is caught
+  // up by the notice Paper sends and by the daily status check.
+  for (const u of result.units.filter((x) => x.carrierChanged)) {
+    const g = (await giftsOf(db, cart.id)).find((x) => x.ref === u.unitRef);
+    if (!g) continue;
+    await noteCarrierChange(db, cart, g).catch((e) =>
+      console.error(`multi: couldn't record Paper's switch of ${u.unitRef} to Priority: ${errText(e)}`),
+    );
   }
   // A unit we sent that Paper didn't answer for: never assume it's there.
   await settle("failed", "Paper took the order but didn't return this piñata");
