@@ -83,11 +83,15 @@ repository; your own task is in the message that started your session.
   graphic and message label so they can match it by eye against the pre-printed one, and
   the shipping label prints at that same moment. Build it, and keep it adjustable (what is
   shown, when the label prints, scan vs tap to advance) through settings, not code.
-- **Multi-address carts**: one-recipient orders stay on Shopify checkout exactly as today.
-  A cart with several addresses is paid through Stripe, with sales tax worked out per
-  delivery address for the states we have nexus in; after payment, one already-paid Shopify
-  order is created per recipient, so Paper, ShipStation and the customer emails keep
-  working unchanged and no order ever needs splitting.
+- **Multi-address carts** (owner confirmed 2026-12-08, replacing the earlier "one Shopify
+  order per recipient" wording): one-recipient orders stay on Shopify checkout exactly as
+  today. A cart with several addresses is paid through Stripe, with sales tax worked out
+  per delivery address for the states we have nexus in and Shopify discount codes still
+  honoured (resolved through the hub's discount endpoint, never copied into Stripe). After
+  payment the cart goes STRAIGHT TO PAPER NEXT as a new hosted channel, `builder-multi`,
+  through `POST /api/intake/orders` — NO Shopify order is created. One cart is one order
+  with N recipients; each piñata gets its own label through Paper. The builder sends the
+  buyer's emails (receipt, shipped per recipient) itself.
 - **Sales tax for portal (Stripe) orders**: charged only for states we have nexus in, from
   a "states we have nexus in" tool (add/remove states, look up the rate for an address).
   Per-state switch for which address decides (billing vs delivery); owner asked for billing.
@@ -104,6 +108,26 @@ repository; your own task is in the message that started your session.
   documented in `docs/intake-planned.md` in paper-next (copied into the portal's folder).
   The Paper Next session may refine it but must keep it backward compatible and update the
   document; the portal session codes to the document.
+- **Builder → Paper Next, paid multi-recipient carts** (owner confirmed 2026-12-08): the
+  paper-next session builds the receiving side and documents it in `docs/intake-orders.md`;
+  the builder session codes the sending side to the same shape.
+  `POST /api/intake/orders` — `Authorization: Bearer <intake secret>`, `Idempotency-Key: <cart id>`;
+  body `{ channel: "builder-multi", reference, placedAt, buyer: { name, email, phone? },
+  payment: { provider: "stripe", paymentIntentId, paidCents, currency }, discount: { code, cents } | null,
+  units: [ { unitRef, sku, bodyStyle, fillings[], addOns[], art: { frontUrl, insideUrl?, hash },
+  message, recipient: { name, company?, address1, address2?, city, state, zip, country, phone? },
+  requestedDate (YYYY-MM-DD), carrier ("usps" | "fedex"), shippingTitle, priceCents,
+  shippingCents, taxCents, discountCents } ] }` → `200 { orderId, reference, units: [ { unitRef,
+  paperUnitId, shipDay } ] }`; a replay with the same key returns the same body and creates
+  nothing; `4xx { error, field? }`; the whole request is rejected atomically on any bad unit.
+  `GET /api/intake/orders/{reference}` → per unit `{ unitRef, status, shipDay, carrier,
+  trackingNumber?, trackingUrl? }`.
+  `POST /api/intake/orders/{reference}/units/{unitRef}/cancel` → cancels an unshipped unit;
+  `409` once labelled or shipped.
+  Shipped notice out (generic per channel; the portal will use it too): Paper POSTs to the
+  channel's notify URL `{ event: "unit.shipped", eventId, reference, unitRef, carrier,
+  trackingNumber, trackingUrl, shippedAt }` with `X-Paper-Signature: sha256=<HMAC of the raw
+  body with the channel's secret>`, from a durable outbox with retries.
 - **Anything → QR platform**: `POST /api/v1/codes` (create: destination, label, owner
   reference, optional domain) → `{ id, shortUrl, svgUrl, pngUrl }`; `PATCH /api/v1/codes/:id`
   (change destination); `GET /api/v1/codes/:id/stats`. Bearer API key per calling app.
