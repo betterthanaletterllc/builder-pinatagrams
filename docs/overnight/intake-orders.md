@@ -1,0 +1,475 @@
+# Intake: paid orders from the builder (carts with several recipients)
+
+How the builder hands Paper a cart that was **paid through Stripe** and goes
+to **several addresses**. There is **no Shopify order** behind it: Paper is
+where it is printed, dated, labelled and shipped from.
+
+| Address | What it does |
+|---|---|
+| `POST /api/intake/orders` | Takes in one paid cart: one order, one piñata per recipient. |
+| `GET /api/intake/orders/{reference}` | Where each piñata of that order stands. |
+| `POST /api/intake/orders/{reference}/units/{unitRef}/cancel` | Takes one unshipped piñata off the order. |
+| *(Paper calls the builder)* `unit.shipped` | Tells the builder a piñata shipped, with its tracking. |
+
+Code: `src/app/api/intake/orders/**`, `src/lib/intake/contract.ts` (the rules
+below, as code), `src/lib/intake/orders.ts`, `src/lib/intake/notices.ts`,
+`src/lib/intake/job.ts`, `src/lib/intake-auth.ts`.
+Tests: `src/lib/intake/intake.integration.test.ts`.
+
+Everything here is **off** until Settings → Orders from other apps is switched
+on in Paper. Off, every address below answers `503` and nothing is stored or
+sent.
+
+## What Paper does with a cart
+
+- One cart is **one order** in the channel `builder-multi`. Its number in
+  Paper **is** the `reference` you send — one searchable reference everywhere.
+- Each entry of `units` is **one piñata** with its own recipient, art,
+  message, requested date and carrier.
+- It is already paid, so it goes **straight onto the board**; nobody reviews
+  it first. Its cards print with the daily run of each piñata's own ship day.
+- Each piñata gets **its own ship day**, worked out by exactly the rule a
+  Shopify piñata gets (same function, same delivery calendar): from
+  `placedAt`, `requestedDate` and the carrier. `shipDay` in the answer is
+  that day. A person in Paper may move it later; `GET` always says the day in
+  effect.
+- Each piñata gets **its own shipping label**, bought through Paper.
+- Paper **sends no email** and **takes no payment action**. The builder sends
+  the receipt, and the "shipped" email when Paper's `unit.shipped` arrives.
+  Money in the request is stored for the record only (see "Money").
+
+## Authentication
+
+```
+Authorization: Bearer <PAPER_INTAKE_ORDERS_TOKEN>
+```
+
+- The same value is set as `PAPER_INTAKE_ORDERS_TOKEN` in Paper's environment
+  and in the builder's. At least 32 characters (make 64:
+  `openssl rand -hex 32`). Compared in constant time.
+- It is **its own secret**, different from `PAPER_INTAKE_TOKEN` (the portal's
+  planned orders): the builder's token cannot create a planned order, and the
+  portal's cannot create a paid one.
+- Not set in Paper, or shorter than 32 characters: every request gets `503`
+  `{ "error": "not set up" }`.
+- Missing or wrong token: `401` `{ "error": "unauthorized" }`.
+- Right token but the feature is switched off in Paper: `503` with one plain
+  sentence in `error`.
+- Server to server only. Never call it from a browser.
+
+## POST /api/intake/orders
+
+Headers: `Content-Type: application/json`, the token, and
+
+```
+Idempotency-Key: <the cart's own id>
+```
+
+1 to 200 characters: letters, digits, `.` `_` `:` `-`, starting with a letter
+or digit. Missing or malformed: `400`, `"field": "Idempotency-Key"`.
+
+### Body
+
+Unknown fields are **refused** (anywhere in the body), so the builder can
+never believe Paper stored something it did not. Text is trimmed — except
+`reference` and `unitRef`, which are never touched (see "What Paper echoes
+back").
+
+| Field | Type | Rules |
+|---|---|---|
+| `channel` | string | **Required.** `"builder-multi"`. Must be a channel Paper lists as allowed to send orders (a row of data in Paper, not code). |
+| `reference` | string | **Required.** 3–24 characters, `A–Z a–z 0–9 -`, starting and ending with a letter or digit, no spaces. Not shaped like Paper's own numbers (`B-1001`, `S-1001`). Unique among **all** orders in Paper, ignoring case. It becomes the order's number, exactly as sent. |
+| `placedAt` | string | **Required.** ISO time **with its zone** (`2026-12-08T15:04:05Z`). Not more than 10 minutes in the future. It is the "order time" of the ship-day rule (6 am Central cut-off). |
+| `buyer.name` | string | **Required.** 1–120. Shown to staff as the order's client. |
+| `buyer.email` | string | **Required.** An email, ≤ 254. Owner and admins only. |
+| `buyer.phone` | string | Optional, ≤ 32. Owner and admins only. |
+| `payment.provider` | string | **Required.** `"stripe"`. |
+| `payment.paymentIntentId` | string | **Required.** 1–120, letters, digits, `_` `-`. |
+| `payment.paidCents` | integer | **Required.** 0 – 100,000,000. |
+| `payment.currency` | string | **Required.** `"usd"`. |
+| `discount` | object or `null` | **Required** (send `null` when there is none). `{ "code": string 1–80, "cents": integer ≥ 0 }`. |
+| `units` | array | **Required.** 1 to **200** piñatas. |
+
+Each entry of `units`:
+
+| Field | Type | Rules |
+|---|---|---|
+| `unitRef` | string | **Required.** Your own id for this piñata: 1–64 of `A–Z a–z 0–9 . _ : -`, starting with a letter or digit, no spaces. Unique within the cart, compared exactly (`Unit_01` and `unit_01` are two piñatas). Used in `GET`, cancel and the shipped notice, exactly as sent. |
+| `sku` | string | **Required.** 1–64 of `A–Z a–z 0–9 + _ . -`, as on a Shopify line (`CUSTOM-STANDARD`). Paper reads the body from it the same way it does for a Shopify line. |
+| `bodyStyle` | string | **Required.** 1–40. Must name the **same body as the SKU** (compared ignoring case and punctuation: `standard` with `CUSTOM-STANDARD`). The body must be one Paper knows: one it has seen on any order, `STANDARD`, `CHONKY`, or one added in Paper's Settings. |
+| `fillings` | array of strings | **Required** (may be empty). At most 20, each 1–80 characters. Stored and printed as given. |
+| `addOns` | array of strings | **Required** (may be empty). At most 20, each 1–80. Stored and printed as given. |
+| `art.frontUrl` | string | **Required.** See "Art". |
+| `art.hash` | string | **Required.** sha256 of the front image's bytes, 64 hex characters. |
+| `art.insideUrl` | string | Optional. The inside (message) image. |
+| `art.insideHash` | string | Optional; only with `insideUrl`. sha256 of the inside image. **Send it** when you have it. |
+| `message` | string or `null` | Optional. At most 5,000 characters (Paper's limit for any message; the card shrinks the type to fit, there is no line count). Empty or missing: no message. |
+| `recipient.name` | string | **Required.** 1–80. |
+| `recipient.company` | string | Optional, ≤ 80. |
+| `recipient.address1` | string | **Required.** 1–100. |
+| `recipient.address2` | string | Optional, ≤ 100. |
+| `recipient.city` | string | **Required.** 1–60. |
+| `recipient.state` | string | **Required.** Two letters: a US state, `DC`, `PR VI GU AS MP`, or military `AA AE AP`. |
+| `recipient.zip` | string | **Required.** `12345` or `12345-6789`. |
+| `recipient.country` | string | **Required.** `"US"`. Paper ships within the United States only. |
+| `recipient.phone` | string | Optional for USPS; **required for FedEx** (FedEx will not make a label without one). ≤ 32, at least 10 digits. |
+| `requestedDate` | string | **Required.** `YYYY-MM-DD`, a real day, today (Central) or later, at most 400 days ahead. |
+| `carrier` | string | **Required.** `"usps"` or `"fedex"`. |
+| `shippingTitle` | string | **Required.** 1–120. Must be a title Paper's Settings → Shipping options table knows — the same titles Shopify orders carry (it matches on how the title starts: `USPS…`, `FedEx…`, `Guaranteed…`, `Priority…`, `Within 3 Business Days…`, `Standard Shipping…`). |
+| `priceCents` `shippingCents` `taxCents` `discountCents` | integer | **Required.** Each 0 – 10,000,000. |
+
+Also refused, because Paper could not put a label on it:
+
+- `carrier: "fedex"` to a **PO box** (`recipient.address1` / `address2`).
+- `carrier: "fedex"` to a **military address** — state `AA`/`AE`/`AP`, city
+  `APO`/`FPO`/`DPO`, or a military ZIP. Send those USPS.
+- `carrier: "fedex"` without `recipient.phone`.
+- A body style with no label rule for that carrier (today: a Chonky by USPS).
+
+When `carrier` and `shippingTitle` disagree (a FedEx-named title with
+`carrier: "usps"`), **`carrier` wins** — for the ship day and for the label —
+exactly as a Shopify line's own `_carrier` does.
+
+**Sums are not checked.** Paper stores the money fields as sent and does not
+compare `paidCents` with the units' amounts or with `discount.cents`.
+
+### What Paper echoes back
+
+- **`reference` is always the one you sent**, character for character — in
+  the answer to `POST`, in `GET`, in the cancel answer and in every shipped
+  notice. It is never an id of Paper's own.
+- **`unitRef` is always the one you sent, verbatim**: no trimming, no change
+  of case, no re-formatting, no padding or stripping of zeros. `Unit_01`
+  comes back as `Unit_01`, `007-a` as `007-a`.
+- Because of that, Paper does **not tidy** either of them on the way in. One
+  that is not already in the form above — a space before or after it, a
+  character outside the list — is **refused** (`422`, `field` =
+  `reference` / `units[i].unitRef`), never quietly changed.
+- Looking an order up (`GET`, cancel) ignores the case of `reference`; the
+  answer still spells it as you sent it. `unitRef` in the cancel address must
+  match exactly.
+- Paper's own names for the same things are given beside yours, never
+  instead: `orderId` and `paperUnitId` in the `POST` answer, and
+  `paperOrderNumber` / `paperUnitNumber` in the shipped notice.
+
+### Art
+
+For each piñata Paper copies the front image (and the inside image, when
+there is one) into **its own storage while the request is being answered**,
+and prints only that copy — never your address.
+
+- Where it may be: `https://` only, no port or credentials, and either
+  - the builder's art store, **exact host**
+    `yrfds6n4iwscziqm.public.blob.vercel-storage.com`, a path under
+    `/builder-art/` or `/library/` ending `.png`, `.jpg`, `.jpeg` or `.webp`;
+  - or the store's own files, `cdn.shopify.com/s/files/…`.
+- A PNG, JPEG or WebP (checked from the bytes, not the name), 1 byte to 12 MB.
+- A redirect is followed only to those same two hosts, at most 3 times.
+- **Fingerprint.** For a file in the builder's art store the bytes must hash
+  to `art.hash` (front) / `art.insideHash` (inside). For a file on Shopify's
+  CDN the hash is recorded but not compared (that CDN may re-encode a file —
+  the same rule Shopify orders have always had).
+- An inside image in the builder's store sent **without** `insideHash`: Paper
+  downloads it once to compute the hash, then files it under that. If that
+  download fails for a passing reason, the call is refused with `503` and
+  nothing is stored — send `insideHash` to avoid it.
+
+What happens when art cannot be copied:
+
+| What went wrong | Answer |
+|---|---|
+| Wrong host or path, not `https` | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. Nothing stored. |
+| The bytes do not match the hash | `422`, `field` = `units[i].art.hash` / `.insideHash`. Nothing stored. |
+| Not found (404/410), not a picture, empty, over 12 MB, forwards elsewhere | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. Nothing stored. |
+| The art host did not answer, answered 5xx, Paper's own image store did not take the copy, or the 25 seconds Paper gives one request ran out | **`200` — the order is taken.** That piñata is **held**: left out of the print run, no label can be bought for it, `GET` says `held`, and it is flagged on Paper's Home page. Paper tries again about once an hour until it is copied. |
+
+A paid order is never lost to a hiccup; art that is *wrong* is refused so it
+can be fixed before anything is made. Keep the files at their addresses until
+`GET` no longer says `held`.
+
+### Answer
+
+`200`:
+
+```json
+{
+  "orderId": "bulk:0c4f6c3e-6f3b-4a53-9a57-3f1d2b7a9e10",
+  "reference": "M-10042",
+  "units": [
+    { "unitRef": "u1", "paperUnitId": "bulk-10042-5b0e…", "shipDay": "2026-12-14" },
+    { "unitRef": "u2", "paperUnitId": "bulk-10042-91aa…", "shipDay": "2026-12-16" }
+  ]
+}
+```
+
+- `units` are in the order you sent them. `shipDay` is the Central day it
+  ships. Paper does **not** refuse a `requestedDate` that cannot be met: it
+  ships on the first day it can (the same as for a Shopify order). Offer only
+  dates your own delivery rules allow.
+- Whether a piñata is held is not in this answer; ask `GET`.
+
+### Idempotency
+
+- The **same Idempotency-Key with the same body** always gets the **same
+  answer, byte for byte**, and makes nothing — however often, and also when
+  two copies arrive at the same moment (the second waits for the first).
+  "The same body" means the same JSON content; key order does not matter.
+- The same key with a **different body**: `409`. The first one stands.
+- The same `reference` under a **different key**: `409`, `"field": "reference"`.
+- Only a call that was **taken** is remembered. After a `4xx` you may send a
+  corrected body under the same key.
+- Retrying after a timeout, a `500` or a `503` is always safe.
+
+### Errors
+
+Every refusal is `{ "error": "<one sentence>", "field": "<path>" }` (`field`
+only when one field is at fault). `field` is a path such as
+`units[3].recipient.zip`, `buyer.email`, `reference`, `Idempotency-Key`, or
+`(body)` / `units[0]` for an unknown field at that place. **The value that was
+sent is never in the answer.** The whole cart is refused on the first problem
+found; nothing of it is stored.
+
+| Status | When |
+|---|---|
+| `400` | Not JSON; a field missing, of the wrong type, or unknown; no or a malformed `Idempotency-Key`. |
+| `401` | Missing or wrong token. |
+| `409` | This key was used for a different body; or this `reference` is already an order. |
+| `413` | Body over 2 MB. |
+| `422` | A value Paper will not take (the rules above), or art that is wrong. |
+| `500` | Paper could not save it. Nothing was stored; send it again. |
+| `503` | Token not set up in Paper; the feature is switched off; or an inside image without `insideHash` could not be read just now. Send it again later. |
+
+### Example
+
+```
+POST /api/intake/orders
+Authorization: Bearer …
+Idempotency-Key: cart_7f3k2q
+Content-Type: application/json
+
+{
+  "channel": "builder-multi",
+  "reference": "M-10042",
+  "placedAt": "2026-12-08T15:04:05Z",
+  "buyer": { "name": "Sam Buyer", "email": "sam.buyer@example.com", "phone": "512-555-0100" },
+  "payment": { "provider": "stripe", "paymentIntentId": "pi_3TestOnly0000", "paidCents": 10774, "currency": "usd" },
+  "discount": { "code": "HOLIDAY10", "cents": 800 },
+  "units": [
+    {
+      "unitRef": "u1",
+      "sku": "CUSTOM-STANDARD",
+      "bodyStyle": "standard",
+      "fillings": ["Assorted candy"],
+      "addOns": [],
+      "art": {
+        "frontUrl": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/cart-7f3k2q-aaaa/front.png",
+        "hash": "9f2c…64 hex…"
+      },
+      "message": "Happy birthday!\nFrom all of us",
+      "recipient": { "name": "Ana Example", "address1": "1 Test Way", "city": "Austin", "state": "TX", "zip": "78701", "country": "US" },
+      "requestedDate": "2026-12-19",
+      "carrier": "usps",
+      "shippingTitle": "USPS First Class",
+      "priceCents": 3999, "shippingCents": 700, "taxCents": 388, "discountCents": 400
+    },
+    {
+      "unitRef": "u2",
+      "sku": "CUSTOM-STANDARD",
+      "bodyStyle": "standard",
+      "fillings": ["Assorted candy"],
+      "addOns": ["Confetti"],
+      "art": {
+        "frontUrl": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/cart-7f3k2q-aaaa/front.png",
+        "hash": "9f2c…64 hex…",
+        "insideUrl": "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com/builder-art/cart-7f3k2q-aaaa/inside.png",
+        "insideHash": "41d0…64 hex…"
+      },
+      "message": null,
+      "recipient": {
+        "name": "Bo Example", "company": "Example Co", "address1": "22 Sample Street", "address2": "Suite 4",
+        "city": "Denver", "state": "CO", "zip": "80202", "country": "US", "phone": "303-555-0101"
+      },
+      "requestedDate": "2026-12-18",
+      "carrier": "fedex",
+      "shippingTitle": "FedEx delivery",
+      "priceCents": 3999, "shippingCents": 1200, "taxCents": 0, "discountCents": 400
+    }
+  ]
+}
+```
+
+A refusal:
+
+```json
+{ "error": "A ZIP is five digits, or ZIP+4.", "field": "units[1].recipient.zip" }
+```
+
+## GET /api/intake/orders/{reference}
+
+`200`:
+
+```json
+{
+  "orderId": "bulk:0c4f6c3e-6f3b-4a53-9a57-3f1d2b7a9e10",
+  "reference": "M-10042",
+  "units": [
+    { "unitRef": "u1", "status": "scheduled", "shipDay": "2026-12-14", "carrier": "usps" },
+    {
+      "unitRef": "u2", "status": "shipped", "shipDay": "2026-12-16", "carrier": "fedex",
+      "trackingNumber": "794600000001",
+      "trackingUrl": "https://www.fedex.com/fedextrack/?trknbr=794600000001"
+    }
+  ]
+}
+```
+
+`404` when Paper holds no order with that reference (matched ignoring case).
+`401` / `503` as above. Nothing about a person or about money is in the answer.
+
+`status` is only what Paper itself knows:
+
+| `status` | Means |
+|---|---|
+| `held` | Its art is not copied into Paper yet (or, later, could not be kept). Not printed, not labelled. |
+| `scheduled` | On the board of its ship day. |
+| `in_production` | Cut into a print run: its card is being printed and it is being made. Still cancellable. |
+| `labelled` | Its shipping label is bought (a real label, bought through Paper), ahead of its ship day. `trackingNumber` and `trackingUrl` are present. |
+| `shipped` | Paper counts it as shipped: its label is bought **and its ship day has come** (6 am Central on that day, or later), or a person in Paper marked it shipped. |
+| `cancelled` | Taken off the order — by the cancel call or by a person in Paper — or the whole order was cancelled in Paper. |
+
+- `shipDay` is the day in effect now (a person may have moved it).
+- `carrier` is what you sent until there is a label, then the label's carrier.
+- `trackingUrl` is the carrier's public page:
+  `https://www.fedex.com/fedextrack/?trknbr=…` or
+  `https://tools.usps.com/go/TrackConfirmAction?tLabels=…`.
+- Paper does not know when a carrier scanned or delivered a parcel.
+- A status can go **back**: if a label is voided in Paper after `labelled` or
+  `shipped`, the piñata is `scheduled` again, without tracking (a piñata that
+  was already `shipped` goes back within about ten minutes of the void).
+
+## POST /api/intake/orders/{reference}/units/{unitRef}/cancel
+
+No body. Takes one piñata off the order.
+
+| Answer | When |
+|---|---|
+| `200` `{ "reference", "unitRef", "status": "cancelled" }` | It is cancelled now — or already was (the call is idempotent). |
+| `404` | No such order or piñata. |
+| `409` `{ "error", "status" }` | It has its label (`labelled`), a label is being bought for it right now, or it has `shipped`. A person in Paper must void the label first. |
+
+- `held`, `scheduled` and `in_production` piñatas can be cancelled. One
+  already cut into a print run may have its card printed: the run's page in
+  Paper then says "removed — pull this card".
+- When the last piñata of an order is cancelled, the order is cancelled.
+- **Paper refunds nothing.** The refund is the builder's (Stripe's) to make.
+- There is no un-cancel, and no call to change a piñata (address, message,
+  date). A person in Paper can edit those on the order's page.
+
+## Shipped notice (Paper → builder)
+
+When a piñata of the order is `shipped`, Paper sends **one** request to the
+channel's notify address:
+
+```
+POST <notify address>
+Content-Type: application/json
+X-Paper-Signature: sha256=<hex>
+X-Paper-Event: unit.shipped
+X-Paper-Event-Id: 3d5f2c1e-7b8a-4c0d-9e1f-2a3b4c5d6e7f
+
+{"event":"unit.shipped","eventId":"3d5f2c1e-7b8a-4c0d-9e1f-2a3b4c5d6e7f","reference":"M-10042","unitRef":"u2","paperOrderNumber":"M-10042","paperUnitNumber":2,"carrier":"fedex","trackingNumber":"794600000001","trackingUrl":"https://www.fedex.com/fedextrack/?trknbr=794600000001","shippedAt":"2026-12-16T12:00:00.000Z"}
+```
+
+| Field | Type | Means |
+|---|---|---|
+| `event` | string | `"unit.shipped"` — the only event there is. |
+| `eventId` | string (uuid) | This event. The same on every try. |
+| `reference` | string | **Your** order reference, exactly as you sent it. |
+| `unitRef` | string | **Your** id for the piñata, verbatim as you sent it. |
+| `paperOrderNumber` | string | The order's number as Paper's screens show it. For an order sent this way it equals `reference`. |
+| `paperUnitNumber` | integer | The piñata's row number in Paper (1 for the first entry of `units`, 2 for the second, …). Staff call the piñata `<paperOrderNumber>-<paperUnitNumber>`, and its label and card say the same. |
+| `carrier` | string | `"usps"` or `"fedex"` — the carrier of the label. |
+| `trackingNumber`, `trackingUrl` | string or `null` | The label's tracking. |
+| `shippedAt` | string | ISO time, UTC. |
+
+**A receiver must ignore fields it does not know.** Paper may add fields to
+this body later (as `paperOrderNumber` and `paperUnitNumber` were added);
+it will not remove or rename one.
+
+- **Signature:** HMAC-SHA256 of the **raw body bytes** with the channel's
+  secret, hex, after `sha256=`. Verify it on the raw body before parsing, in
+  constant time. The secret is `PAPER_NOTIFY_SECRET_BUILDER_MULTI` in Paper's
+  environment (≥ 32 characters) and the same value in the builder's. It is
+  never stored in Paper's database.
+- **Answer any `2xx`** to say it was taken. Anything else — another status, a
+  redirect (never followed), no answer within 8 seconds — is tried again:
+  up to **10** tries, waiting 5, 10, 20, 40, 80, 160, 320 minutes and then 6
+  hours between them (sent by a job that runs every ten minutes, so add up to
+  ten minutes to each). After that it is marked given-up in Paper, flagged on
+  Paper's Home page, and a person presses "Send again".
+- **Every try carries the same `eventId` and the same bytes.** Delivery is
+  at-least-once: keep the `eventId`s you have handled and answer `2xx` to one
+  you have seen. Notices for different piñatas may arrive in any order.
+- `shippedAt` is the later of when the label was bought and 6:00 am Central
+  on the piñata's ship day; for a piñata a person marked shipped, that moment.
+- `trackingNumber` and `trackingUrl` are `null` for a piñata a person marked
+  shipped without typing a tracking number (its label was made outside Paper).
+- **One event per shipment.** If a label is voided and another is bought for
+  the same piñata, that is a second shipment: a second `unit.shipped` with a
+  **new** `eventId` and the new tracking. The newest one is the truth.
+- **A voided label is not announced.** `unit.shipped` is the only event.
+  After a void, `GET` shows the piñata `scheduled` again without tracking; ask
+  `GET` when you need to be sure.
+- Sent only to the address saved in Paper's Settings. With no address or no
+  secret set, nothing is sent and the notices wait; none is lost.
+
+**Other channels later.** The outbox is per channel: each channel has its own
+notify address and its own secret, and the same signed `unit.shipped` body
+goes to whichever channel the order belongs to. It is designed so the portal
+can receive it too, but that is **not built and not switched on**: today only
+orders that arrived through `POST /api/intake/orders` produce notices. For a
+portal order, `reference` would be the reference the portal supplied (its
+`dealRef` today), and there would be no sender unit reference — its rows are
+entered in Paper, not sent — so `unitRef` would be `null` and
+`paperUnitNumber` (with `paperOrderNumber`) the way to match a piñata.
+`POST /api/intake/planned` is unchanged by all of this.
+
+## Money and personal data
+
+- Paper stores `buyer.email`, `buyer.phone`, `payment.*`, `discount` and each
+  unit's four amounts **for the record only**, in two tables of their own.
+  They are shown to Paper's owner and admins, on the order's page, and to
+  nobody else: not the warehouse, not staff, not on a board, a card, a print
+  run, an export, the hub's feed, a log line or the action log.
+- `buyer.name` is shown to staff as the order's client. Recipients, messages
+  and art are handled like those of every other order.
+- Paper takes **no payment action**: it charges nothing, refunds nothing and
+  never talks to Stripe.
+
+## What the builder should know about how Paper treats these orders
+
+- **Ship day.** Same rules as a Shopify order (FedEx 2Day: the latest open
+  day that arrives exactly on the date, with Saturday delivery for a Saturday;
+  USPS: five mailing days before the date; never before the next open day
+  after `placedAt`, 6 am Central cut-off).
+- **Saturday.** A FedEx piñata asked for a Saturday is labelled with FedEx
+  Saturday delivery. Paper does **not** ask FedEx first whether it delivers
+  there on Saturdays (it does that only for Shopify orders). Offer a FedEx
+  Saturday only where FedEx delivers one.
+- **Changing the shipping service** after payment is not something Paper
+  does for these orders: the builder took the money. A person in Paper can
+  move a ship day; anything that changes what the buyer paid is the builder's.
+- **Emails.** None from Paper or Shopify. The builder sends them.
+
+## Setting it up (a person, not this app)
+
+1. Apply migration `drizzle/0032_intake_orders.sql` (`bun run db:apply`). It
+   only adds tables and the `builder-multi` channel.
+2. Make two secrets (`openssl rand -hex 32`, twice). Set
+   `PAPER_INTAKE_ORDERS_TOKEN` and `PAPER_NOTIFY_SECRET_BUILDER_MULTI` in
+   Paper's Vercel project and the same two values in the builder's. Redeploy.
+3. In Paper: Settings → Orders from other apps → save the builder's notify
+   address (https), then switch the feature on.
+4. Buying real labels must be allowed in Paper (Settings → Buying labels) for
+   Paper to label these piñatas; until then a person makes the label by hand
+   and presses "Mark shipped" on the order's page.
