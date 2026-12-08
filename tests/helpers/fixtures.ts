@@ -135,9 +135,11 @@ export const CLASSIC = {
   thumb: "https://cdn.shopify.com/s/files/1/1116/8788/files/CLASSIC_STANDARD.png?v=1751310452",
   art: "https://cdn.shopify.com/s/files/1/1116/8788/files/STANDARD_front.png?v=1728860086",
 };
+// As it travels to the server: the design document and preview are
+// stripped before the POST (lib/checkout-client forTheWire).
 export const CUSTOM_GRAPHIC = {
   type: "custom" as const,
-  design: null,
+  design: null as unknown as import("@/lib/design-document").DesignDocument,
   preview: "",
   art: `${BLOB_HOST}/builder-art/11111111-1111-4111-8111-111111111111/front.png`,
   designUrl: `${BLOB_HOST}/builder-art/11111111-1111-4111-8111-111111111111/design.json`,

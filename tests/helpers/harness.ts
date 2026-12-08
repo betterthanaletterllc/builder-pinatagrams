@@ -117,16 +117,17 @@ export function fakeFetch(world: World): typeof fetch {
 let ipCounter = 0;
 
 /**
- * Run POST /api/checkout once, in a fresh copy of the route module (so its
- * per-instance caches and rate-limit buckets never leak between tests).
- * `after()` callbacks are swallowed: they are cleanup, not the answer.
+ * Run POST /api/checkout once. Every call comes from a different address
+ * (the route's rate limit is per address); its other per-instance memory —
+ * the Shopify token and the variant list — holds the same fake answers
+ * throughout. `after()` callbacks are swallowed: they are cleanup, not the
+ * answer.
  */
 export async function runCheckout(
   world: World,
   body: unknown,
   opts: { creds?: boolean; host?: string } = {},
 ): Promise<{ status: number; json: unknown; draftInputs: unknown[] }> {
-  vi.resetModules();
   vi.stubGlobal("fetch", fakeFetch(world));
   vi.stubEnv("NEXT_PUBLIC_HUB_URL", HUB);
   if (opts.creds === false) {
