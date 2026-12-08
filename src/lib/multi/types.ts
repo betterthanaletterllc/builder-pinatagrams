@@ -11,6 +11,10 @@ import type { DeliveryAddress, GraphicChoice } from "../flow";
  *          nothing ever has to be split.
  */
 
+/** The most piñatas one several-recipient cart takes. Bigger sends belong
+ *  on the corporate portal (15+ is its bulk pricing). */
+export const MULTI_MAX_GIFTS = 20;
+
 /** A gift as the browser sends it: a SELECTION, never a price. */
 export type GiftInput = {
   id: string;

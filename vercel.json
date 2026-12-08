@@ -11,6 +11,10 @@
     {
       "path": "/api/cron/ensure-webhooks",
       "schedule": "45 9 * * *"
+    },
+    {
+      "path": "/api/cron/multi-sweep",
+      "schedule": "15 10 * * *"
     }
   ]
 }

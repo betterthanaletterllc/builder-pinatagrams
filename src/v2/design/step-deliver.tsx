@@ -73,6 +73,10 @@ const StepDeliver = forwardRef<
     discount: ComponentProps<typeof DiscountBox>;
     onAddAnother: (el: HTMLButtonElement) => void;
     result: ReactNode;
+    /** Several recipients in one cart (MULTI_ADDRESS_CHECKOUT). Absent =
+     *  the feature is off and this step is exactly as it was. `count` =
+     *  piñatas already in the group order; `onSend` moves this order there. */
+    multi?: { count: number; onSend: () => void };
   }
 >(function StepDeliver(p, h1Ref) {
   const carrierH = useId();
@@ -274,9 +278,18 @@ const StepDeliver = forwardRef<
               <Plus size={18} /> Add another piñata
             </button>
           )}
-          <a className={s.linkBtn} href={CORPORATE_URL}>
-            <Users size={18} /> Sending to several people?
-          </a>
+          {p.multi ? (
+            <button type="button" className={s.linkBtn} onClick={p.multi.onSend}>
+              <Users size={18} />{" "}
+              {p.multi.count > 0
+                ? `Add to my group order (${p.multi.count} piñata${p.multi.count === 1 ? "" : "s"})`
+                : "Sending to several people?"}
+            </button>
+          ) : (
+            <a className={s.linkBtn} href={CORPORATE_URL}>
+              <Users size={18} /> Sending to several people?
+            </a>
+          )}
         </div>
       </section>
 

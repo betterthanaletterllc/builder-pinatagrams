@@ -97,11 +97,11 @@ describe("the browser's several-recipient cart", () => {
     expect(parseMultiCart(null).gifts).toEqual([]);
     expect(parseMultiCart("not json").gifts).toEqual([]);
     expect(parseMultiCart(JSON.stringify({ v: 2, gifts: gifts })).gifts).toEqual([]);
-    const stored = JSON.stringify({ v: 1, gifts: [gifts[0], gifts[0], { id: "x" }, null, { ...gifts[1], deliveryDate: "soon", carrier: "ups" }], email: 5, clientKey: "k", keyFor: "s", lastToken: "t" });
+    const stored = JSON.stringify({ v: 1, gifts: [gifts[0], gifts[0], { id: "x" }, null, { ...gifts[1], deliveryDate: "soon", carrier: "ups" }], email: 5, clientKey: "k", keyFor: "s", lastToken: "t", lastIds: ["a", 7, "b"] });
     const c = parseMultiCart(stored);
     expect(c.gifts.map((g) => g.id)).toEqual([gifts[0].id, gifts[1].id]);
     expect(c.gifts[1]).toMatchObject({ deliveryDate: "", carrier: "fedex" });
-    expect(c).toMatchObject({ email: "", clientKey: "k", keyFor: "s", lastToken: "t" });
+    expect(c).toMatchObject({ email: "", clientKey: "k", keyFor: "s", lastToken: "t", lastIds: ["a", "b"] });
   });
 });
 

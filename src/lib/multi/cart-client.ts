@@ -36,8 +36,11 @@ export type MultiCart = {
    *  changed cart gets a new one. */
   clientKey: string | null;
   keyFor: string | null;
-  /** The confirmation token of the last payment page opened. */
+  /** The confirmation token of the last payment page opened, and which
+   *  gifts were on it — once that page is paid, exactly those leave the
+   *  cart (so they can't be bought twice, and nothing else is lost). */
   lastToken: string | null;
+  lastIds: string[];
 };
 
 const KEY = "pinatagrams-builder-multi-v1";
@@ -50,6 +53,7 @@ export const EMPTY_MULTI: MultiCart = {
   clientKey: null,
   keyFor: null,
   lastToken: null,
+  lastIds: [],
 };
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -108,6 +112,7 @@ export function parseMultiCart(raw: string | null): MultiCart {
       clientKey: str(o.clientKey) || null,
       keyFor: str(o.keyFor) || null,
       lastToken: str(o.lastToken) || null,
+      lastIds: Array.isArray(o.lastIds) ? o.lastIds.filter((x): x is string => typeof x === "string") : [],
     };
   } catch {
     return EMPTY_MULTI;

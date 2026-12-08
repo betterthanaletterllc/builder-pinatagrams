@@ -54,6 +54,14 @@ import {
   type HubPrice,
 } from "@/lib/hub";
 import { clearLibraryState } from "@/lib/library-data";
+import {
+  giftsFromLine,
+  loadMultiCart,
+  newGiftId,
+  saveMultiCart,
+  type MultiGift,
+} from "@/lib/multi/cart-client";
+import { MULTI_MAX_GIFTS } from "@/lib/multi/types";
 import { priceForVariant } from "@/lib/variant";
 import PendingBanner from "../chrome/pending-banner";
 import {
@@ -1240,6 +1248,66 @@ export default function DesignFlowV2(data: FlowData) {
     navigate("design", { via: "continue", history: "push" });
   };
 
+  /* --- several recipients (MULTI_ADDRESS_CHECKOUT; data.multiAddress) ---------
+   * "Sending to several people?" moves this whole order — the piñatas
+   * already in it and the one in progress — to the group order at /send,
+   * where each piñata gets its own recipient, date and message and the
+   * buyer pays once. Without the switch none of this is reachable. */
+  const [groupCount, setGroupCount] = useState(0);
+  useEffect(() => {
+    if (data.multiAddress) setGroupCount(loadMultiCart().gifts.length);
+  }, [data.multiAddress]);
+  const sendToGroup = () => {
+    if (!data.multiAddress) return;
+    const d = draftRef.current;
+    // the piñata in progress goes as a whole piñata: its card, its saved art
+    if (d && !hasMessage(d)) return needMessage();
+    if (d && !graphicReady(d.graphic)) return explainNotReady();
+    const rec = d ? fillings.find((x) => x.label === d.filling) : undefined;
+    const own: MultiGift[] =
+      d && style
+        ? [
+            {
+              id: newGiftId(),
+              styleId: style.id,
+              styleName: style.name,
+              boxImageUrl: style.boxImageUrl,
+              logoZone: style.logoZone,
+              graphic: d.graphic,
+              message: composeMessage({ to: d.msgTo, body: d.msgBody, from: d.msgFrom }),
+              filling: d.filling,
+              addons: d.addons.filter(
+                (id) => data.addons.some((a) => a.id === id) && fillingAllowsAddon(rec, id),
+              ),
+              deliveryDate: d.date,
+              carrier: carrier ?? "fedex",
+              guaranteed: !!(d.guaranteed && variant.guaranteeCents && carrier !== "usps"),
+              // "someone else" has no address yet — it gets one at /send
+              address: someoneElse ? EMPTY_ADDRESS : shipTo,
+            },
+          ]
+        : [];
+    // a line open for editing is the piñata in progress, not a second one
+    const rest = loadCart().filter((l) => l.id !== d?.editLineId);
+    const group = loadMultiCart();
+    const gifts = [...group.gifts, ...rest.flatMap(giftsFromLine), ...own];
+    if (gifts.length > MULTI_MAX_GIFTS) {
+      showToast(`A group order takes up to ${MULTI_MAX_GIFTS} piñatas.`);
+      return;
+    }
+    if (gifts.length && !saveMultiCart({ ...group, gifts })) {
+      setCheckoutError(
+        "Your browser couldn't save this piñata — custom designs with big photos take the most room. Try fewer or smaller photos.",
+      );
+      return;
+    }
+    // they live in the group order now — not in both
+    saveCart([]);
+    saveDraftV2(null);
+    saveParked(null);
+    window.location.assign("/send");
+  };
+
   const editLine = (id: string) => {
     // the piñata in progress (or the line already open) — straight to it
     if (id === "current" || draftRef.current?.editLineId === id) {
@@ -1598,6 +1666,7 @@ export default function DesignFlowV2(data: FlowData) {
         ref={h1Ref}
         hasPiece={!!draft}
         canAddAnother={!editing && !someoneElse}
+        multi={data.multiAddress && !editing ? { count: groupCount, onSend: sendToGroup } : undefined}
         uspsOffered={uspsOffered}
         carrier={carrier}
         onCarrier={pickCarrier}

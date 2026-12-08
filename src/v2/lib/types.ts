@@ -88,4 +88,7 @@ export type FlowData = {
   editLineId: string | null;
   initialPrice: HubPrice | null;
   previewVariant: string | null;
+  /** Several recipients in one cart is switched on (lib/multi/config).
+   *  ABSENT when off, so the page's data is exactly what it was. */
+  multiAddress?: true;
 };

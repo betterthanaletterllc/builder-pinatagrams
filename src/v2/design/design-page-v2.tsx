@@ -8,6 +8,7 @@ import {
   resolveHubGraphics,
   type HubCatalog,
 } from "@/lib/hub";
+import { multiEnabled } from "@/lib/multi/config";
 import { priceForVariant, resolveVariantProfile } from "@/lib/variant";
 import VariantBoot from "@/app/variant-boot";
 import HubDown from "../chrome/hub-down";
@@ -125,6 +126,9 @@ export default async function DesignPageV2({
     editLineId: param(searchParams, "edit") || null,
     initialPrice: priceForVariant(price, variant),
     previewVariant,
+    // Only present when the switch is on: off, the journey gets exactly
+    // the data it always got.
+    ...(multiEnabled() ? { multiAddress: true as const } : {}),
   };
 
   return (

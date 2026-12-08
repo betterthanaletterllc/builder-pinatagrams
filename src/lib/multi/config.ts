@@ -64,6 +64,4 @@ export function multiBackendReady(): boolean {
   return !!databaseUrl() && !!stripeSecretKey();
 }
 
-/** The most piñatas one several-recipient cart takes. Bigger sends belong
- *  on the corporate portal (15+ is its bulk pricing). */
-export const MULTI_MAX_GIFTS = 20;
+export { MULTI_MAX_GIFTS } from "./types";
