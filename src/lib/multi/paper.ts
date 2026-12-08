@@ -275,6 +275,10 @@ export type PaperNotice = {
   trackingNumber: string;
   trackingUrl: string;
   shippedAt: string;
+  /** unit.carrier_changed only: why Paper moved it — "po_box", "military",
+   *  or another code — and Paper's one sentence about it. */
+  reason?: string;
+  reasonText?: string;
 };
 /** @deprecated the old name */
 export type PaperShipped = PaperNotice;
@@ -302,10 +306,14 @@ export function verifyPaperNotice(rawBody: string, header: string | null, secret
     eventId: text("eventId") || `${text("unitRef")}:${text("trackingNumber")}`,
     reference: text("reference"),
     unitRef: text("unitRef"),
-    carrier: text("carrier"),
+    // unit.carrier_changed names the new carrier `toCarrier` ("carrier" is
+    // accepted for it); unit.shipped names the carrier it went by `carrier`
+    carrier: text("toCarrier") || text("carrier"),
     trackingNumber: text("trackingNumber"),
     trackingUrl: text("trackingUrl"),
     shippedAt: text("shippedAt"),
+    reason: text("reason"),
+    reasonText: text("reasonText"),
   };
 }
 

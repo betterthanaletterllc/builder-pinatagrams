@@ -279,7 +279,7 @@ export function pickEmbedStyle<T extends { id: string; name: string }>(
       (s) =>
         s.id.toLowerCase() === key ||
         s.name.trim().toLowerCase() === key ||
-        embedBodyToken(s.id).toLowerCase() === key,
+        embedBodyToken(s.id, s as { sku?: unknown }).toLowerCase() === key,
     );
     if (hit) return hit;
   }
@@ -329,17 +329,26 @@ export function embedEditorStyle<
 /* --- /embed/sample: "this piñata" ------------------------------------------ */
 
 // Checkout sells every piñata as the Custom Built product's CUSTOM-{BODY}
-// variant, and Paper reads the body from that SKU (api/checkout: customSkuFor).
-// A sample has no checkout, so the embed tells Paper the same body token.
-// tests/embed.test.mjs holds this table and checkout's together.
-const BODY_TOKEN_SPECIAL: Record<string, string> = {
+// variant, and Paper reads the body from that SKU (order-core customSkuFor).
+// A sample has no checkout, so the embed tells Paper the same body token —
+// from the hub's catalog (bodyStyles[].sku), the one place that states it.
+
+/**
+ * DELETE once the live hub sends bodyStyles[].sku (hub branch d876f0e,
+ * deployed): the old hand-written spelling, used only while the hub's
+ * catalog has no `sku` for a style. tests/embed.test.mjs holds this table
+ * and order-core's fallback together.
+ */
+const LEGACY_BODY_TOKEN: Record<string, string> = {
   "white-uni": "WHITE UNICORN",
   "pink-uni": "PINK UNICORN",
 };
 
 /** The body as Paper names it: what follows "CUSTOM-" in a builder line's SKU. */
-export function embedBodyToken(styleId: string): string {
-  return BODY_TOKEN_SPECIAL[styleId] ?? styleId.toUpperCase().replace(/-/g, " ");
+export function embedBodyToken(styleId: string, style?: { sku?: unknown } | null): string {
+  const fromHub = typeof style?.sku === "string" ? style.sku.trim() : "";
+  if (/^CUSTOM-[A-Za-z0-9]/.test(fromHub) && fromHub.length <= 64) return fromHub.slice("CUSTOM-".length);
+  return LEGACY_BODY_TOKEN[styleId] ?? styleId.toUpperCase().replace(/-/g, " ");
 }
 
 /** What was picked for the front, in the three shapes the journey has. */
@@ -401,7 +410,7 @@ export function embedBoxFor(style: {
 }
 
 export function embedChoiceMessage(input: {
-  style: { id: string; name: string };
+  style: { id: string; name: string; sku?: string | null };
   graphic: EmbedGraphic;
   messageCard: string | null;
   preview: string | null;
@@ -413,7 +422,7 @@ export function embedChoiceMessage(input: {
     v: EMBED_VERSION,
     type: "choice",
     seq: input.seq ?? null,
-    style: { id: input.style.id, name: input.style.name, body: embedBodyToken(input.style.id) },
+    style: { id: input.style.id, name: input.style.name, body: embedBodyToken(input.style.id, input.style) },
     graphic: input.graphic,
     messageCard: input.messageCard,
     preview: input.preview,

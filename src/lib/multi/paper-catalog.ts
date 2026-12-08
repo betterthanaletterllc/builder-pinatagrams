@@ -38,26 +38,36 @@ export const paperKnowsBody = (cat: PaperCatalog, bodyStyle: string) =>
 /**
  * The owner's rule (2026-12-08): nobody is ever asked for a phone. FedEx
  * labels carry the company number Paper holds (Settings → Buying labels).
- * Paper's catalog saying a FedEx piñata needs a recipient phone means that
- * number isn't set — a set-up problem, not the buyer's: FedEx is refused
- * before payment (USPS offered) and staff are told. Unknown (catalog
- * unreadable) = leave it to Paper's dry run.
+ * FedEx is offered only when Paper's catalog says that number is set:
+ *   "no_number"  — the catalog says a FedEx piñata needs the recipient's phone;
+ *   "no_catalog" — the catalog can't be read, so nobody can say.
+ * Either way FedEx is refused before payment (USPS offered) and staff are told.
  */
-export const fedexLabelNumberMissing = (cat: PaperCatalog | null) => cat?.fedexNeedsRecipientPhone === true;
+export function fedexOff(cat: PaperCatalog | null): null | "no_number" | "no_catalog" {
+  if (!cat) return "no_catalog";
+  return cat.fedexNeedsRecipientPhone ? "no_number" : null;
+}
 
-/** What the buyer is told when FedEx can't be used for that reason. */
+/** What the buyer is told when FedEx can't be used. */
 export const fedexUnavailableText = (uspsOffered: boolean) =>
   uspsOffered
     ? "FedEx delivery isn't available just now — choose USPS for this piñata, or try again later."
     : "FedEx delivery isn't available just now — please try again later.";
 
-/** Paper has no company number for FedEx labels (once a day). */
-export async function fedexNumberAlert(): Promise<void> {
+/** FedEx is off for group orders, and why (once a day per reason). */
+export async function fedexOffAlert(why: "no_number" | "no_catalog"): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
-  await alertStaff(`ma-paper-fedex-phone-${day}`, "Group orders: FedEx is off — Paper's FedEx label number isn't set", [
-    "Paper's catalog says a FedEx piñata needs the recipient's phone number, which means Paper has no number of its own to put on FedEx labels.",
-    "Group orders refuse FedEx until it is set (buyers are offered USPS). Set it in Paper: Settings → Buying labels → \"Phone on a FedEx label when the recipient has none\".",
-  ]);
+  if (why === "no_number") {
+    await alertStaff(`ma-paper-fedex-phone-${day}`, "Group orders: FedEx is off — Paper's FedEx label number isn't set", [
+      "Paper's catalog says a FedEx piñata needs the recipient's phone number, which means Paper has no number of its own to put on FedEx labels.",
+      "Group orders refuse FedEx until it is set (buyers are offered USPS). Set it in Paper: Settings → Buying labels → \"Phone on a FedEx label when the recipient has none\".",
+    ]);
+  } else {
+    await alertStaff(`ma-paper-catalog-down-${day}`, "Group orders: FedEx is off — Paper's catalog can't be read", [
+      "The builder couldn't read Paper's catalog (GET /api/intake/catalog), so it can't tell whether Paper has its number for FedEx labels.",
+      "Group orders refuse FedEx until the catalog answers again (buyers are offered USPS). Check that Paper is up and its intake is switched on.",
+    ]);
+  }
 }
 
 /** The hub sells a body Paper doesn't know: tell staff (once a day per body). */
@@ -71,15 +81,19 @@ export async function bodyMismatchAlert(bodyStyle: string, paperBodies: string[]
 }
 
 /**
- * For the cart page, when Paper's catalog could be read: a plain problem on
- * each piñata Paper couldn't take as it stands — a body Paper doesn't know,
- * or FedEx while Paper has no number for FedEx labels. The quote is then not
- * payable, and staff are told. Changes `quote` in place.
+ * For the cart page: a plain problem on each piñata Paper couldn't take as
+ * it stands — FedEx while FedEx is off (fedexOff), or a body Paper doesn't
+ * know. The quote is then not payable, and staff are told. Changes `quote`
+ * in place.
  */
-export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], uspsOffered: boolean): Promise<void> {
+export async function paperCartProblems(
+  quote: CartQuote,
+  gifts: GiftInput[],
+  ctx: { uspsOffered: boolean; styleById: Map<string, { sku?: unknown }> },
+): Promise<void> {
   const cat = await paperCatalog();
-  if (!cat) return;
-  const noFedex = fedexLabelNumberMissing(cat);
+  const noFedex = fedexOff(cat);
+  const uspsOffered = ctx.uspsOffered;
   let alerted = false;
   let bodyAlerted = false;
   for (const g of quote.gifts) {
@@ -97,8 +111,8 @@ export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], us
       quote.taxCents = null;
       quote.totalCents = null;
     };
-    const { bodyStyle } = paperSkuFor(input.styleId);
-    if (!paperKnowsBody(cat, bodyStyle)) {
+    const { bodyStyle } = paperSkuFor(input.styleId, ctx.styleById.get(input.styleId));
+    if (cat && !paperKnowsBody(cat, bodyStyle)) {
       add("style_unavailable", "This piñata can't be ordered just now — remove it or choose another body style.");
       // one alert per request at most (each body's is once a day anyway)
       if (!bodyAlerted) await bodyMismatchAlert(bodyStyle, cat.bodies);
@@ -107,7 +121,7 @@ export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], us
     // (a piñata already switched to Priority travels USPS: g.carrier)
     if (noFedex && g.carrier === "fedex") {
       add("carrier_unavailable", fedexUnavailableText(uspsOffered));
-      if (!alerted) await fedexNumberAlert();
+      if (!alerted) await fedexOffAlert(noFedex);
       alerted = true;
     }
   }

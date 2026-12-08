@@ -57,7 +57,7 @@ export async function POST(req: Request) {
         (r) => quotedGiftTax(db, r, Date.now(), { visitor }),
         codes,
       );
-      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx.uspsOffered);
+      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx);
       return NextResponse.json({ quote });
     } catch (e) {
       if (!(e instanceof TaxUnavailable)) throw e;
@@ -65,7 +65,7 @@ export async function POST(req: Request) {
       // Still show the prices; say plainly that tax is missing. Payment
       // stays closed until it can be worked out.
       const { quote } = await quoteCart(body.gifts as GiftInput[], world, null, codes);
-      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx.uspsOffered);
+      await paperCartProblems(quote, body.gifts as GiftInput[], world.ctx);
       return NextResponse.json({
         quote,
         taxError: "Sales tax couldn't be worked out just now — try again in a minute.",

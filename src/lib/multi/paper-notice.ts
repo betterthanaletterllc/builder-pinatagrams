@@ -173,11 +173,20 @@ const recipientKey = (g: GiftRow) =>
  * gets ONE email for that recipient. Returns false only when that email is
  * still owed (it is tried again by the next notice or the daily sweep).
  */
-export async function noteCarrierChange(db: Db, cart: CartRow, gift: GiftRow): Promise<boolean> {
+export async function noteCarrierChange(
+  db: Db,
+  cart: CartRow,
+  gift: GiftRow,
+  /** Paper's reason, from its notice: "po_box", "military" or another code. */
+  paperSaid: { reason?: string; reasonText?: string } = {},
+): Promise<boolean> {
   let row = gift;
   if (gift.carrier === "fedex") {
     const a = gift.recipient;
-    const why = fedexCannotDeliver({ ...a, state: a.province }) ?? "other";
+    // Paper's reason when it gave a known one; else what the builder sees;
+    // else Paper's own sentence (shown only for a reason code it has no words for).
+    const known = paperSaid.reason === "po_box" || paperSaid.reason === "military" ? paperSaid.reason : null;
+    const why = known ?? (paperSaid.reason ? "other" : (fedexCannotDeliver({ ...a, state: a.province }) ?? "other"));
     // What the buyer sees from now on: Priority, not "FedEx delivery".
     const rows = (gift.summary.rows ?? []).map((x) => (x.label === "FedEx delivery" ? { ...x, label: PRIORITY_LABEL } : x));
     const guaranteeCents = rows.find((x) => x.label === "Guaranteed delivery date")?.cents ?? 0;
@@ -187,11 +196,14 @@ export async function noteCarrierChange(db: Db, cart: CartRow, gift: GiftRow): P
               summary = summary || $3::jsonb
         where id = $1 and carrier = 'fedex'
         returning *`,
-      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why), rows })],
+      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why, why === "other" ? (paperSaid.reasonText ?? "") : ""), rows })],
     );
     if (switched.rows[0]) {
       row = switched.rows[0];
-      await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_changed", detail: { to: "usps", why } });
+      await logEvent(db, {
+        cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_changed",
+        detail: { to: "usps", why, ...(paperSaid.reason ? { reason: paperSaid.reason.slice(0, 40) } : {}) },
+      });
       // A paid guaranteed date can't be kept by Priority: a person decides
       // the refund of that fee (the builder refunds whole piñatas only).
       if (guaranteeCents > 0) {
@@ -391,7 +403,7 @@ async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResul
     await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
     return { status: 200, outcome: "unexpected carrier" };
   }
-  const done = await noteCarrierChange(db, cart, gift);
+  const done = await noteCarrierChange(db, cart, gift, { reason: n.reason, reasonText: n.reasonText });
   if (!done) return { status: 500, outcome: "email pending" };
   await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
   return { status: 200, outcome: "carrier changed" };

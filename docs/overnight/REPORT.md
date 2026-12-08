@@ -118,12 +118,13 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   checkout: the two share one file of rules (`src/lib/order-core.ts`), so they cannot drift.
 - **Nobody is asked for a phone number** (the owner's decision). FedEx will not make a
   label without one, so the label carries the company number Paper holds (Paper's Settings →
-  Buying labels → "Phone on a FedEx label when the recipient has none"). If Paper's catalog
-  says a FedEx piñata needs the recipient's phone, that number is not set. That is a set-up
-  problem, not the buyer's: FedEx is refused before payment beside each FedEx piñata ("FedEx
-  delivery isn't available just now — choose USPS for this piñata, or try again later."), and
-  the staff alert address gets one email a day saying the number is missing. A phone a saved
-  address already carries still goes on its label.
+  Buying labels → "Phone on a FedEx label when the recipient has none"). **FedEx is offered
+  only while Paper's catalog says that number is set.** If the catalog says a FedEx piñata
+  needs the recipient's phone (the number is not set), or the catalog can't be read at all,
+  FedEx is refused before payment beside each FedEx piñata ("FedEx delivery isn't available
+  just now — choose USPS for this piñata, or try again later."). The staff alert address
+  gets one email a day saying which of the two it is. A phone a saved address already
+  carries still goes on its label.
 - A few things the workshop could not put a label on are stopped on this page with a plain
   sentence: an address line over 100 characters, and a Chonky piñata by USPS (the builder
   does not sell Chonky today, so that one cannot happen yet).
@@ -461,6 +462,18 @@ answers 404 for the new pages while the feature is off, and tells browsers not t
 staff pages), and the analytics set-up (it now skips the staff and confirmation pages,
 which did not exist before).
 
+**A second change to shared code, by the owner's decision (one catalog).** The body's
+custom-order SKU (`CUSTOM-PINK UNICORN`) used to be spelled by hand in the builder, in two
+places: `customSkuFor` in `src/lib/order-core.ts` (used by **both** checkouts) and
+`embedBodyToken` in `src/lib/embed.ts` (the embed's sample). Both now read it from the hub's
+catalog (`bodyStyles[].sku`, added by the hub branch `d876f0e`, where a test pins it to the
+store's real CUSTOM- variants). **This touches the one-person checkout.** Until the hub
+branch is deployed, the hub sends no `sku`, and the old hand-written rule is used as a
+fallback, so the one-person checkout behaves exactly as today (the 13 golden snapshots still
+pass unchanged). After the hub deploys, its SKU is used. A SKU that does not match a store
+variant is refused loudly by checkout, as before. **The fallback is marked "DELETE once the
+live hub sends bodyStyles[].sku"** in both files; that deletion is item 26 of section 10.
+
 ### 3.10 PO boxes and military addresses: USPS Priority instead of FedEx
 
 The owner's decision (passed on 2026-12-08): "if PO boxes are used for it to automatically
@@ -502,7 +515,10 @@ choose USPS"). Unchanged: this rule is only in the group-order cart.
 - The guaranteed-date box is not offered on a piñata that goes by Priority.
 - **When Paper makes the switch itself** (an address the cart did not recognise as a box;
   Paper's own switch is off by default behind its own setting), Paper says so in its answer
-  to the order (`carrierChanged`) and in a signed `unit.carrier_changed` notice. While
+  to the order (`carrierChanged`) and in a signed `unit.carrier_changed` notice (body agreed
+  by Paper and the portal: `toCarrier` — `carrier` accepted for it — `reason` such as
+  `po_box` or `military`, and `reasonText`; tested with that exact body). For a reason code
+  the builder has no words for, Paper's own sentence is shown to the buyer. While
   Paper's switch is off, Paper refuses such a piñata instead, and the dry run catches that
   before payment (3.11). The builder checks the notice's signature, ignores the same notice
   twice (by its `eventId`), records the switch (the confirmation and staff pages then say
@@ -736,7 +752,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 345 of 345 in 25 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 348 of 348 in 25 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1202,6 +1218,13 @@ one has passed. Everything up to "Going live" uses **Stripe test mode** and cost
 25. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
     matters, and that email is how you hear about it without opening the staff page.
 
+26. **After the hub branch `d876f0e` is deployed** (its catalog sends `bodyStyles[].sku`):
+    check that the one-person checkout and a group order both still find their variants
+    (a Pink Unicorn too), then delete the two fallbacks marked "DELETE once the live hub
+    sends bodyStyles[].sku" (`LEGACY_SKU_SUFFIX` in `src/lib/order-core.ts`,
+    `LEGACY_BODY_TOKEN` in `src/lib/embed.ts`) and the check in `tests/embed.test.mjs` that
+    compares them.
+
 ## 11. Questions for whoever builds the Paper side
 
 Paper's contract (`docs/overnight/intake-orders.md`) answered most of what I had to guess
@@ -1252,13 +1275,14 @@ document, so not yet built here):
 SKU is sent, nobody is asked for a phone (Paper puts the company number on FedEx labels), and Paper's
 catalog and dry run are checked before the payment page opens.
 
-**One thing the document does not cover yet:** the `unit.carrier_changed` notice for a
-FedEx piñata Paper moves to USPS Priority (3.10). The document still says `unit.shipped` is
-Paper's only notice, and still says Paper refuses FedEx to a PO box rather than switching it.
-The builder handles the notice as described to me (signed like `unit.shipped`, with
-`event`, `eventId`, `reference`, `unitRef` and `carrier`). It also catches the switch from
-Paper's status page each day. If Paper's eventual notice differs, only
-`handleCarrierChanged` in `src/lib/multi/paper-notice.ts` needs to change.
+**One thing the document in this repository does not cover yet:** the `unit.carrier_changed`
+notice for a FedEx piñata Paper moves to USPS Priority (3.10). The copy here still says
+`unit.shipped` is Paper's only notice. Its body has since been agreed (relayed by the
+coordinating session; Paper is documenting it): `event`, `eventId`, `reference`, `unitRef`
+(may be null), `paperOrderNumber`, `paperUnitNumber`, `fromCarrier`, `toCarrier`,
+`service`, `reason`, `reasonText`, `changedAt`. The builder reads exactly that and is tested
+with it. It also catches the switch from Paper's status page each day. When Paper's final
+document lands, check it against `handleCarrierChanged` in `src/lib/multi/paper-notice.ts`.
 
 **Smaller things to know.**
 

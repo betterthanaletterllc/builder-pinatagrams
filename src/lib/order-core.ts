@@ -66,12 +66,31 @@ export const HUB_TIMEOUT_MS = 3_000;
  * line item without a SKU would strand the order for Paper.
  */
 export const CUSTOM_PRODUCT_GID = "gid://shopify/Product/7741496623202";
-const SKU_SUFFIX_SPECIAL: Record<string, string> = {
+/**
+ * The body's custom-order SKU. The hub's catalog states it
+ * (bodyStyles[].sku, pinned by a hub test to the store's real CUSTOM-
+ * variants — the owner's decision of 2026-12-08: one catalog, the rule lives
+ * only in the hub). A style whose SKU doesn't match a store variant is
+ * refused loudly by checkout, exactly as before.
+ */
+export function customSkuFor(styleId: string, style?: { sku?: unknown } | null): string {
+  const fromHub = typeof style?.sku === "string" ? style.sku.trim() : "";
+  if (/^CUSTOM-[A-Za-z0-9]/.test(fromHub) && fromHub.length <= 64) return fromHub;
+  return legacyCustomSku(styleId);
+}
+
+/**
+ * DELETE once the live hub sends bodyStyles[].sku (hub branch d876f0e,
+ * deployed): the builder's old hand-written spelling, used only while the
+ * hub's catalog has no `sku` for a style.
+ */
+const LEGACY_SKU_SUFFIX: Record<string, string> = {
   "white-uni": "WHITE UNICORN",
   "pink-uni": "PINK UNICORN",
 };
-export const customSkuFor = (styleId: string) =>
-  `CUSTOM-${SKU_SUFFIX_SPECIAL[styleId] ?? styleId.toUpperCase().replace(/-/g, " ")}`;
+function legacyCustomSku(styleId: string): string {
+  return `CUSTOM-${LEGACY_SKU_SUFFIX[styleId] ?? styleId.toUpperCase().replace(/-/g, " ")}`;
+}
 
 export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

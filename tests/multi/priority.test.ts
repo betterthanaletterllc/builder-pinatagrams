@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { PGlite } from "@electric-sql/pglite";
 import { startMultiCheckout } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
-import type { PaperNotice } from "@/lib/multi/paper";
+import { signPaperNotice, verifyPaperNotice, type PaperNotice } from "@/lib/multi/paper";
 import { intakeProblem } from "@/lib/multi/paper-contract";
 import { handlePaperNotice } from "@/lib/multi/paper-notice";
 import { loadWorld, quoteCart } from "@/lib/multi/quote";
@@ -102,6 +102,8 @@ const carrierChanged = (over: Partial<PaperNotice> = {}): PaperNotice => ({
   trackingNumber: "",
   trackingUrl: "",
   shippedAt: "",
+  reason: "",
+  reasonText: "",
   ...over,
 });
 
@@ -317,6 +319,49 @@ describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", 
     await handlePaperNotice(db, carrierChanged());
     await handlePaperNotice(db, carrierChanged({ eventId: "e2", unitRef: "MA-1001-2" }));
     expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(0);
+  });
+
+  it("Paper's agreed notice body, exactly as sent and signed: read, and the buyer told Paper's reason", async () => {
+    const { cart } = await paidCart();
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    const SECRET = "notify-secret-for-tests";
+    const raw = JSON.stringify({
+      event: "unit.carrier_changed",
+      eventId: "6f1c2a8e-3b7d-4e59-9a21-0c4d5e6f7a8b",
+      reference: "MA-1001",
+      unitRef: "MA-1001-1",
+      paperOrderNumber: "MA-1001",
+      paperUnitNumber: 1,
+      fromCarrier: "fedex",
+      toCarrier: "usps",
+      service: "USPS Priority Mail",
+      reason: "po_box",
+      reasonText: "FedEx can't deliver to a PO box.",
+      changedAt: "2026-12-08T20:30:00Z",
+    });
+    const n = verifyPaperNotice(raw, signPaperNotice(raw, SECRET), SECRET);
+    expect(n).toMatchObject({ event: "unit.carrier_changed", carrier: "usps", reason: "po_box", unitRef: "MA-1001-1" });
+    expect(await handlePaperNotice(db, n)).toEqual({ status: 200, outcome: "carrier changed" });
+    const mails = f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"));
+    expect(mails).toHaveLength(1);
+    // a known reason: the builder's own words (Paper's sentence is not shown)
+    expect(mails[0].mail.text).toContain(PO_NOTICE);
+    expect(mails[0].mail.text).not.toContain("FedEx can't deliver to a PO box.");
+    expect((await giftsOf(db, cart.id))[0].summary.notice).toBe(PO_NOTICE);
+  });
+
+  it("an unknown reason code: Paper's own sentence is shown; `carrier` works as the name for toCarrier; a unit of null is ignored", async () => {
+    const { cart } = await paidCart();
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    await handlePaperNotice(db, carrierChanged({ reason: "remote_area", reasonText: "FedEx doesn't serve this ZIP code" }));
+    const mail = f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))[0];
+    expect(mail.mail.text).toContain(
+      "FedEx doesn't serve this ZIP code. So this piñata will ship by USPS Priority Mail. Priority isn't a guaranteed delivery date.",
+    );
+    expect((await giftsOf(db, cart.id))[0].carrier).toBe("usps");
+    const SECRET = "notify-secret-for-tests";
+    const raw = JSON.stringify({ event: "unit.carrier_changed", eventId: "x", reference: "MA-1001", unitRef: null, toCarrier: "usps", reason: "po_box" });
+    expect(await handlePaperNotice(db, verifyPaperNotice(raw, signPaperNotice(raw, SECRET), SECRET))).toEqual({ status: 200, outcome: "ignored" });
   });
 
   it("a notice about a cart that isn't ours is acknowledged and ignored", async () => {

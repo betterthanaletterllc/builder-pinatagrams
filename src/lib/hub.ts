@@ -149,6 +149,9 @@ export type HubBodyStyle = {
   // Hub-hosted transparent cutout (catalog/cutouts/{id}.png) for the box scene.
   cutoutUrl?: string | null;
   inStock: boolean;
+  /** The custom-order Shopify SKU ("CUSTOM-PINK UNICORN"); absent until
+   *  the hub branch that adds it is deployed (order-core customSkuFor). */
+  sku?: string | null;
 };
 
 // Optional per-piñata extras (e.g. Double Candy). label doubles as the

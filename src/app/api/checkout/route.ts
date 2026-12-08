@@ -684,8 +684,8 @@ export async function POST(req: Request) {
   // orders Paper can't parse (no SKU → no body style) and rot sales reporting.
   const configProblems: LineError[] = [];
   for (const l of lines) {
-    if (!variantBySku.has(customSkuFor(l.styleId))) {
-      console.error(`checkout: no variant for ${customSkuFor(l.styleId)}`);
+    if (!variantBySku.has(customSkuFor(l.styleId, ctx.styleById.get(l.styleId)))) {
+      console.error(`checkout: no variant for ${customSkuFor(l.styleId, ctx.styleById.get(l.styleId))}`);
       configProblems.push({
         lineId: l.lineId,
         code: "style_checkout_unavailable",
@@ -709,7 +709,7 @@ export async function POST(req: Request) {
   for (const order of draftOrders) {
     order.input.lineItems = [
       ...order.lines.map((l) => ({
-        variantId: variantBySku.get(customSkuFor(l.styleId))!,
+        variantId: variantBySku.get(customSkuFor(l.styleId, ctx.styleById.get(l.styleId)))!,
         quantity: l.qty,
         priceOverride: { amount: lineUnit(l), currencyCode: "USD" },
         customAttributes: lineAttributes(l),

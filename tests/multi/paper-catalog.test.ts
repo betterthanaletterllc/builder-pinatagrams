@@ -93,7 +93,7 @@ describe("the phone: nobody is asked; FedEx labels carry Paper's company number"
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
     const { quote } = await quoteCart(TWO, w, null);
-    await paperCartProblems(quote, TWO, true);
+    await paperCartProblems(quote, TWO, { ...w.ctx, uspsOffered: true });
     expect(quote.ready).toBe(false);
     expect(quote.gifts.map((g) => g.problems.map((p) => p.code))).toEqual([["carrier_unavailable"], ["carrier_unavailable"]]);
     expect(quote.gifts[0].problems[0].message).toBe(
@@ -101,10 +101,26 @@ describe("the phone: nobody is asked; FedEx labels carry Paper's company number"
     );
   });
 
-  it("Paper's catalog can't be read: its dry run decides, and a phone refusal reads the same to the buyer", async () => {
+  it("Paper's catalog can't be read: nobody can say Paper has its number, so FedEx isn't offered (USPS is), and staff are told", async () => {
     f.paper.catalogDown = true;
-    expect((await start()).ok).toBe(true); // Paper has its number: fine
-    f.paper.fedexNeedsRecipientPhone = true;
+    expect(await start()).toMatchObject({ ok: false, status: 400, code: "fedex_unavailable" });
+    expect(f.stripe.sessions.size).toBe(0);
+    expect(f.paper.dryRunCalls).toHaveLength(0);
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0].mail.subject).toBe("Group orders: FedEx is off — Paper's catalog can't be read");
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const { quote } = await quoteCart(TWO, w, null);
+    await paperCartProblems(quote, TWO, { ...w.ctx, uspsOffered: true });
+    expect(quote.ready).toBe(false);
+    expect(quote.gifts[0].problems.map((p) => p.message)).toEqual([
+      "FedEx delivery isn't available just now — choose USPS for this piñata, or try again later.",
+    ]);
+  });
+
+  it("Paper cleared its number since the builder last asked: its dry run refuses, and the buyer reads the same plain words", async () => {
+    expect((await start()).ok).toBe(true); // the catalog (number set) is now kept
+    f.paper.fedexNeedsRecipientPhone = true; // …and Paper changes its mind
     const r = await start({ gifts: [gift({ id: "c" }), gift({ id: "d", address: ADDRESS_B })] });
     expect(r).toMatchObject({
       ok: false,
@@ -119,15 +135,15 @@ describe("the phone: nobody is asked; FedEx labels carry Paper's company number"
     if ("error" in w) throw new Error(w.error);
     const fresh = async () => (await quoteCart(TWO, w, null)).quote;
     let q = await fresh();
-    await paperCartProblems(q, TWO, false);
+    await paperCartProblems(q, TWO, w.ctx);
     expect(q.gifts[0].problems).toEqual([]);
     f.paper.bodies = ["STANDARD"];
     q = await fresh();
-    await paperCartProblems(q, TWO, false);
+    await paperCartProblems(q, TWO, w.ctx);
     expect(q.gifts[0].problems).toEqual([]); // still the kept answer
     vi.setSystemTime(new Date(NOW.getTime() + 301_000));
     q = await fresh();
-    await paperCartProblems(q, TWO, false);
+    await paperCartProblems(q, TWO, w.ctx);
     expect(q.gifts[0].problems.map((p) => p.code)).toEqual(["style_unavailable"]);
     expect(f.paper.catalogCalls).toBe(2);
   });
@@ -150,7 +166,7 @@ describe("a body the hub sells that Paper doesn't know", () => {
     const w = await loadWorld(HOST, null);
     if ("error" in w) throw new Error(w.error);
     const { quote } = await quoteCart(TWO, w, null);
-    await paperCartProblems(quote, TWO, false);
+    await paperCartProblems(quote, TWO, w.ctx);
     expect(quote.ready).toBe(false);
     expect(quote.totalCents).toBeNull();
     expect(quote.gifts[0].problems.map((p) => p.message)).toContain(
@@ -174,7 +190,7 @@ describe("a body the hub sells that Paper doesn't know", () => {
     if ("error" in w) throw new Error(w.error);
     const made = [0, 1, 2].map((i) => gift({ id: `x${i}`, styleId: `nope${i}`, styleName: `Visit evil.example ${i}` }));
     const { quote } = await quoteCart(made, w, null);
-    await paperCartProblems(quote, made, false);
+    await paperCartProblems(quote, made, w.ctx);
     expect(alerts()).toHaveLength(0);
     expect(quote.gifts.every((g) => g.problems.some((p) => p.code === "style_unavailable"))).toBe(true);
   });

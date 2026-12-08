@@ -29,8 +29,8 @@ import { alertStaff } from "./alert";
 import { paper, type PaperIntakeBody } from "./paper";
 import {
   bodyMismatchAlert,
-  fedexLabelNumberMissing,
-  fedexNumberAlert,
+  fedexOff,
+  fedexOffAlert,
   fedexUnavailableText,
   forgetPaperCatalog,
   paperCatalog,
@@ -181,9 +181,11 @@ export const PAPER_SKU_SPELLING: "hyphen" | "store" = "store";
 
 export function paperSkuFor(
   styleId: string,
+  /** The hub's style (its `sku`); see order-core customSkuFor. */
+  style?: { sku?: unknown } | null,
   spelling: "hyphen" | "store" = PAPER_SKU_SPELLING,
 ): { sku: string; bodyStyle: string } {
-  const storeSku = customSkuFor(styleId); // "CUSTOM-PINK UNICORN"
+  const storeSku = customSkuFor(styleId, style); // "CUSTOM-PINK UNICORN"
   const body = storeSku.replace(/^CUSTOM-/, "").trim(); // "PINK UNICORN"
   return {
     sku: spelling === "store" ? storeSku : `CUSTOM-${body.replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
@@ -203,7 +205,7 @@ export function paperUnit(o: {
   const { gift, tax, off } = o;
   const l = gift.line;
   const a = l.address;
-  const { sku, bodyStyle } = paperSkuFor(l.styleId);
+  const { sku, bodyStyle } = paperSkuFor(l.styleId, o.world.ctx.styleById.get(l.styleId));
   // Only a number the recipient's saved address already carries. Nobody is
   // asked for one: Paper puts the company number on a FedEx label without.
   const phone = phoneOk(a.phone) ? a.phone.trim() : "";
@@ -273,7 +275,7 @@ export function frozenOrder(o: {
   const a = l.address;
   const variantTag = variantTagFor(ctx.variant, o.reqHost);
   const shipNet = gift.shippingCents - off.shippingCents;
-  const pinata = o.variants.get(customSkuFor(l.styleId))!;
+  const pinata = o.variants.get(customSkuFor(l.styleId, ctx.styleById.get(l.styleId)))!;
   return {
     // "builder" keeps these orders in the builder's channel everywhere tags
     // are read; the group reference finds the cart's orders together; the
@@ -604,32 +606,34 @@ export async function startMultiCheckout(
     variants = found;
     for (const g of priced) {
       const missing =
-        !variants.has(customSkuFor(g.line.styleId)) || g.line.addons.some((a) => !a.sku || !variants.has(a.sku));
+        !variants.has(customSkuFor(g.line.styleId, world.ctx.styleById.get(g.line.styleId))) || g.line.addons.some((a) => !a.sku || !variants.has(a.sku));
       if (missing) {
-        console.error(`multi: no Shopify variant for ${customSkuFor(g.line.styleId)} or one of its add-ons`);
+        console.error(`multi: no Shopify variant for ${customSkuFor(g.line.styleId, world.ctx.styleById.get(g.line.styleId))} or one of its add-ons`);
         return fail(502, "style_unavailable", `Checkout is temporarily unavailable for the ${g.line.styleName} piñata — try again in a minute.`);
       }
     }
   } else {
-    // What Paper takes right now (lib/multi/paper-catalog). Unreadable:
-    // the phone and body rules are left to Paper's dry run below.
+    // What Paper takes right now (lib/multi/paper-catalog).
     const catalog = await paperCatalog();
     // FedEx makes no label without a phone number, and nobody is asked for
-    // one: the label carries the company number Paper holds. Paper saying
-    // it needs the recipient's means that number isn't set — refuse FedEx
-    // (USPS offered) and tell staff.
-    const missing = fedexLabelNumberMissing(catalog);
-    if (missing && priced.some((g) => g.carrier === "fedex" && !phoneOk(g.line.address.phone))) {
-      await fedexNumberAlert();
+    // one: the label carries the company number Paper holds. FedEx goes
+    // only while the catalog says that number is set — not when it says it
+    // isn't, nor when it can't be read. Otherwise refuse FedEx (USPS
+    // offered) and tell staff. (Unreadable: the body check is left to the
+    // dry run below.)
+    const noFedex = fedexOff(catalog);
+    if (noFedex && priced.some((g) => g.carrier === "fedex")) {
+      await fedexOffAlert(noFedex);
       return fail(400, "fedex_unavailable", fedexUnavailableText(world.ctx.uspsOffered), { quote });
     }
-    contractOpts = { fedexNeedsPhone: missing, ...(catalog ? { bodies: catalog.bodies } : {}) };
+    contractOpts = { fedexNeedsPhone: noFedex === "no_number", ...(catalog ? { bodies: catalog.bodies } : {}) };
     // A body the hub sells that Paper doesn't know: Paper would refuse the
     // paid cart. Refuse it here and tell staff the two lists disagree.
     if (catalog) {
-      const unknown = priced.find((g) => !paperKnowsBody(catalog, paperSkuFor(g.line.styleId).bodyStyle));
+      const bodyOf = (id: string) => paperSkuFor(id, world.ctx.styleById.get(id)).bodyStyle;
+      const unknown = priced.find((g) => !paperKnowsBody(catalog, bodyOf(g.line.styleId)));
       if (unknown) {
-        await bodyMismatchAlert(paperSkuFor(unknown.line.styleId).bodyStyle, catalog.bodies);
+        await bodyMismatchAlert(bodyOf(unknown.line.styleId), catalog.bodies);
         return fail(503, "style_unavailable", `The ${unknown.line.styleName} piñata can't be ordered just now — nothing was charged. Remove it, or try again later.`, { quote });
       }
     }

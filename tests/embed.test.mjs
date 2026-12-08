@@ -186,10 +186,16 @@ test("the body is named as checkout names it in a line's SKU", () => {
   // spaces, never hyphens: Paper's parser splits a SKU on its LAST hyphen
   assert.equal(embedBodyToken("some-new-style"), "SOME NEW STYLE");
 
-  // Checkout holds the other copy of this rule (in lib/order-core, shared by
-  // both checkouts); the two must not drift.
+  // The hub's catalog states it (bodyStyles[].sku); the table above is only the
+  // fallback while the live hub lacks it
+  assert.equal(embedBodyToken("pink-uni", { sku: "CUSTOM-PINK UNICORN" }), "PINK UNICORN");
+  assert.equal(embedBodyToken("rose-uni", { sku: "CUSTOM-ROSE UNICORN" }), "ROSE UNICORN");
+  assert.equal(embedBodyToken("rose-uni", { sku: "" }), "ROSE UNI");
+
+  // Checkout holds the other copy of the fallback (in lib/order-core, shared
+  // by both checkouts); the two must not drift until both are deleted.
   const checkout = readFileSync(new URL("../src/lib/order-core.ts", import.meta.url), "utf8");
-  const table = /const SKU_SUFFIX_SPECIAL: Record<string, string> = \{([^}]*)\};/.exec(checkout);
+  const table = /const LEGACY_SKU_SUFFIX: Record<string, string> = \{([^}]*)\};/.exec(checkout);
   assert.ok(table, "checkout's table of special body names was not found");
   const special = [...table[1].matchAll(/"([^"]+)":\s*"([^"]+)"/g)].map(([, id, name]) => [id, name]);
   assert.ok(special.length >= 2);
