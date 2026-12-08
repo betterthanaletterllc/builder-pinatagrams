@@ -62,7 +62,7 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
       polls.current++;
       try {
         // the token rides in a header (the address keeps it for now)
-        const r = await fetch(`/api/multi/status?c=${encodeURIComponent(token)}`, {
+        const r = await fetch("/api/multi/status", {
           cache: "no-store",
           headers: { "x-cart-token": token },
         });

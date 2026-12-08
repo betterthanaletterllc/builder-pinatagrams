@@ -158,10 +158,10 @@ export function paperUnit(o: {
     art: { frontUrl: l.frontGraphic, hash: l.frontGraphicSha256 || o.artSha256 },
     message: l.message,
     recipient: {
-      name: a.name,
-      address1: a.address1,
-      ...(a.address2 ? { address2: a.address2 } : {}),
-      city: a.city,
+      name: oneLine(a.name),
+      address1: oneLine(a.address1),
+      ...(a.address2 ? { address2: oneLine(a.address2) } : {}),
+      city: oneLine(a.city),
       state: a.province,
       // "787011234" and "78701-1234" are the same ZIP+4; send the usual form
       zip: /^\d{9}$/.test(a.zip) ? `${a.zip.slice(0, 5)}-${a.zip.slice(5)}` : a.zip,

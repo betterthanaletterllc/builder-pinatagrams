@@ -1,0 +1,8 @@
+{
+  // The tests are type-checked on their own (npm run typecheck), so the
+  // production build never needs the test tools installed.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false, "plugins": [] },
+  "include": ["next-env.d.ts", "src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx"],
+  "exclude": ["node_modules"]
+}

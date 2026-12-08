@@ -80,7 +80,7 @@ const MESSAGE_LIMIT = 300;
  *  (the token goes in a header, not the address). */
 async function wasPaid(token: string): Promise<boolean> {
   try {
-    const r = await fetch(`/api/multi/status?c=${encodeURIComponent(token)}`, {
+    const r = await fetch("/api/multi/status", {
       headers: { "x-cart-token": token },
       cache: "no-store",
     });
