@@ -1,0 +1,417 @@
+import { createHash } from "node:crypto";
+import {
+  analyticsAttributes,
+  customSkuFor,
+  EMAIL_RE,
+  lineAttributes,
+  shippingTitle,
+  storefrontAttributes,
+  variantTagFor,
+} from "../order-core";
+import { splitRecipientName } from "../shopify";
+import type { Db } from "./db";
+import { giftsProblem, loadWorld, quoteCart, TaxUnavailable, type PricedGift, type World } from "./quote";
+import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
+import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso } from "./store";
+import { stripe, type SessionInput } from "./stripe";
+import { freshGiftTax } from "./tax";
+import type { CartQuote, CartRow, FrozenOrder, GiftInput, GiftRow, GiftSummary, GiftTax } from "./types";
+
+/**
+ * "Pay": turn a several-recipient cart into ONE Stripe payment page.
+ *
+ * What happens, in order — and nothing is created in Shopify here:
+ *   1. every gift is checked and priced again from the hub, and sales tax
+ *      is asked from Stripe afresh, one calculation per piñata;
+ *   2. the total must equal the total the buyer was looking at, or the
+ *      answer is "the total changed" with the new one — never a surprise
+ *      charge;
+ *   3. the cart is saved with each piñata's Shopify order already decided
+ *      (frozen), so what is created after payment is what was paid for;
+ *   4. Stripe makes the payment page for exactly that total.
+ *
+ * Pressing Pay twice, a retry after a timeout, or two tabs: the browser
+ * sends the same key, so there is one cart and one payment page. A changed
+ * cart gets a new key, and the page it replaces is closed first.
+ */
+
+/** How long a payment page stays open. Short on purpose: prices and dates
+ *  were checked a moment ago, and a page left open in a tab is a way to
+ *  pay twice. (Stripe's minimum is 30 minutes.) */
+const SESSION_MINUTES = 60;
+
+export type StartInput = {
+  gifts: GiftInput[];
+  email: string;
+  clientKey: string;
+  /** The total on the buyer's screen, cents. */
+  expectedTotalCents: number;
+  /** The confirmation token of an unpaid cart this one replaces. */
+  replacesToken?: string | null;
+  analytics?: unknown;
+  reqHost: string;
+  /** https://builder.pinatagrams.com — where Stripe sends the buyer back. */
+  origin: string;
+  flow: string;
+  previewVariant: string | null;
+};
+
+export type StartResult =
+  | { ok: true; url: string; token: string; ref: string }
+  | { ok: false; status: number; code: string; error: string; quote?: CartQuote; token?: string };
+
+const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
+
+/** What makes two carts "the same cart" for a retry of the same key. */
+export function contentHash(gifts: GiftInput[], email: string): string {
+  const g = (x: GiftInput) => [
+    x.id,
+    x.styleId,
+    x.graphic?.type,
+    x.graphic?.type === "custom" ? "custom" : x.graphic?.design,
+    x.graphic?.art ?? "",
+    (x.graphic as { artSha256?: string | null } | undefined)?.artSha256 ?? "",
+    x.message,
+    x.filling,
+    [...(x.addons ?? [])].sort(),
+    x.deliveryDate,
+    x.carrier === "usps" ? "usps" : "fedex",
+    x.guaranteed === true,
+    [x.address?.name, x.address?.address1, x.address?.address2, x.address?.city, x.address?.province, x.address?.zip],
+  ];
+  return createHash("sha256")
+    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g)]))
+    .digest("hex");
+}
+
+/** "Sam R." — enough for the buyer to recognise the line on Stripe's page. */
+function shortName(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length <= 1) return parts[0] ?? "";
+  return `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+}
+
+/** The payment page's lines: one per piñata, then one for all sales tax. */
+export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["items"] {
+  const items: SessionInput["items"] = gifts.map((g) => ({
+    name: `Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`.slice(0, 200),
+    description: `${g.summary.title} · arrives ${g.summary.arrives} · ${
+      g.carrier === "usps" ? "USPS First Class" : "FedEx"
+    }`.slice(0, 400),
+    cents: g.merch_cents + g.shipping_cents,
+  }));
+  if (cart.tax_cents > 0) {
+    items.push({
+      name: "Sales tax",
+      description: "Worked out for each delivery address",
+      cents: cart.tax_cents,
+    });
+  }
+  return items;
+}
+
+/** One gift's Shopify order, decided now. */
+export function frozenOrder(o: {
+  gift: PricedGift;
+  tax: GiftTax;
+  world: World;
+  variants: Map<string, VariantInfo>;
+  reqHost: string;
+  flow: string;
+  cartRef: string;
+  giftRef: string;
+  position: number;
+  count: number;
+  analytics: unknown;
+}): FrozenOrder {
+  const { gift, tax, world } = o;
+  const { ctx } = world;
+  const l = gift.line;
+  const a = l.address;
+  const variantTag = variantTagFor(ctx.variant, o.reqHost);
+  const pinata = o.variants.get(customSkuFor(l.styleId))!;
+  return {
+    // "builder" keeps these orders in the builder's channel everywhere tags
+    // are read; the group reference finds the cart's orders together; the
+    // piñata's own reference is how a retry finds an order already made.
+    tags: ["builder", ...(variantTag ? [variantTag] : []), MULTI_TAG, o.cartRef, o.giftRef],
+    customAttributes: [
+      ...storefrontAttributes({
+        reqHost: o.reqHost,
+        flow: o.flow,
+        variant: ctx.variant,
+        catalogAsOf: world.catalog.asOf,
+      }),
+      ...analyticsAttributes(o.analytics),
+      // The group reference — as attributes and a tag, never the order
+      // NOTE (Paper prints the note as the message when a line has none).
+      { key: "_groupRef", value: o.cartRef },
+      { key: "_groupPiece", value: `${o.position} of ${o.count}` },
+    ],
+    shippingAddress: {
+      ...splitRecipientName(a.name),
+      address1: a.address1,
+      address2: a.address2 || null,
+      city: a.city,
+      provinceCode: a.province,
+      zip: a.zip,
+      countryCode: "US",
+      phone: a.phone || null,
+    },
+    lineItems: [
+      {
+        variantId: pinata.id,
+        quantity: 1,
+        cents: gift.unitCents,
+        requiresShipping: pinata.requiresShipping,
+        // Exactly the properties a single-recipient order's line carries.
+        properties: lineAttributes(l, { uspsOffered: ctx.uspsOffered, carrier: gift.carrier }).map(
+          ({ key, value }) => ({ name: key, value }),
+        ),
+        taxLines: tax.lines[0].taxLines,
+      },
+      ...l.addons.map((addon, i) => {
+        const v = o.variants.get(addon.sku!)!;
+        return {
+          variantId: v.id,
+          quantity: 1,
+          cents: addon.priceCents,
+          requiresShipping: v.requiresShipping,
+          properties: [],
+          taxLines: tax.lines[i + 1].taxLines,
+        };
+      }),
+    ],
+    shippingLine: {
+      title: shippingTitle({
+        carrier: gift.carrier,
+        guaranteeCents: ctx.guaranteeCents,
+        guaranteedUnits: l.guaranteed ? 1 : 0,
+        freeShip: false,
+      }),
+      cents: gift.shippingCents,
+      taxLines: tax.shipping.taxLines,
+    },
+    totalCents: gift.merchCents + gift.shippingCents + tax.taxCents,
+  };
+}
+
+const fail = (status: number, code: string, error: string, extra: Partial<StartResult> = {}): StartResult =>
+  ({ ok: false, status, code, error, ...extra }) as StartResult;
+
+async function openSession(db: Db, cart: CartRow, origin: string): Promise<StartResult> {
+  const gifts = await giftsOf(db, cart.id);
+  const expiresAt = Math.floor(Date.now() / 1000) + SESSION_MINUTES * 60;
+  try {
+    const session = await stripe().createSession({
+      cartId: cart.id,
+      ref: cart.ref,
+      email: cart.buyer_email,
+      successUrl: `${origin}/send/thanks?c=${cart.token}`,
+      cancelUrl: `${origin}/send?back=1`,
+      expiresAt,
+      items: sessionItems(cart, gifts),
+    });
+    if (!session.url || session.amount_total !== cart.total_cents) {
+      // The page must charge exactly the saved total, or nobody pays.
+      console.error(
+        `multi: session ${session.id} total ${session.amount_total} ≠ cart ${cart.ref} total ${cart.total_cents}`,
+      );
+      return fail(502, "payment_unavailable", "We couldn't open the payment page just now — nothing was charged. Please try again.");
+    }
+    await db.query(
+      `update builder_multi_carts
+          set stripe_session_id = $2, stripe_session_url = $3, stripe_expires_at = $4, updated_at = $5
+        where id = $1 and stripe_session_id is null`,
+      [cart.id, session.id, session.url, new Date(session.expires_at * 1000).toISOString(), nowIso()],
+    );
+    return { ok: true, url: session.url, token: cart.token, ref: cart.ref };
+  } catch (e) {
+    console.error(`multi: checkout session for ${cart.ref} failed: ${e instanceof Error ? e.message : e}`);
+    return fail(502, "payment_unavailable", "We couldn't open the payment page just now — nothing was charged. Please try again.");
+  }
+}
+
+/** A retry of a key we've already seen. */
+async function resume(db: Db, cart: CartRow, hash: string, origin: string): Promise<StartResult> {
+  if (cart.status === "paid") {
+    return fail(409, "already_paid", "This order is already paid.", { token: cart.token });
+  }
+  if (cart.content_hash !== hash) {
+    return fail(409, "cart_changed", "Your cart changed — review the total and try again.");
+  }
+  if (cart.status === "expired") {
+    return fail(409, "expired", "That payment page has closed — review the total and try again.");
+  }
+  if (!cart.stripe_session_id) return openSession(db, cart, origin);
+  const stillOpen =
+    cart.stripe_session_url &&
+    cart.stripe_expires_at &&
+    new Date(cart.stripe_expires_at).getTime() - Date.now() > 2 * 60_000;
+  return stillOpen
+    ? { ok: true, url: cart.stripe_session_url!, token: cart.token, ref: cart.ref }
+    : fail(409, "expired", "That payment page has closed — review the total and try again.");
+}
+
+/**
+ * Close the payment page of the cart this one replaces, so the buyer can't
+ * pay both. If that page was in fact already paid, say so instead of
+ * starting a second payment.
+ */
+async function retire(db: Db, token: string): Promise<StartResult | null> {
+  const old = await cartByToken(db, token);
+  if (!old) return null;
+  if (old.status === "paid") {
+    return fail(409, "already_paid", "Your earlier order is already paid.", { token: old.token });
+  }
+  if (old.status !== "awaiting_payment" || !old.stripe_session_id) return null;
+  try {
+    await stripe().expireSession(old.stripe_session_id);
+  } catch {
+    // Stripe refuses to expire a page that is no longer open — find out
+    // why. Anything short of a clear answer stops here: a second payment
+    // page is never opened while the first might still take money.
+    const unsure = fail(502, "payment_unavailable", "We couldn't update your earlier payment page — nothing was charged. Please try again in a minute.");
+    let s;
+    try {
+      s = await stripe().retrieveSession(old.stripe_session_id);
+    } catch {
+      return unsure;
+    }
+    if (s.payment_status === "paid" || s.status === "complete") {
+      return fail(409, "already_paid", "Your earlier order is already paid.", { token: old.token });
+    }
+    if (s.status !== "expired") return unsure;
+  }
+  await db.query(
+    `update builder_multi_carts set status = 'expired', updated_at = $2 where id = $1 and status = 'awaiting_payment'`,
+    [old.id, nowIso()],
+  );
+  await logEvent(db, { cartId: old.id, actor: "buyer", action: "replaced" });
+  return null;
+}
+
+export async function startMultiCheckout(db: Db, input: StartInput): Promise<StartResult> {
+  const email = typeof input.email === "string" ? input.email.trim().slice(0, 120) : "";
+  if (!email || !EMAIL_RE.test(email)) {
+    return fail(400, "email", "Enter your email — your receipt and shipping updates go there.");
+  }
+  if (!CLIENT_KEY_RE.test(String(input.clientKey ?? ""))) {
+    return fail(400, "bad_request", "We couldn't read your cart — refresh the page and try again.");
+  }
+  const bad = giftsProblem(input.gifts);
+  if (bad) return fail(400, "bad_request", bad);
+  if (!Number.isInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0) {
+    return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
+  }
+
+  const hash = contentHash(input.gifts, email);
+  const seen = await cartByClientKey(db, input.clientKey);
+  if (seen) return resume(db, seen, hash, input.origin);
+
+  const world = await loadWorld(input.reqHost, input.previewVariant);
+  if ("error" in world) return fail(world.status, "unavailable", world.error);
+
+  let result: Awaited<ReturnType<typeof quoteCart>>;
+  try {
+    // Tax asked afresh, one calculation per piñata (each is recorded once,
+    // after payment).
+    result = await quoteCart(input.gifts, world, freshGiftTax);
+  } catch (e) {
+    if (!(e instanceof TaxUnavailable)) throw e;
+    console.error(`multi: tax unavailable at checkout: ${e.message}`);
+    return fail(503, "tax_unavailable", "We couldn't work out sales tax just now — nothing was charged. Please try again in a minute.");
+  }
+  const { quote } = result;
+  if (!quote.ready || quote.totalCents === null || quote.taxCents === null) {
+    return fail(400, "not_ready", "Some piñatas need a look before you can pay.", { quote });
+  }
+  if (quote.totalCents !== input.expectedTotalCents) {
+    return fail(409, "total_changed", "The total changed since you last looked — check the new total, then pay.", { quote });
+  }
+  const priced = result.priced as PricedGift[];
+  const taxes = result.taxes as GiftTax[];
+
+  // Every piñata and add-on must attach to its Shopify product BEFORE any
+  // money moves: an order Paper can't read must never be paid for.
+  const addonSkus = [...new Set(priced.flatMap((g) => g.line.addons.map((a) => a.sku).filter((s): s is string => !!s)))];
+  const variants = await shopifyOrders().variantsBySku(addonSkus);
+  if (!variants) {
+    return fail(502, "store_unreachable", "Checkout couldn't reach our store just now — nothing was charged. Please try again in a minute.");
+  }
+  for (const g of priced) {
+    const missing =
+      !variants.has(customSkuFor(g.line.styleId)) || g.line.addons.some((a) => !a.sku || !variants.has(a.sku));
+    if (missing) {
+      console.error(`multi: no Shopify variant for ${customSkuFor(g.line.styleId)} or one of its add-ons`);
+      return fail(502, "style_unavailable", `Checkout is temporarily unavailable for the ${g.line.styleName} piñata — try again in a minute.`);
+    }
+  }
+
+  if (input.replacesToken && TOKEN_RE.test(input.replacesToken)) {
+    const stop = await retire(db, input.replacesToken);
+    if (stop) return stop;
+  }
+
+  const seq = (await db.query<{ n: string | number }>("select nextval('builder_multi_ref_seq') as n")).rows[0].n;
+  const cartRef = `MA-${seq}`;
+  const cartId = newId("mc");
+  const token = newToken();
+  const now = nowIso();
+  try {
+    await db.tx(async (tx) => {
+      await tx.query(
+        `insert into builder_multi_carts
+           (id, ref, token, client_key, content_hash, status, host, buyer_email,
+            merch_cents, shipping_cents, tax_cents, total_cents, created_at, updated_at)
+         values ($1, $2, $3, $4, $5, 'awaiting_payment', $6, $7, $8, $9, $10, $11, $12, $12)`,
+        [cartId, cartRef, token, input.clientKey, hash, input.reqHost || "unknown-host", email,
+          quote.merchCents, quote.shippingCents, quote.taxCents, quote.totalCents, now],
+      );
+      for (let i = 0; i < priced.length; i++) {
+        const gift = priced[i];
+        const tax = taxes[i];
+        const giftRef = `${cartRef}-${i + 1}`;
+        const order = frozenOrder({
+          gift, tax, world, variants,
+          reqHost: input.reqHost,
+          flow: input.flow,
+          cartRef, giftRef,
+          position: i + 1,
+          count: priced.length,
+          analytics: input.analytics,
+        });
+        const summary: GiftSummary = {
+          title: gift.line.title,
+          arrives: gift.arrives,
+          rows: gift.rows,
+          taxLabel: tax.label,
+          message: gift.line.message,
+        };
+        await tx.query(
+          `insert into builder_multi_gifts
+             (id, cart_id, position, ref, recipient, summary, carrier, delivery_date,
+              merch_cents, shipping_cents, tax_cents, total_cents, tax, order_input, created_at, updated_at)
+           values ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7, $8, $9, $10, $11, $12, $13::jsonb, $14::jsonb, $15, $15)`,
+          [newId("mg"), cartId, i + 1, giftRef, JSON.stringify(gift.line.address), JSON.stringify(summary),
+            gift.carrier, gift.line.deliveryDate, gift.merchCents, gift.shippingCents, tax.taxCents,
+            order.totalCents, JSON.stringify(tax), JSON.stringify(order), now],
+        );
+      }
+    });
+  } catch (e) {
+    // Two requests with the same key raced: the other one made the cart.
+    const other = await cartByClientKey(db, input.clientKey);
+    if (other) return resume(db, other, hash, input.origin);
+    throw e;
+  }
+  await logEvent(db, {
+    cartId,
+    actor: "buyer",
+    action: "checkout_started",
+    detail: { gifts: priced.length, totalCents: quote.totalCents, taxCents: quote.taxCents },
+  });
+  const cart = (await cartByClientKey(db, input.clientKey))!;
+  return openSession(db, cart, input.origin);
+}

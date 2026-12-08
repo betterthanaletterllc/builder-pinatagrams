@@ -1,0 +1,57 @@
+import { NextResponse } from "next/server";
+import { multiEnabled } from "@/lib/multi/config";
+import { getDb } from "@/lib/multi/db";
+import { requestInfo } from "@/lib/multi/http";
+import { giftsProblem, loadWorld, quoteCart, TaxUnavailable } from "@/lib/multi/quote";
+import { quotedGiftTax } from "@/lib/multi/tax";
+import type { GiftInput } from "@/lib/multi/types";
+import { clientIp, rateLimit } from "@/lib/rate-limit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 30;
+
+/**
+ * Price a several-recipient cart for the cart page: every piñata checked
+ * and priced from the hub exactly as checkout prices it, plus sales tax per
+ * delivery address once every piñata is complete. The browser sends a
+ * selection, never a price. Creates nothing anywhere.
+ *
+ * Off (404) unless MULTI_ADDRESS_CHECKOUT is on and fully set up.
+ */
+export async function POST(req: Request) {
+  if (!multiEnabled()) return NextResponse.json({ error: "Not found." }, { status: 404 });
+  // Each priced cart can cost Stripe Tax calls — keep loops out.
+  if (!rateLimit(`multi-quote:${clientIp(req)}`, 30, 60_000)) {
+    return NextResponse.json({ error: "Too many requests — give it a minute." }, { status: 429 });
+  }
+  let body: { gifts?: unknown; previewVariant?: unknown };
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "We couldn't read your cart — refresh the page and try again." }, { status: 400 });
+  }
+  const bad = giftsProblem(body?.gifts);
+  if (bad) return NextResponse.json({ error: bad }, { status: 400 });
+  const info = requestInfo(req, body?.previewVariant);
+  const world = await loadWorld(info.reqHost, info.previewVariant);
+  if ("error" in world) return NextResponse.json({ error: world.error }, { status: world.status });
+  try {
+    const db = await getDb();
+    const { quote } = await quoteCart(body.gifts as GiftInput[], world, (r) => quotedGiftTax(db, r));
+    return NextResponse.json({ quote });
+  } catch (e) {
+    if (e instanceof TaxUnavailable) {
+      console.error(`multi quote: tax unavailable: ${e.message}`);
+      // Still show the prices; say plainly that tax is missing. Payment
+      // stays closed until it can be worked out.
+      const { quote } = await quoteCart(body.gifts as GiftInput[], world, null);
+      return NextResponse.json({
+        quote,
+        taxError: "Sales tax couldn't be worked out just now — try again in a minute.",
+      });
+    }
+    console.error(`multi quote failed: ${e instanceof Error ? e.message : e}`);
+    return NextResponse.json({ error: "Something went wrong pricing your cart — please try again." }, { status: 500 });
+  }
+}

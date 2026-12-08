@@ -12,5 +12,8 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     environment: "node",
     testTimeout: 20_000,
+    // The hub's address is read once, when lib/hub loads: point it at the
+    // tests' fake before anything imports it. Nothing here reaches a network.
+    env: { NEXT_PUBLIC_HUB_URL: "https://hub.test" },
   },
 });

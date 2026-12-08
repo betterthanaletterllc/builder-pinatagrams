@@ -1,0 +1,745 @@
+{
+ "/v1/checkout/sessions": {
+  "adaptive_pricing": {
+   "enabled": "boolean"
+  },
+  "after_expiration": {
+   "recovery": {
+    "allow_promotion_codes": "boolean",
+    "enabled": "boolean"
+   }
+  },
+  "allow_promotion_codes": "boolean",
+  "allowed_payment_method_types": [
+   "string"
+  ],
+  "automatic_tax": {
+   "enabled": "boolean",
+   "liability": {
+    "account": "string",
+    "type": "string"
+   }
+  },
+  "billing_address_collection": "string",
+  "branding_settings": {
+   "background_color": "string",
+   "border_style": "string",
+   "button_color": "string",
+   "display_name": "string",
+   "font_family": "string",
+   "icon": {
+    "file": "string",
+    "type": "string",
+    "url": "string"
+   },
+   "logo": {
+    "file": "string",
+    "type": "string",
+    "url": "string"
+   }
+  },
+  "cancel_url": "string",
+  "client_reference_id": "string",
+  "consent_collection": {
+   "payment_method_reuse_agreement": {
+    "position": "string"
+   },
+   "promotions": "string",
+   "terms_of_service": "string"
+  },
+  "currency": "string",
+  "custom_fields": [
+   {
+    "dropdown": {
+     "default_value": "string",
+     "options": [
+      {
+       "label": "string",
+       "value": "string"
+      }
+     ]
+    },
+    "key": "string",
+    "label": {
+     "custom": "string",
+     "type": "string"
+    },
+    "numeric": {
+     "default_value": "string",
+     "maximum_length": "integer",
+     "minimum_length": "integer"
+    },
+    "optional": "boolean",
+    "text": {
+     "default_value": "string",
+     "maximum_length": "integer",
+     "minimum_length": "integer"
+    },
+    "type": "string"
+   }
+  ],
+  "custom_text": {
+   "after_submit": {
+    "message": "string"
+   },
+   "shipping_address": {
+    "message": "string"
+   },
+   "submit": {
+    "message": "string"
+   },
+   "terms_of_service_acceptance": {
+    "message": "string"
+   }
+  },
+  "customer": "string",
+  "customer_account": "string",
+  "customer_creation": "string",
+  "customer_email": "string",
+  "customer_update": {
+   "address": "string",
+   "name": "string",
+   "shipping": "string"
+  },
+  "discounts": [
+   {
+    "coupon": "string",
+    "promotion_code": "string"
+   }
+  ],
+  "excluded_payment_method_types": [
+   "string"
+  ],
+  "expand": [
+   "string"
+  ],
+  "expires_at": "integer",
+  "integration_identifier": "string",
+  "invoice_creation": {
+   "enabled": "boolean",
+   "invoice_data": {
+    "account_tax_ids": [
+     "string"
+    ],
+    "custom_fields": [
+     {
+      "name": "string",
+      "value": "string"
+     }
+    ],
+    "description": "string",
+    "footer": "string",
+    "issuer": {
+     "account": "string",
+     "type": "string"
+    },
+    "metadata": "*",
+    "rendering_options": {
+     "amount_tax_display": "string",
+     "template": "string"
+    }
+   }
+  },
+  "line_items": [
+   {
+    "adjustable_quantity": {
+     "enabled": "boolean",
+     "maximum": "integer",
+     "minimum": "integer"
+    },
+    "metadata": "*",
+    "price": "string",
+    "price_data": {
+     "currency": "string",
+     "product": "string",
+     "product_data": {
+      "description": "string",
+      "images": [
+       "string"
+      ],
+      "metadata": "*",
+      "name": "string",
+      "tax_code": "string",
+      "tax_details": {
+       "performance_location": "string",
+       "tax_code": "string"
+      },
+      "unit_label": "string"
+     },
+     "recurring": {
+      "interval": "string",
+      "interval_count": "integer"
+     },
+     "tax_behavior": "string",
+     "unit_amount": "integer",
+     "unit_amount_decimal": "string"
+    },
+    "quantity": "integer",
+    "tax_rates": [
+     "string"
+    ]
+   }
+  ],
+  "locale": "string",
+  "managed_payments": {
+   "enabled": "boolean"
+  },
+  "metadata": "*",
+  "mode": "string",
+  "name_collection": {
+   "business": {
+    "enabled": "boolean",
+    "optional": "boolean"
+   },
+   "individual": {
+    "enabled": "boolean",
+    "optional": "boolean"
+   }
+  },
+  "optional_items": [
+   {
+    "adjustable_quantity": {
+     "enabled": "boolean",
+     "maximum": "integer",
+     "minimum": "integer"
+    },
+    "price": "string",
+    "quantity": "integer"
+   }
+  ],
+  "origin_context": "string",
+  "payment_intent_data": {
+   "application_fee_amount": "integer",
+   "capture_method": "string",
+   "description": "string",
+   "metadata": "*",
+   "on_behalf_of": "string",
+   "receipt_email": "string",
+   "setup_future_usage": "string",
+   "shipping": {
+    "address": {
+     "city": "string",
+     "country": "string",
+     "line1": "string",
+     "line2": "string",
+     "postal_code": "string",
+     "state": "string"
+    },
+    "carrier": "string",
+    "name": "string",
+    "phone": "string",
+    "tracking_number": "string"
+   },
+   "statement_descriptor": "string",
+   "statement_descriptor_suffix": "string",
+   "transfer_data": {
+    "amount": "integer",
+    "destination": "string"
+   },
+   "transfer_group": "string"
+  },
+  "payment_method_collection": "string",
+  "payment_method_configuration": "string",
+  "payment_method_data": {
+   "allow_redisplay": "string"
+  },
+  "payment_method_options": {
+   "acss_debit": {
+    "currency": "string",
+    "mandate_options": {
+     "custom_mandate_url": "string",
+     "default_for": [
+      "string"
+     ],
+     "interval_description": "string",
+     "payment_schedule": "string",
+     "transaction_type": "string"
+    },
+    "setup_future_usage": "string",
+    "target_date": "string",
+    "verification_method": "string"
+   },
+   "affirm": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "afterpay_clearpay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "alipay": {
+    "setup_future_usage": "string"
+   },
+   "alma": {
+    "capture_method": "string"
+   },
+   "amazon_pay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "au_becs_debit": {
+    "setup_future_usage": "string",
+    "target_date": "string"
+   },
+   "bacs_debit": {
+    "mandate_options": {
+     "reference_prefix": "string"
+    },
+    "setup_future_usage": "string",
+    "target_date": "string"
+   },
+   "bancontact": {
+    "setup_future_usage": "string"
+   },
+   "billie": {
+    "capture_method": "string"
+   },
+   "blik": {
+    "mandate_options": {
+     "expires_at": "integer"
+    },
+    "setup_future_usage": "string"
+   },
+   "boleto": {
+    "expires_after_days": "integer",
+    "setup_future_usage": "string"
+   },
+   "card": {
+    "capture_method": "string",
+    "installments": {
+     "enabled": "boolean"
+    },
+    "request_extended_authorization": "string",
+    "request_incremental_authorization": "string",
+    "request_multicapture": "string",
+    "request_overcapture": "string",
+    "request_three_d_secure": "string",
+    "restrictions": {
+     "brands_blocked": [
+      "string"
+     ],
+     "funding_types_blocked": [
+      "string"
+     ]
+    },
+    "setup_future_usage": "string",
+    "statement_descriptor_suffix_kana": "string",
+    "statement_descriptor_suffix_kanji": "string"
+   },
+   "cashapp": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "crypto": {
+    "setup_future_usage": "string"
+   },
+   "customer_balance": {
+    "bank_transfer": {
+     "eu_bank_transfer": {
+      "country": "string"
+     },
+     "requested_address_types": [
+      "string"
+     ],
+     "type": "string"
+    },
+    "funding_type": "string",
+    "setup_future_usage": "string"
+   },
+   "demo_pay": {
+    "setup_future_usage": "string"
+   },
+   "eps": {
+    "setup_future_usage": "string"
+   },
+   "fpx": {
+    "setup_future_usage": "string"
+   },
+   "giropay": {
+    "setup_future_usage": "string"
+   },
+   "grabpay": {
+    "setup_future_usage": "string"
+   },
+   "ideal": {
+    "setup_future_usage": "string"
+   },
+   "kakao_pay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "klarna": {
+    "capture_method": "string",
+    "setup_future_usage": "string",
+    "subscriptions": [
+     {
+      "interval": "string",
+      "interval_count": "integer",
+      "name": "string",
+      "next_billing": {
+       "amount": "integer",
+       "date": "string"
+      },
+      "reference": "string"
+     }
+    ]
+   },
+   "konbini": {
+    "expires_after_days": "integer",
+    "setup_future_usage": "string"
+   },
+   "kr_card": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "link": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "mobilepay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "multibanco": {
+    "setup_future_usage": "string"
+   },
+   "naver_pay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "oxxo": {
+    "expires_after_days": "integer",
+    "setup_future_usage": "string"
+   },
+   "p24": {
+    "setup_future_usage": "string",
+    "tos_shown_and_accepted": "boolean"
+   },
+   "pay_by_bank": {},
+   "payco": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "paynow": {
+    "setup_future_usage": "string"
+   },
+   "paypal": {
+    "capture_method": "string",
+    "preferred_locale": "string",
+    "reference": "string",
+    "risk_correlation_id": "string",
+    "setup_future_usage": "string"
+   },
+   "payto": {
+    "mandate_options": {
+     "amount": "integer",
+     "amount_type": "string",
+     "end_date": "string",
+     "payment_schedule": "string",
+     "payments_per_period": "integer",
+     "purpose": "string",
+     "start_date": "string"
+    },
+    "setup_future_usage": "string"
+   },
+   "pix": {
+    "amount_includes_iof": "string",
+    "expires_after_seconds": "integer",
+    "mandate_options": {
+     "amount": "integer",
+     "amount_includes_iof": "string",
+     "amount_type": "string",
+     "currency": "string",
+     "end_date": "string",
+     "payment_schedule": "string",
+     "reference": "string",
+     "start_date": "string"
+    },
+    "setup_future_usage": "string"
+   },
+   "revolut_pay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "samsung_pay": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "satispay": {
+    "capture_method": "string"
+   },
+   "scalapay": {
+    "capture_method": "string"
+   },
+   "sepa_debit": {
+    "mandate_options": {
+     "reference_prefix": "string"
+    },
+    "setup_future_usage": "string",
+    "target_date": "string"
+   },
+   "sequra": {
+    "capture_method": "string"
+   },
+   "sofort": {
+    "setup_future_usage": "string"
+   },
+   "sunbit": {
+    "capture_method": "string",
+    "setup_future_usage": "string"
+   },
+   "swish": {
+    "reference": "string"
+   },
+   "twint": {
+    "setup_future_usage": "string"
+   },
+   "upi": {
+    "mandate_options": {
+     "amount": "integer",
+     "amount_type": "string",
+     "description": "string",
+     "end_date": "integer"
+    },
+    "setup_future_usage": "string"
+   },
+   "us_bank_account": {
+    "financial_connections": {
+     "permissions": [
+      "string"
+     ],
+     "prefetch": [
+      "string"
+     ]
+    },
+    "setup_future_usage": "string",
+    "target_date": "string",
+    "verification_method": "string"
+   },
+   "wechat_pay": {
+    "app_id": "string",
+    "client": "string",
+    "setup_future_usage": "string"
+   }
+  },
+  "permissions": {
+   "update_shipping_details": "string"
+  },
+  "phone_number_collection": {
+   "enabled": "boolean"
+  },
+  "redirect_on_completion": "string",
+  "return_url": "string",
+  "saved_payment_method_options": {
+   "allow_redisplay_filters": [
+    "string"
+   ],
+   "payment_method_remove": "string",
+   "payment_method_save": "string"
+  },
+  "setup_intent_data": {
+   "description": "string",
+   "metadata": "*",
+   "on_behalf_of": "string"
+  },
+  "shipping_address_collection": {
+   "allowed_countries": [
+    "string"
+   ]
+  },
+  "shipping_options": [
+   {
+    "shipping_rate": "string",
+    "shipping_rate_data": {
+     "delivery_estimate": {
+      "maximum": {
+       "unit": "string",
+       "value": "integer"
+      },
+      "minimum": {
+       "unit": "string",
+       "value": "integer"
+      }
+     },
+     "display_name": "string",
+     "fixed_amount": {
+      "amount": "integer",
+      "currency": "string",
+      "currency_options": "*"
+     },
+     "metadata": "*",
+     "tax_behavior": "string",
+     "tax_code": "string",
+     "type": "string"
+    }
+   }
+  ],
+  "submit_type": "string",
+  "subscription_data": {
+   "application_fee_percent": "number",
+   "billing_cycle_anchor": "integer",
+   "billing_cycle_anchor_config": {
+    "day_of_month": "integer",
+    "hour": "integer",
+    "minute": "integer",
+    "month": "integer",
+    "second": "integer"
+   },
+   "billing_mode": {
+    "flexible": {
+     "proration_discounts": "string"
+    },
+    "type": "string"
+   },
+   "default_tax_rates": [
+    "string"
+   ],
+   "description": "string",
+   "invoice_settings": {
+    "issuer": {
+     "account": "string",
+     "type": "string"
+    }
+   },
+   "metadata": "*",
+   "on_behalf_of": "string",
+   "pending_invoice_item_interval": {
+    "interval": "string",
+    "interval_count": "integer"
+   },
+   "proration_behavior": "string",
+   "transfer_data": {
+    "amount_percent": "number",
+    "destination": "string"
+   },
+   "trial_end": "integer",
+   "trial_period_days": "integer",
+   "trial_settings": {
+    "end_behavior": {
+     "missing_payment_method": "string"
+    }
+   }
+  },
+  "success_url": "string",
+  "tax_id_collection": {
+   "enabled": "boolean",
+   "required": "string"
+  },
+  "ui_mode": "string",
+  "wallet_options": {
+   "link": {
+    "display": "string"
+   }
+  }
+ },
+ "/v1/checkout/sessions/{session}/expire": {
+  "expand": [
+   "string"
+  ]
+ },
+ "/v1/refunds": {
+  "amount": "integer",
+  "charge": "string",
+  "currency": "string",
+  "customer": "string",
+  "expand": [
+   "string"
+  ],
+  "instructions_email": "string",
+  "metadata": "*",
+  "origin": "string",
+  "payment_intent": "string",
+  "reason": "string",
+  "refund_application_fee": "boolean",
+  "reverse_transfer": "boolean"
+ },
+ "/v1/tax/calculations": {
+  "currency": "string",
+  "customer": "string",
+  "customer_details": {
+   "address": {
+    "city": "string",
+    "country": "string",
+    "line1": "string",
+    "line2": "string",
+    "postal_code": "string",
+    "state": "string"
+   },
+   "address_source": "string",
+   "ip_address": "string",
+   "tax_ids": [
+    {
+     "type": "string",
+     "value": "string"
+    }
+   ],
+   "taxability_override": "string"
+  },
+  "expand": [
+   "string"
+  ],
+  "line_items": [
+   {
+    "amount": "integer",
+    "metadata": "*",
+    "performance_location": "string",
+    "product": "string",
+    "quantity": "integer",
+    "reference": "string",
+    "tax_behavior": "string",
+    "tax_code": "string"
+   }
+  ],
+  "ship_from_details": {
+   "address": {
+    "city": "string",
+    "country": "string",
+    "line1": "string",
+    "line2": "string",
+    "postal_code": "string",
+    "state": "string"
+   }
+  },
+  "shipping_cost": {
+   "amount": "integer",
+   "shipping_rate": "string",
+   "tax_behavior": "string",
+   "tax_code": "string"
+  },
+  "tax_date": "integer"
+ },
+ "/v1/tax/transactions/create_from_calculation": {
+  "calculation": "string",
+  "expand": [
+   "string"
+  ],
+  "metadata": "*",
+  "posted_at": "integer",
+  "reference": "string"
+ },
+ "/v1/tax/transactions/create_reversal": {
+  "expand": [
+   "string"
+  ],
+  "flat_amount": "integer",
+  "line_items": [
+   {
+    "amount": "integer",
+    "amount_tax": "integer",
+    "metadata": "*",
+    "original_line_item": "string",
+    "quantity": "integer",
+    "reference": "string"
+   }
+  ],
+  "metadata": "*",
+  "mode": "string",
+  "original_transaction": "string",
+  "reference": "string",
+  "shipping_cost": {
+   "amount": "integer",
+   "amount_tax": "integer"
+  }
+ },
+ "_source": "Stripe OpenAPI spec (github.com/stripe/openapi), version 2026-09-30.endive: request parameters of the endpoints the builder calls. Used only to check that the names this code sends exist."
+}

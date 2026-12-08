@@ -1,0 +1,186 @@
+import { createHash } from "node:crypto";
+import type { DeliveryAddress } from "../flow";
+import { taxCodeProduct, taxCodeShipping } from "./config";
+import type { Db } from "./db";
+import {
+  stripe,
+  STRIPE_API_VERSION,
+  StripeError,
+  type StripeTaxBreakdown,
+  type StripeTaxCalculation,
+  type TaxCalculationInput,
+} from "./stripe";
+import type { GiftTax, TaxLine } from "./types";
+
+/**
+ * Sales tax for ONE piñata going to ONE address, from Stripe Tax.
+ *
+ * Why one calculation per piñata: Stripe works tax out for a single
+ * customer address per calculation (and per Checkout page) — it has no way
+ * to say "this line ships to Texas, that one to Ohio". So the cart asks
+ * once per delivery address, adds the answers up, and charges the sum as
+ * its own "Sales tax" line. Stripe only charges tax in states the business
+ * is registered in (Stripe → Tax → Registrations, kept by the staff tool in
+ * the portal); everywhere else it answers zero ("not collecting").
+ *
+ * Every amount is integer cents, tax is added on top (never included).
+ */
+
+/** Stripe couldn't be asked, or answered something this code can't trust.
+ *  The cart then refuses to take payment: it never charges without tax. */
+export class TaxUnavailable extends Error {}
+
+export type TaxAnswer = { ok: true; tax: GiftTax } | { ok: false; invalidAddress: true };
+
+export type TaxRequest = {
+  address: DeliveryAddress;
+  /** Priced lines: the piñata first, then each add-on. */
+  lines: { reference: string; cents: number }[];
+  shippingCents: number;
+};
+
+function rateString(percent: string | undefined): string | null {
+  const n = Number(percent);
+  if (!Number.isFinite(n) || n < 0) return null;
+  // "8.25" (percent) → "0.0825": Shopify's tax lines take a fraction.
+  return String(Number((n / 100).toFixed(6)));
+}
+
+/** A line's tax as Shopify tax lines (name, rate, amount) that add up to
+ *  exactly `taxCents`. Stripe's per-jurisdiction detail when it adds up;
+ *  otherwise one plain "Sales tax" line at the effective rate. */
+export function taxLinesFor(
+  breakdown: StripeTaxBreakdown[] | null | undefined,
+  taxCents: number,
+  baseCents: number,
+): TaxLine[] {
+  if (taxCents <= 0) return [];
+  const parts: TaxLine[] = [];
+  for (const b of breakdown ?? []) {
+    if (!(b.amount > 0)) continue;
+    const rate = rateString(b.tax_rate_details?.percentage_decimal);
+    if (rate === null) continue;
+    const title = [b.jurisdiction?.display_name, b.tax_rate_details?.display_name || "Sales Tax"]
+      .filter(Boolean)
+      .join(" ")
+      .slice(0, 80);
+    parts.push({ title, rate, cents: b.amount });
+  }
+  if (parts.length && parts.reduce((s, p) => s + p.cents, 0) === taxCents) return parts;
+  const effective = baseCents > 0 ? Number((taxCents / baseCents).toFixed(6)) : 0;
+  return [{ title: "Sales tax", rate: String(effective), cents: taxCents }];
+}
+
+/** Turn Stripe's answer into ours, refusing anything that doesn't add up. */
+export function giftTaxFromCalculation(calc: StripeTaxCalculation, req: TaxRequest): GiftTax {
+  const fail = (why: string): never => {
+    throw new TaxUnavailable(`unexpected tax answer from Stripe: ${why}`);
+  };
+  const int = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0;
+  if (!int(calc.tax_amount_exclusive) || !int(calc.amount_total)) fail("amounts missing");
+  if (calc.tax_amount_inclusive) fail("tax came back included in the price");
+  const data = calc.line_items?.data;
+  if (!Array.isArray(data) || data.length !== req.lines.length) fail("line detail missing");
+  const lines = req.lines.map((want) => {
+    const got = data!.find((d) => d.reference === want.reference);
+    if (!got || got.amount !== want.cents || !int(got.amount_tax)) fail(`line ${want.reference}`);
+    return {
+      reference: want.reference,
+      cents: got!.amount_tax,
+      taxLines: taxLinesFor(got!.tax_breakdown, got!.amount_tax, want.cents),
+    };
+  });
+  const ship = calc.shipping_cost;
+  if (!ship || ship.amount !== req.shippingCents || !int(ship.amount_tax)) fail("shipping detail missing");
+  const shipping = {
+    cents: ship!.amount_tax,
+    taxLines: taxLinesFor(ship!.tax_breakdown, ship!.amount_tax, req.shippingCents),
+  };
+  const taxCents = lines.reduce((s, l) => s + l.cents, 0) + shipping.cents;
+  const goods = req.lines.reduce((s, l) => s + l.cents, 0) + req.shippingCents;
+  if (taxCents !== calc.tax_amount_exclusive) fail("line taxes don't add up to the total tax");
+  if (calc.amount_total !== goods + taxCents) fail("total doesn't equal goods plus tax");
+  const reasons = (calc.tax_breakdown ?? []).map((b) => b.taxability_reason);
+  return {
+    calculationId: calc.id ?? null,
+    taxCents,
+    lines,
+    shipping,
+    label: taxCents > 0 ? `Sales tax (${req.address.province})` : "",
+    notCollecting: taxCents === 0 && reasons.every((r) => r === "not_collecting"),
+  };
+}
+
+function calculationInput(req: TaxRequest): TaxCalculationInput {
+  return {
+    address: {
+      line1: req.address.address1,
+      line2: req.address.address2 || undefined,
+      city: req.address.city,
+      state: req.address.province,
+      postal_code: req.address.zip,
+    },
+    lines: req.lines.map((l) => ({
+      amount: l.cents,
+      reference: l.reference,
+      tax_code: taxCodeProduct(),
+    })),
+    shipping: { amount: req.shippingCents, tax_code: taxCodeShipping() },
+  };
+}
+
+/** Ask Stripe (always). Used at payment time: each piñata gets a
+ *  calculation of its own, which Stripe later lets us record exactly once. */
+export async function freshGiftTax(req: TaxRequest): Promise<TaxAnswer> {
+  const input = calculationInput(req);
+  let calc: StripeTaxCalculation;
+  try {
+    calc = await stripe().taxCalculation(input);
+  } catch (e) {
+    if (e instanceof StripeError && e.code === "customer_tax_location_invalid") {
+      return { ok: false, invalidAddress: true };
+    }
+    throw new TaxUnavailable(e instanceof Error ? e.message : String(e));
+  }
+  return { ok: true, tax: giftTaxFromCalculation(calc, req) };
+}
+
+const CACHE_MS = 24 * 60 * 60 * 1000;
+
+function cacheKey(req: TaxRequest): string {
+  return createHash("sha256")
+    .update(JSON.stringify([STRIPE_API_VERSION, calculationInput(req)]))
+    .digest("hex");
+}
+
+/**
+ * For SHOWING a total on the cart page: yesterday's answer for the same
+ * address and amounts is good enough, and saves a paid Stripe call every
+ * time the page re-prices. The charge itself never reads this — it asks
+ * afresh, and refuses to go on if the total it then gets differs from the
+ * one the buyer was shown.
+ */
+export async function quotedGiftTax(db: Db, req: TaxRequest, nowMs = Date.now()): Promise<TaxAnswer> {
+  const key = cacheKey(req);
+  try {
+    const hit = await db.query<{ result: TaxAnswer; created_at: Date | string }>(
+      "select result, created_at from builder_multi_tax_cache where key = $1",
+      [key],
+    );
+    const row = hit.rows[0];
+    if (row && nowMs - new Date(row.created_at).getTime() < CACHE_MS) return row.result;
+  } catch (e) {
+    console.error(`multi: tax cache read failed: ${e instanceof Error ? e.message : e}`);
+  }
+  const answer = await freshGiftTax(req);
+  try {
+    await db.query(
+      `insert into builder_multi_tax_cache (key, result, created_at) values ($1, $2::jsonb, $3)
+       on conflict (key) do update set result = excluded.result, created_at = excluded.created_at`,
+      [key, JSON.stringify(answer), new Date(nowMs).toISOString()],
+    );
+  } catch (e) {
+    console.error(`multi: tax cache write failed: ${e instanceof Error ? e.message : e}`);
+  }
+  return answer;
+}

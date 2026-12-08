@@ -468,14 +468,22 @@ export function validateLine(
   index: number,
   ctx: OrderContext,
   carrier: Carrier,
+  opts?: { bareMessages?: boolean },
 ): { ok: true; line: CleanLine } | { ok: false; problems: LineError[] } {
   const lineId =
     typeof l?.id === "string" && l.id.trim() ? l.id.trim().slice(0, 64) : `line-${index + 1}`;
   const style = typeof l?.styleId === "string" ? ctx.styleById.get(l.styleId) : undefined;
   const name = pinataName(l, style?.name ?? str(l?.styleName, 40));
   const found: LineError[] = [];
+  // Checkout names the piñata in front of each problem (its answer is one
+  // list for the whole cart); a caller that shows problems ON the piñata
+  // asks for the bare sentence.
   const flag = (code: string, message: string) =>
-    found.push({ lineId, code, message: `${name}: ${cap(message)}` });
+    found.push({
+      lineId,
+      code,
+      message: opts?.bareMessages ? cap(message) : `${name}: ${cap(message)}`,
+    });
 
   if (!style) flag("style_unavailable", "that body style no longer exists — remove it and pick another.");
   else if (!style.inStock)
