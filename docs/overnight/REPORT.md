@@ -16,12 +16,19 @@ stuck orders, retry them, and refund one recipient's piñata.
 set to `on` (or `true` / `1`). Even when it is `on`, the feature stays hidden until every
 required setting in section 6 is present; the staff page lists what is missing.
 
-**With the switch off, the builder does what it does today.** One-recipient orders are not
-touched by the switch either way: they keep going through Shopify checkout exactly as now.
+**With the switch off, the builder does what it does today.** An order for one recipient
+always goes through Shopify checkout exactly as now, switch on or off. If a buyer on the new
+group page ends up with only one piñata, the page sends it to the regular checkout; the group
+checkout refuses a one-piñata cart.
 
-**Nothing in this work has run against a real service.** Stripe, Paper Next, the hub and the
-mailer were replaced by fakes in the tests. Section 10 is the list of live tests to do before
-turning it on. Read it before you do.
+**Before anything else: the live tests in section 10.** Nothing in this work has run against
+a real Stripe or a real Paper Next. Stripe, Paper, the hub and the mailer were replaced by
+stand-ins in the tests. Do not switch this on for shoppers until every step of section 10 has
+passed.
+
+**Discount codes are refused on group orders for now.** The rule is to fail closed: a code is
+honoured only if the hub states every restriction it carries, and today's hub states none.
+Section 3.4 says exactly what the hub must return to lift this.
 
 ## 2. The brief changed during the night
 
@@ -58,7 +65,7 @@ only a one-paragraph sketch to build against. The real document differed in ways
 have made Paper refuse paid orders (a phone number is required on every FedEx label; SKUs
 may not contain spaces; address lines are limited to 100 characters; design files are
 checked as Paper takes the order; a label bought early is "labelled", not "shipped"). I
-brought the builder in line with it. Section 8.3 lists what changed. Everything below
+brought the builder in line with it. Section 8.2 lists what changed. Everything below
 describes the code as it is now.
 
 ## 3. What was built, feature by feature
@@ -217,42 +224,59 @@ cannot apply the code. Instead:
 - If the hub cannot be reached, the code gives **no discount** and the page says so. It never
   guesses.
 - The builder keeps **its own record of every use**: code, cart, buyer email, amount, time
-  (table `builder_multi_redemptions`). A use is counted when the cart is paid.
+  (table `builder_multi_redemptions`). An open payment page holds a use; paying makes it
+  final; a payment page that closes unpaid gives it back.
 
-**Which Shopify restrictions are enforced, and which are not.** This is the part to read
-carefully.
+**Codes fail closed on group orders.** A Shopify code can carry restrictions: a usage limit,
+once per customer, start and end dates, only certain customers, only certain products. At
+Shopify's checkout Shopify enforces them. On a group order nothing would, unless the hub says
+what they are. So the builder honours a code on a group order **only if the hub's answer
+states every restriction** (with "none" where there is none), and refuses it otherwise with:
+"This code can't be used on a group order — use it when sending to one person."
 
-| Restriction on the Shopify code | On a several-recipient cart |
+**As of tonight the hub states none of these, so every code is refused on group orders.**
+The single-recipient checkout is unaffected.
+
+**What the hub must return to lift the refusal.** `GET /api/public/discount?code=…` (and, at
+the moment of payment, `&email=<the buyer's email>`) must add these fields to the `discount`
+object it already returns:
+
+| Field | Value | What the builder does with it |
+|---|---|---|
+| `usageLimit` | whole number, or `null` for no limit | With `timesUsed`, refuses the code once used up |
+| `timesUsed` | whole number: uses so far **at Shopify** | Required whenever `usageLimit` is a number. Added to the builder's own count (paid group orders plus payment pages open now). |
+| `oncePerCustomer` | `true` / `false` | When `true`, needs `customerHasUsed` |
+| `customerHasUsed` | `true` / `false`: has the email in `&email=` used it at Shopify? | Refused if `true`, or if this buyer already used or holds it on a group order |
+| `startsAt`, `endsAt` | ISO time, or `null` | Refused before the start and after the end |
+| `customerEligibility` | `"all"` | Anything else (a customer segment, specific customers) is refused |
+| `appliesTo` | `"all"` | Anything else (products, collections) is refused |
+
+Anything else in the answer whose name looks like a restriction (combining, prerequisite,
+quantity, …) also makes the builder refuse the code. With those fields in place:
+
+| Restriction on the Shopify code | On a group order |
 |---|---|
-| The code exists and is switched on | **Enforced** (the hub decides what it tells the builder) |
-| Percentage or fixed amount | **Enforced** |
-| Minimum purchase | **Enforced, but measured on the whole cart's piñatas.** Three piñatas to three addresses count together. On Shopify today they would be three orders, each measured alone. |
-| Free delivery, with or without a "delivery under $X" limit | **Enforced** (the limit is compared with each piñata's own delivery, as Shopify compares it with one order's) |
-| One money-off code plus one delivery code | **Enforced** |
-| Start and end dates | **Only if the hub sends them.** As far as this repository knows, the hub's answer has no dates today. If the hub already hides expired codes, they are refused; if not, they work. |
-| Total number of uses | **Partly.** Only if the hub sends the limit, and then counted against **the builder's own record only** (paid group orders, plus payment pages open right now). Uses at Shopify's checkout and uses on group orders are two separate counts. |
-| One use per customer | **Partly**, in the same way: only if the hub sends the flag, and only against group-order uses by the same email. |
-| Only for certain customers or customer groups | **Not enforced.** If the hub sends such a rule, the code is **refused** with: "That code has a rule we can't check on an order for several people — use it on a one-person order." If the hub does not send it, the builder cannot know and the code works for everyone. |
-| Only for certain products or collections | Same: refused if the hub says so; otherwise not known. |
-| "Combines with" rules | **Not enforced** beyond one code of each kind. |
-| Shopify **automatic** discounts (no code typed) | **Not applied at all.** They only exist inside Shopify's checkout. |
-| Shopify's own use counter | **Does not move.** Shopify never hears about these uses. |
+| The code exists and is switched on | Enforced (the hub decides) |
+| Percentage or fixed amount; minimum purchase; free delivery under $X | Enforced (the minimum is measured on the whole cart's piñatas; the delivery limit per piñata) |
+| One money-off code plus one delivery code | Enforced |
+| Start and end dates | Enforced from the hub's dates |
+| Total number of uses | Enforced: Shopify's count plus the builder's own, checked and held in one locked step so two buyers can't take the last use |
+| Once per customer | Enforced **by email**: the hub says whether this email used it at Shopify; the builder adds this email's group orders, including payment pages still open |
+| Only certain customers, or certain products or collections | Refused on group orders |
+| "Combines with" rules | Not enforced beyond one code of each kind |
+| Shopify automatic discounts (no code typed) | Not applied at all |
+| Shopify's own use counter | Does not move: Shopify never hears about these uses. (The hub would need to add group uses to `timesUsed`, or the two counts stay separate.) |
 
-**What to do about single-use and limited codes.** Today the hub's answer (as this
-repository reads it) carries only: the code, its kind, percent or fixed, the value, the
-minimum, and the free-delivery fields. So **every code the hub recognises is, in practice,
-unlimited on group orders**, and a "single-use" code can be used once at Shopify and again on
-any number of group orders. Until that changes:
+**Not done:** "once per customer" is by email only. A buyer using another email address gets
+the code again. Matching by card was asked for, but the card is only known after payment, when
+the most the builder could do is flag the order. I did not build that.
 
-1. Do not rely on a code being single-use on group orders.
-2. The clean fix is in the hub, not here: have `GET /api/public/discount` also return
-   `usageLimit`, `oncePerCustomer`, `startsAt`, `endsAt` (the builder already enforces these
-   four when present), or return nothing for codes that must not be used on group orders.
-3. Anything else the hub adds whose name looks like a restriction (customer, product,
-   collection, eligibility, combining, …) makes the builder **refuse** the code rather than
-   guess. That is deliberate.
-4. The record of uses is in the database table, not on a screen. Nobody built a page for it.
-5. Refunding a piñata does **not** give the code's use back.
+**Privacy:** the cart page never sends the buyer's email to the hub, and the refusal at the
+moment of payment is the same sentence whatever the reason, so neither page can be used to
+find out whether an email has used a code.
+
+Refunding a piñata does **not** give the code's use back. The record of uses is in the
+database; there is no page for it.
 
 ### 3.5 After payment: straight to Paper Next
 
@@ -265,11 +289,15 @@ sent to Paper Next as **one order** in the channel `builder-multi`, with **one u
 piñata**, by `POST /api/intake/orders`, as `docs/overnight/intake-orders.md` describes it. The cart's
 reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
 
-- **A cart Paper would refuse is never charged.** Paper refuses a whole cart on the first
-  thing it will not take, and by then the buyer has paid. So Paper's rules are written out
-  in the builder as well (`src/lib/multi/paper-contract.ts`, every rule of the contract
-  document), and each piñata is checked against them, exactly as it will be sent, **before**
-  the payment page is opened.
+- **Everything Paper's document lets the builder check is checked before charging.** Paper
+  refuses a whole cart on the first thing it will not take, and by then the buyer has paid.
+  So Paper's rules are written out in the builder as well
+  (`src/lib/multi/paper-contract.ts`, every rule of the contract document), and the whole
+  order, exactly as it will be sent, is checked against them **before** the payment page is
+  opened. It is checked again before every send. Two things only Paper knows can still be
+  refused after payment: a body style Paper has never seen, and a reference Paper already
+  holds. Staff are told at once. Paper is adding a "dry run" call that would close this gap
+  (section 11).
 - **What is sent was fixed at the moment of payment.** Each piñata's unit (design file,
   message, recipient, date, carrier, price, delivery, tax, discount) is saved when the buyer
   presses Pay. If Paper is reached days later, after prices or the catalog changed, it still
@@ -646,7 +674,7 @@ the edges. Everything they confirmed is listed here, with what was done.
 |---|---|---|
 | 14 | A code that takes money off **and** frees delivery, used with a separate free-delivery code, showed and recorded the delivery saving twice (the charge itself was right). | Delivery is counted once; the second code says it was not needed. |
 | 15 | A "free delivery under $X" code was compared with the whole cart's delivery, so two $10 deliveries were refused by a "under $15" code that Shopify would have honoured on each. | The limit is compared with each piñata's own delivery, as Shopify does per order. |
-| 16 | A code with a usage limit could be used by two buyers paying at the same moment. | An open payment page now holds a use for as long as it can be paid. |
+| 16 | A code with a usage limit could be used by two buyers paying at the same moment. | An open payment page now holds a use for as long as it can be paid. Completed later (#75): the check and the hold became one locked step. |
 | 17 | The paid-order analytics event counted delivery inside "subtotal" and "discounts", unlike the Shopify event. | The numbers now mean the same as Shopify's. |
 | 18 | After a tax rate changed, the cart page kept showing yesterday's total after every reload. | When payment finds the page's total out of date, the remembered answer is dropped. |
 | 19 | The staff page could miss a refund made directly in Stripe's dashboard if a staff-page refund had been started but not finished. | Only refunds that actually moved money are counted. |
@@ -658,9 +686,9 @@ message from Stripe or Paper. What was found:
 
 | # | What was wrong | What was done |
 |---|---|---|
-| 20 | **Anyone could run up Stripe Tax costs** by asking the cart page for tax on endless made-up addresses (560 paid look-ups a minute from one address in the test). | Three limits (revised after the second review, 8.4): each visitor gets 120 new look-ups an hour; the whole site gets `MULTI_TAX_PREVIEWS_PER_HOUR` (default 3,000), but that ceiling only stops visitors who have already used 30 of their own, so an ordinary buyer is never turned away; reaching the ceiling emails the alert address. |
+| 20 | **Anyone could run up Stripe Tax costs** by asking the cart page for tax on endless made-up addresses (560 paid look-ups a minute from one address in the test). | Three limits (revised after the second review, 8.3): each visitor gets 120 new look-ups an hour; the whole site gets `MULTI_TAX_PREVIEWS_PER_HOUR` (default 3,000), but that ceiling only stops visitors who have already used 30 of their own, so an ordinary buyer is never turned away; reaching the ceiling emails the alert address. |
 | 21 | **The server would download any file from Shopify's shared file host**, up to 20 files of 25 MB per request, including other stores' files, and send that file to Paper as the design. | Only files in this store's own folder are downloaded; anything else stops the checkout before payment. |
-| 22 | **Guessing the staff key was barely slowed down.** | Wrong keys are counted in the database: 10 in 15 minutes from one address closes sign-in for that address; 300 in 15 minutes from everyone closes it for everyone (revised after the second review, 8.4). Wrong tries are logged. The advice in `.env.example` is now to use a long random key. |
+| 22 | **Guessing the staff key was barely slowed down.** | Wrong keys are counted in the database: 10 in 15 minutes from one address closes sign-in for that address; 300 in 15 minutes from everyone closes it for everyone (revised after the second review, 8.3). Wrong tries are logged. The advice in `.env.example` is now to use a long random key. |
 | 23 | The private order link's token was sent in the address of background requests, where logs and session recording can pick it up. | It is sent in a header. |
 | 24 | A recipient name could contain a line break and so break (or add to) the subject line of an email. | Names are reduced to one line wherever they go into a subject, Stripe's page, or Paper. |
 | 25 | Reloading the confirmation page in a loop made a Stripe request each time. | Rationed like the page's own background checks. |
@@ -698,7 +726,7 @@ wrong:
 | 42 | The staff page said "cancelled in Paper" for a piñata Paper had refused to cancel, and nothing recorded that a refunded piñata would still ship. | The staff page says exactly which it is: cancelled in Paper, never sent, or "NOT cancelled: it will still arrive". It is also in the log and in the refund's confirmation message. |
 | 43 | The staff list showed the newest 60 orders, so an old stuck order could fall off it; the sweep's daily batch could be filled by orders that can never finish. | Every unfinished paid order is always listed. The sweep takes orders in turn, the one checked longest ago first. |
 
-### 8.3 After the review: Paper's real contract
+### 8.2 After the review: Paper's real contract
 
 `docs/overnight/intake-orders.md` arrived after the review pass. Checking the builder against
 it, rule by rule, found these differences. All are fixed and tested. Without them, Paper
@@ -721,9 +749,9 @@ would have refused the paid order.
 The same check now runs before every payment, so a future difference of this kind stops a
 checkout with a message instead of stranding a paid order.
 
-### 8.4 A second review pass
+### 8.3 A second review pass
 
-The fixes in 8.1 and 8.3 were themselves new code, so two more reviewers who had written
+The fixes in 8.1 and 8.2 were themselves new code, so two more reviewers who had written
 none of it went over everything changed since the first review: one the server side, one
 the buyer's pages (driven in a real browser, and checked on a running server with the
 switch off). Neither found a way to charge a wrong amount, send Paper a different order on
@@ -762,14 +790,41 @@ Left as it is:
   must be identical on every try, and a past date is not allowed). Staff then refund it.
   This needs a long Paper outage or a late payment to happen.
 
-### 8.2 Found and not fixed
+### 8.4 An independent check of the whole branch
+
+The coordinating session had the branch checked independently (at `20580fb`). It confirmed
+the tests, the build, the golden snapshots, the switched-off behaviour, the signature checks,
+that charges always use the server's total, and that money is whole cents. It asked for the
+following, all done:
+
+| # | What was asked | What was done |
+|---|---|---|
+| 75 | Discount codes: fail closed unless the hub states every restriction; once per customer also against the same buyer's unpaid carts; check and hold in one step; the cart page must not reveal whether an email used a code | All done (section 3.4). Matching "once per customer" by card was not done (section 3.4 says why). |
+| 76 | Put the choice of SKU spelling for Paper behind one function, test both spellings, switch when Paper's update lands | `paperSkuFor()`; hyphenated until Paper's updated document arrives |
+| 77 | Confirm the pinned Stripe API version is real | Confirmed in Stripe's changelog |
+| 78 | One recipient must never go through Stripe | The group checkout refuses one piñata; the page offers the regular checkout instead |
+| 79 | A piñata cancelled inside Paper looked like "not shipped": paid, not made, not refunded, nobody told | Paper's status is recorded per piñata. "Cancelled in Paper but not refunded" and "held at Paper" show on the staff page with an alert email, and the refund button is beside them. |
+| 80 | A date that passed while Paper was down was sent anyway and refused | Checked before every send. If Paper doesn't already hold the order, it is not sent and staff are told what to do. |
+| 81 | Only the piñatas were checked against Paper's rules before payment | The whole order is checked |
+| 82 | Staff sign-in could be held closed by anyone | Already fixed (#56) |
+| 83 | Paper timeout below Paper's 25 seconds | Already fixed (#63) |
+| 84 | An email retried after Resend's 24-hour memory could be sent twice | After 23 hours it is left for a person instead |
+| 85 | Typecheck failed on a fresh clone (a file Next.js generates during a build is not committed) | `src/types/static-images.d.ts` declares the image types; a fresh clone type-checks |
+| 86 | A comment still described the old Shopify refund | Fixed |
+| 87 | Report numbering, order, and overclaims | Fixed in this version |
+
+A further short critical pass was run over just these changes; its findings are below.
+
+**Still running as this version was pushed.** If this line is still here, treat the changes in this table as checked by tests but not yet by an independent reviewer.
+
+### 8.5 Found and not fixed
 
 Each of these is a real limit. None can charge a buyer wrongly.
 
 1. **A cart Paper keeps refusing has no repair screen.** The builder cannot edit a paid
    piñata. If Paper refuses an order, either the cause is fixed (in Paper, or in this code)
    and staff press "Try again", or the piñatas are refunded. Staff are alerted at once.
-   Since section 8.3 this should be rare: what Paper would refuse is refused before payment.
+   Since section 8.2 this should be rare: most of what Paper would refuse is caught before payment.
    What can still be refused afterwards is what only Paper knows: a body style it has never
    seen, or a reference it already holds.
 2. **A refund that cannot finish cannot be abandoned from the staff page.** If Stripe
@@ -839,17 +894,18 @@ Each of these is a real limit. None can charge a buyer wrongly.
     understood it from the existing jobs). Faster recovery relies on Stripe repeating its
     message and on the buyer's page. If the plan allows hourly jobs, change one line in
     `vercel.json`.
-12. **"Held" at Paper is not shown on the builder's staff page.** If Paper could not copy a
-    design file when it took the order, it holds that piñata and flags it on Paper's own
-    Home page. The builder shows it as "Paper has it".
+12. **Paper's status is checked once a day.** "Held" and "cancelled in Paper" now show on the
+    staff page (#79), but only after the daily check; Paper sends no message for them.
 13. **Editing a paid order.** There is no screen to change a paid piñata (address, message,
-    date). See 8.2, point 1.
-14. **Per-person staff sign-in.** One shared key (8.2, point 7).
-15. **The leftovers listed in 8.2** are known and not fixed.
+    date). See 8.5, point 1.
+14. **Per-person staff sign-in.** One shared key (8.5, point 7).
+15. **The leftovers listed in 8.5** are known and not fixed.
 
 ## 10. Before you turn this on
 
-Do these in order. Everything up to "Going live" uses **Stripe test mode** and costs nothing.
+**These live tests come first.** Nothing in this work has run against a real Stripe or a
+real Paper Next. Do them in order, and do not switch the feature on for shoppers until every
+one has passed. Everything up to "Going live" uses **Stripe test mode** and costs nothing.
 
 **Set-up**
 
@@ -862,9 +918,10 @@ Do these in order. Everything up to "Going live" uses **Stripe test mode** and c
    state unregistered. Create the webhook endpoint from 6.3 pointing at a **preview
    deployment**, not production. Put the test secret key and the endpoint's signing secret
    in that deployment's settings.
-3. **Confirm the Stripe API version.** The code was written against version
-   `2026-09-30.endive` from Stripe's published specification, and no call has ever been made
-   to Stripe. The first real call (the "Price and tax" step) is the test. If Stripe answers that the
+3. **Confirm the Stripe API version.** The code is pinned to `2026-09-30.endive`, which
+   Stripe's own changelog lists (docs.stripe.com/changelog/endive), and its request fields
+   were checked against Stripe's published specification. No call has ever been made to
+   Stripe. The first real call (the "Price and tax" step) is the test. If Stripe answers that the
    version is unknown, set `STRIPE_API_VERSION` to the account's current version and repeat
    the happy path.
 4. **Paper Next (a test or staging copy):** set it up as the last section of
@@ -916,45 +973,50 @@ Do these in order. Everything up to "Going live" uses **Stripe test mode** and c
     host), pay for a cart. Check: the buyer still gets the receipt; the staff page says
     "PAID, NOT DELIVERED"; bring Paper back and press "Try again"; the order appears in
     Paper **once**.
-12. **Paper refuses.** Give `PAPER_INTAKE_SECRET` a wrong value, pay, and check the staff
-    page shows Paper's refusal and stops retrying. Restore the value, "Try again".
+12. **Wrong token.** Give `PAPER_INTAKE_SECRET` a wrong value and pay. The staff page must say
+    "PAID, NOT DELIVERED" with Paper's answer, and the builder keeps retrying (a wrong token
+    is a set-up problem, not a refusal). Restore the value and press "Try again".
 13. **No webhook.** Disable the Stripe webhook endpoint, pay, and stay on the confirmation
     page: it must still turn to "Order received" (the page asks Stripe itself). Re-enable.
 14. **Double pay.** Press Pay, come back with the browser's Back button, change a message,
     press Pay again. In Stripe the first payment page must show as expired. Pay the second.
     Exactly one payment, one order in Paper.
-15. **Discount codes.** With real codes from Shopify, one at a time: a percentage code, a
-    fixed-amount code, a free-shipping code, a code with a minimum, an expired code, a
-    single-use code that has already been used at Shopify, and a customer-specific code.
+15. **Discount codes.** With the hub as it is today, any real Shopify code must be refused
+    on the group page with "This code can't be used on a group order — use it when sending
+    to one person", and must still work on the one-person checkout. Once the hub returns the
+    fields in section 3.4, repeat with: a percentage code, a fixed-amount code, a
+    free-delivery code, a code with a minimum, an expired code, a single-use code already
+    used at Shopify, and a customer-specific code, and compare each with the table in 3.4.
     Also try a 100%-off code and a free-delivery code on their own: they send Stripe Tax a
-    line of $0.00, which the fake accepts and the real Stripe has not been asked.
-    For each, write down what the cart does and compare with the table in 3.4. **The last
-    three are the ones I expect to surprise you**: what happens depends on what the hub's
-    discount endpoint returns for them, which I could not see.
+    line of $0.00, which the stand-in accepts and the real Stripe has not been asked.
 16. **A forged message.** `curl -X POST` anything to `/api/webhooks/stripe` and
     `/api/webhooks/paper` on the preview site. Both must refuse (400 and 401).
 17. **The switch off.** Set `MULTI_ADDRESS_CHECKOUT` to nothing on the preview deployment.
     Check `/send` is "not found", step 4 of the journey shows the old corporate link, the
     normal checkout still works, and the order paid earlier is still visible on its
     confirmation link and on the staff page.
+18. **One piñata.** On the group page, remove all but one piñata. Pay must be replaced by
+    "Check out this piñata", which moves it to the one-person order and the regular Shopify
+    checkout.
+19. **A two-word body.** Include one (for example a Pink Unicorn) in a test order. It is the
+    one place where the builder bends the store's own SKU to fit Paper's current rule
+    (question 1 of section 11). Check Paper reads it as the right body.
+20. **Cancelled or held in Paper.** In Paper, cancel one unit of a paid test order by hand.
+    After the next daily check (or call `/api/cron/multi-sweep` by hand with the cron
+    secret), the staff page must say "CANCELLED in Paper but NOT refunded" and the alert
+    address gets an email.
 
 **Going live**
 
-18. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
+21. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
     registrations match Shopify's.
-19. Decide what to do about hub revenue, stock and review requests for these orders
+22. Decide what to do about hub revenue, stock and review requests for these orders
     (section 5) **before** real orders arrive, or accept that they will be missing.
-20. Repeat the set-up steps with **live** Stripe keys and the real Paper on production, with
+23. Repeat the set-up steps with **live** Stripe keys and the real Paper on production, with
     the switch still off. Then switch it on, place one real order to yourself at two addresses,
     watch it through to delivery, and refund one of the two.
-21. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
+24. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
     matters, and that email is how you hear about it without opening the staff page.
-24. **Order one two-word body** (for example a Pink Unicorn) in the first test order. See
-    question 1 of section 11: it is the one place where the builder had to bend the store's
-    own SKU to fit Paper's rule, and only the real Paper can say whether it reads it right.
-25. **In Paper, look for piñatas marked "held".** Paper takes an order even when it cannot
-    copy a design file at that moment, and holds that piñata until it can. The builder's
-    staff page does not show "held" (section 9).
 
 ## 11. Questions for whoever builds the Paper side
 
