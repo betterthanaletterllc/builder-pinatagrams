@@ -72,10 +72,12 @@ by the coordinating session:
 
 1. A FedEx piñata to a PO box or military address switches to USPS Priority instead of
    being refused, and the buyer is told why (3.10).
-2. The buyer is asked for a phone only while Paper has no number of its own for FedEx
-   labels (3.1, 3.11).
+2. Nobody is asked for a phone; FedEx labels carry the company number Paper holds (3.1).
+   (An earlier version that evening asked the buyer only when Paper had no number of its
+   own; the owner then said never to ask.)
 3. Paper's list of bodies and the hub's must agree; a disagreement is refused before
    payment and staff are told (3.11).
+4. The switch to Priority must really reach the buyer: a pop-up they must answer (3.10).
 
 Paper's updated contract also landed on this branch (commit `3856f5d`, merged in
 `384626a`). It adds a catalog, a dry run and the store's SKU spelling, and the builder now
@@ -114,15 +116,14 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   military address is not refused here.** It goes by USPS Priority instead (3.10).
 - The price of each piñata comes from **the same price source** as the one-recipient
   checkout: the two share one file of rules (`src/lib/order-core.ts`), so they cannot drift.
-- **The buyer's phone number: asked only while Paper needs it.** FedEx will not make a label
-  without a phone number, and the address form has had no phone field since November.
-  Paper can put a number of its own on such a label (Settings → Buying labels), and the
-  owner prefers that. So the cart reads Paper's catalog: while Paper has its own number
-  (`fedexNeedsRecipientPhone: false`), **the phone box is not shown** and no buyer number
-  goes on any label. While Paper has none, or its catalog can't be read, the box is shown
-  when any piñata goes by FedEx, and the buyer's number goes on each FedEx label (FedEx then
-  contacts the buyer, not the recipient). A recipient's own number, when there is one,
-  always goes first.
+- **Nobody is asked for a phone number** (the owner's decision). FedEx will not make a
+  label without one, so the label carries the company number Paper holds (Paper's Settings →
+  Buying labels → "Phone on a FedEx label when the recipient has none"). If Paper's catalog
+  says a FedEx piñata needs the recipient's phone, that number is not set. That is a set-up
+  problem, not the buyer's: FedEx is refused before payment beside each FedEx piñata ("FedEx
+  delivery isn't available just now — choose USPS for this piñata, or try again later."), and
+  the staff alert address gets one email a day saying the number is missing. A phone a saved
+  address already carries still goes on its label.
 - A few things the workshop could not put a label on are stopped on this page with a plain
   sentence: an address line over 100 characters, and a Chonky piñata by USPS (the builder
   does not sell Chonky today, so that one cannot happen yet).
@@ -474,7 +475,15 @@ choose USPS"). Unchanged: this rule is only in the group-order cart.
 
 - In the group-order cart, a FedEx piñata whose address is a PO box, or a military address
   (an APO/FPO/DPO city or a military ZIP), **is not refused**. It switches to USPS Priority
-  Mail by itself, and the buyer sees this beside that recipient before paying:
+  Mail by itself.
+- **A pop-up the buyer must answer.** As soon as such an address is entered (typed, or in a
+  pasted list), and again whenever that address or name changes, a pop-up opens. It names
+  the recipient and their address, gives the notice below, and says the price stays the
+  same. It has two buttons, "OK, ship by USPS Priority" and "Change the address". Esc and a
+  tap outside do nothing. Pay waits while any switch is unconfirmed. The server also refuses
+  a Priority piñata the buyer did not confirm ("Sam's piñata will ship by USPS Priority Mail
+  — confirm that, then pay."), so an old page cannot skip it.
+- The notice also stays beside that recipient:
   "FedEx can't deliver to PO boxes, so this piñata will ship by USPS Priority Mail.
   Priority isn't a guaranteed delivery date." (For a military address it says "military
   addresses".) The shipping line reads "USPS Priority Mail".
@@ -490,15 +499,23 @@ choose USPS"). Unchanged: this rule is only in the group-order cart.
   its shipping free). The title starts with "USPS", which Paper's table matches.
 - The receipt, the confirmation page and the staff page say "USPS Priority Mail" for that
   piñata. The receipt and the confirmation page repeat the notice.
-- **When Paper makes the switch after payment** (an address the cart did not recognise as a
-  box), Paper sends a signed `unit.carrier_changed` notice. The builder checks the
-  signature, ignores the same notice twice (by its `eventId`), records the switch, and
-  emails the buyer once for that recipient, with the same explanation ("FedEx can't
-  deliver to this address, …"). If the email fails, Paper is asked to send the notice
+- The guaranteed-date box is not offered on a piñata that goes by Priority.
+- **When Paper makes the switch itself** (an address the cart did not recognise as a box;
+  Paper's own switch is off by default behind its own setting), Paper says so in its answer
+  to the order (`carrierChanged`) and in a signed `unit.carrier_changed` notice. While
+  Paper's switch is off, Paper refuses such a piñata instead, and the dry run catches that
+  before payment (3.11). The builder checks the notice's signature, ignores the same notice
+  twice (by its `eventId`), records the switch (the confirmation and staff pages then say
+  Priority), and emails the buyer **once per recipient** with the same explanation ("FedEx
+  can't deliver to this address, …"). If the email fails, Paper is asked to send the notice
   again. If no notice ever arrives, the daily check sees Paper's status say USPS and does
-  the same. A notice about a piñata the cart had already switched sends nothing (the buyer
-  was told before paying). A switch to anything other than USPS sends the buyer nothing and
-  emails the staff alert address.
+  the same. No email goes about a piñata being refunded or cancelled. A notice about a
+  piñata the cart had already switched sends nothing (the buyer was told before paying). A
+  switch to anything other than USPS sends the buyer nothing and emails the staff alert
+  address.
+- **If such a piñata had a paid guaranteed date**, staff get an email to refund that fee in
+  Stripe (Priority can't keep it). The builder refunds whole piñatas only, so this is a
+  person's job.
 - Database: four new columns on the piñata table (`carrier_changed_at`, `carrier_mail`,
   `carrier_mail_at`, `carrier_mail_first_at`), in the same migration file.
 
@@ -519,22 +536,27 @@ the night) added two read-only calls. The builder uses both.
 - **Paper's catalog** (`GET /api/intake/catalog`) is read when the cart is priced and when
   the buyer presses Pay, and kept for as long as Paper says (at most five minutes). Two
   things in it are used:
-  - `fedexNeedsRecipientPhone`: whether to ask for the buyer's phone (3.1).
+  - `fedexNeedsRecipientPhone`: `true` means Paper's company number for FedEx labels is not
+    set, so FedEx is refused before payment and staff are told (3.1).
   - `bodies`: the bodies Paper knows. **A body the hub sells that Paper does not list is
     refused before payment.** The cart page shows "This piñata can't be ordered just now —
     remove it or choose another body style." beside it, Pay stays closed, and the staff alert
     address gets one email a day per body ("the hub sells a body Paper doesn't know").
-    Bodies are compared on letters and digits only, as Paper compares them.
-  - If the catalog can't be read, the phone is asked for and the body check is left to the
-    dry run.
+    Bodies are compared on letters and digits only, as Paper compares them. Only piñatas
+    that priced are compared, so a made-up style sent to the price check raises no alert.
+  - If the catalog can't be read, both checks are left to the dry run. A dry-run refusal over
+    a phone reads to the buyer as "FedEx delivery isn't available just now — choose USPS, or
+    try again later. Nothing was charged."
+  - After any dry-run refusal, the kept copy of the catalog is dropped, so the next check
+    asks Paper afresh.
 - **Paper's dry run** (`POST /api/intake/orders?dryRun=1`) is the last step before the
   Stripe page opens. It is sent the order exactly as it will be sent after payment, under
   the cart's real number (`MA-1001`) and piñata refs. Paper runs every check of the real
   call that needs nothing downloaded, and stores nothing.
   - "ok": the payment page opens.
   - Refused: nothing is charged. The buyer sees the same plain sentence as for any other
-    refusal, and staff get an alert (Paper refused something the builder's copy of its
-    rules let through, so the two disagree).
+    refusal, and staff get an alert with the field and status only (Paper refused something
+    the builder's copy of its rules let through, so the two disagree).
   - **No answer, or Paper switched off: nothing is charged.** The buyer is told "We couldn't
     confirm your order with our workshop just now — nothing was charged. Please try again in
     a minute." **This makes Paper's availability a condition of group checkout.** I chose
@@ -714,12 +736,12 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 332 of 332 in 24 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 345 of 345 in 25 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
 | Live services | **None called.** Stripe, Paper, the hub, Shopify and the mailer are fakes in the tests. The database in tests is a real Postgres engine running inside the test process, loaded with the real migration file. |
-| The pages in a real browser, switched on | **Not done by me.** One reviewer drove `/send` in a headless browser against a stand-in server before the fixes. Nobody has clicked through the fixed pages against real services. That is the first part of section 10. |
+| The pages in a real browser, switched on | **Not done by me.** The Priority pop-up is tested through its rules (`tests/multi/client-priority.test.ts`) and the server's refusal, not by clicking it in a browser. One reviewer drove `/send` in a headless browser against a stand-in server before the fixes. Nobody has clicked through the fixed pages against real services. That is the first part of section 10. |
 
 Failures along the way, for honesty: one commit early in the night went in with one source
 check failing, because a filter hid the test command's result. It was fixed in the next
@@ -737,7 +759,7 @@ analytics, alert emails or the buyer's page data; and one test or more for each 
 
 One test builds a request from a real cart (three piñatas, two discount codes, a custom
 design, an add-on, a ZIP+4, a USPS piñata) and checks it against every rule of Paper's
-contract document, then breaks the request 51 different ways and checks that each break is
+contract document, then breaks the request 50 different ways and checks that each break is
 caught at the right field.
 
 What the tests cannot show: that the real Stripe and the real Paper behave as their
@@ -848,7 +870,7 @@ would have refused the paid order.
 
 | # | What Paper's document requires | What the builder did before | Now |
 |---|---|---|---|
-| 44 | A phone number on every FedEx piñata | Sent none (the address form has no phone field) | The cart asks the buyer for one number when anything goes by FedEx. Later: only while Paper has no number of its own (3.11) |
+| 44 | A phone number on every FedEx piñata | Sent none (the address form has no phone field) | The cart asked the buyer for one number. Since the owner's decision of 2026-12-08: nobody is asked; labels carry the company number Paper holds (3.1) |
 | 45 | A SKU with no spaces | Sent the store's SKU, which has a space for two-word bodies ("CUSTOM-PINK UNICORN") | Sent with a hyphen until Paper's updated contract took the space; now the store's own SKU again (3.11) |
 | 46 | A body style that names the same body as the SKU | Sent the builder's own short id ("pink-uni") | Sends the body's name ("pink unicorn") |
 | 47 | Address lines of at most 100 characters | Allowed 120 | Stopped on the cart page |
@@ -944,6 +966,26 @@ That pass found one regression and two dead ends in these very changes. All are 
 Known and left: a once-per-customer code shows as applied on the cart page (which never sends the
 buyer's email) and is refused at Pay if this buyer has used it. Showing the answer earlier would
 mean the cart page reveals whether an email has used a code.
+
+### 8.4a A fourth pass: the Priority switch, Paper's catalog and dry run
+
+A fresh reviewer read the commits from the evening of 2026-12-08 (Priority, catalog, dry
+run). It reviewed them before the owner's last two decisions (no phone; the pop-up), so two
+of its findings were already gone.
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 95 | **Anyone could make the price check send staff emails, with text they chose**: a cart of made-up styles named "Visit evil.example" sent one alert each. A saved cart with a retired style also raised a false "Paper doesn't know this body". | Only piñatas that priced (a body the hub offers today) are compared; the alert names the body only; at most one alert per request. |
+| 96 | A kept copy of Paper's catalog could be out of date after Paper changed its settings; the buyer then met a refusal they could not act on. | Any dry-run refusal drops the kept copy. (The phone half of this is gone: nobody is asked for a phone.) |
+| 97 | **A guaranteed FedEx piñata that Paper moved to Priority after payment kept its paid fee**, and its rows still said "FedEx delivery". | Staff are emailed to refund that fee; the rows say "USPS Priority Mail". |
+| 98 | Two piñatas to the same person, both moved by Paper, sent two identical emails. | One email per recipient (the key is the cart plus the address). |
+| 99 | The Priority email went to buyers of piñatas being refunded, or cancelled in Paper. | Skipped for those. |
+| 100 | The dry-run alert carried Paper's own error text, which could repeat a recipient's details. | Field and status only; the text stays in the server log. |
+| 101 | The guaranteed-date box was still offered on a piñata going by Priority (the fee was not charged, but the buyer thought it was guaranteed). | Not offered on a Priority piñata. |
+| — | The page asked for a phone that the server did not need when every FedEx piñata went by Priority. | Gone with the phone box. |
+
+Not verifiable from here: whether Paper's shipping options table has a row that buys a
+Priority label for a title starting "USPS Priority Mail". Live test 21 covers it.
 
 ### 8.5 Found and not fixed
 
@@ -1128,8 +1170,10 @@ one has passed. Everything up to "Going live" uses **Stripe test mode** and cost
     checkout.
 19. **A two-word body, Paper's catalog and its dry run.** Include a Pink Unicorn in a test
     order. Check Paper files it as `CUSTOM-PINK UNICORN`, body `PINK UNICORN`. With Paper's
-    "Phone on a FedEx label" setting filled in, the cart must not show the phone box and the
-    order must go through. Clear that setting, wait five minutes, and the box must come back.
+    "Phone on a FedEx label" setting filled in, a FedEx order must go through with no phone
+    asked anywhere. Clear that setting and wait five minutes: FedEx piñatas must show "FedEx
+    delivery isn't available just now", and the alert address must get one email. Fill it in
+    again.
     Switch Paper's intake off: pressing Pay must say nothing was charged, and no Stripe page
     may open. Remove a body from Paper's list (or offer one on the hub that Paper lacks): the
     cart must refuse it and the alert address must get one email.
@@ -1138,9 +1182,12 @@ one has passed. Everything up to "Going live" uses **Stripe test mode** and cost
     secret), the staff page must say "CANCELLED in Paper but NOT refunded" and the alert
     address gets an email.
 
-21. **A PO box by FedEx.** In a test order, give one FedEx piñata a PO box address. The
-    cart must show the Priority notice beside it, the price must not change, and Paper must
-    take it as USPS Priority. Then have Paper switch a FedEx piñata by hand (or send its
+21. **A PO box by FedEx.** In a test order, give one FedEx piñata a PO box address. A pop-up
+    must open naming that recipient; Esc and a tap outside must not close it. Press "OK, ship
+    by USPS Priority": the notice must stay beside the recipient, the price must not change,
+    the receipt must carry the notice, and Paper must take it as USPS Priority and buy a
+    Priority label (check its shipping options table has a row for "USPS Priority Mail").
+    Change the address to another PO box: the pop-up must open again. Then have Paper switch a FedEx piñata by hand (or send its
     `unit.carrier_changed` notice): the buyer must get one email for that recipient.
 
 **Going live**
@@ -1202,7 +1249,7 @@ document, so not yet built here):
   refuse it.
 
 **Paper's updated document then landed, and all three are built** (3.11): the store's real
-SKU is sent, the phone is asked for only while Paper has no number of its own, and Paper's
+SKU is sent, nobody is asked for a phone (Paper puts the company number on FedEx labels), and Paper's
 catalog and dry run are checked before the payment page opens.
 
 **One thing the document does not cover yet:** the `unit.carrier_changed` notice for a

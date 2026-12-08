@@ -216,7 +216,7 @@ describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", 
     const mails = f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"));
     expect(mails).toHaveLength(1);
     expect(mails[0].to).toBe("buyer@example.com");
-    expect(mails[0].key).toBe(`ma-carrier-${a.id}`);
+    expect(mails[0].key).toMatch(new RegExp(`^ma-carrier-${cart.id}-[0-9a-f]{24}$`));
     expect(mails[0].mail.subject).toBe("Your piñata for Sam Rivera will ship by USPS Priority Mail");
     // Paper caught something the cart didn't (a street address it knows is a box)
     expect(mails[0].mail.text).toContain(
@@ -265,6 +265,58 @@ describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", 
     expect((await giftsOf(db, cart.id))[0]).toMatchObject({ carrier: "fedex" });
     expect(f.mail.sent.filter((m) => m.to === "buyer@example.com" && m.key.startsWith("ma-carrier-"))).toHaveLength(0);
     expect((await staffCart(db, cart.id))!.log.map((l) => l.action)).toContain("carrier_change_unexpected");
+  });
+
+  it("a paid guaranteed date on a piñata Paper moved: staff are told to refund that fee, and the rows say Priority", async () => {
+    vi.stubEnv("MULTI_ALERT_EMAIL", "owner@example.com");
+    const { cart } = await paidCart();
+    const [a] = await giftsOf(db, cart.id);
+    const rows = [...a.summary.rows, { label: "Guaranteed delivery date", cents: 700 }];
+    await db.query(`update builder_multi_gifts set summary = summary || $2::jsonb where id = $1`, [a.id, JSON.stringify({ rows })]);
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    await handlePaperNotice(db, carrierChanged());
+    const after = (await giftsOf(db, cart.id))[0];
+    expect(after.summary.rows.map((r) => r.label)).toEqual(["Googly piñata", "USPS Priority Mail", "Guaranteed delivery date"]);
+    const alerts = f.mail.sent.filter((m) => m.to === "owner@example.com");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0].mail.subject).toBe("Group order MA-1001: refund a guaranteed-date fee");
+    expect(alerts[0].mail.text).toContain("$7.00");
+  });
+
+  it("two piñatas to the same person, both moved: ONE email for that recipient", async () => {
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b" })],
+      email: "buyer@example.com",
+      clientKey: clientKey(),
+      expectedTotalCents: 4871 * 2,
+      reqHost: HOST,
+      origin: `https://${HOST}`,
+      flow: "v2",
+      previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    await settleCart(db, cart.id);
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    f.paper.unit("MA-1001", "MA-1001-2").carrier = "usps";
+    expect(await handlePaperNotice(db, carrierChanged())).toMatchObject({ status: 200 });
+    expect(await handlePaperNotice(db, carrierChanged({ eventId: "e2", unitRef: "MA-1001-2" }))).toMatchObject({ status: 200 });
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(1);
+    expect((await giftsOf(db, cart.id)).map((g) => [g.carrier, g.carrier_mail])).toEqual([["usps", "sent"], ["usps", "sent"]]);
+  });
+
+  it("no email about a piñata being refunded, or cancelled in Paper", async () => {
+    const { cart } = await paidCart();
+    const [a, b] = await giftsOf(db, cart.id);
+    await db.query(`update builder_multi_gifts set refund_status = 'started' where id = $1`, [a.id]);
+    await db.query(`update builder_multi_gifts set paper_status = 'cancelled' where id = $1`, [b.id]);
+    f.paper.unit("MA-1001", "MA-1001-1").carrier = "usps";
+    f.paper.unit("MA-1001", "MA-1001-2").carrier = "usps";
+    await handlePaperNotice(db, carrierChanged());
+    await handlePaperNotice(db, carrierChanged({ eventId: "e2", unitRef: "MA-1001-2" }));
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-carrier-"))).toHaveLength(0);
   });
 
   it("a notice about a cart that isn't ours is acknowledged and ignored", async () => {

@@ -32,6 +32,7 @@ import {
   fedexLabelNumberMissing,
   fedexNumberAlert,
   fedexUnavailableText,
+  forgetPaperCatalog,
   paperCatalog,
   paperKnowsBody,
 } from "./paper-catalog";
@@ -628,7 +629,7 @@ export async function startMultiCheckout(
     if (catalog) {
       const unknown = priced.find((g) => !paperKnowsBody(catalog, paperSkuFor(g.line.styleId).bodyStyle));
       if (unknown) {
-        await bodyMismatchAlert(unknown.line.styleName, paperSkuFor(unknown.line.styleId).bodyStyle, catalog.bodies);
+        await bodyMismatchAlert(paperSkuFor(unknown.line.styleId).bodyStyle, catalog.bodies);
         return fail(503, "style_unavailable", `The ${unknown.line.styleName} piñata can't be ordered just now — nothing was charged. Remove it, or try again later.`, { quote });
       }
     }
@@ -695,11 +696,14 @@ export async function startMultiCheckout(
     const dry = await paper().dryRun(draftBody);
     if (!dry.ok) {
       console.error(`multi: Paper's dry run said no${dry.field ? ` at ${dry.field}` : ""}: ${dry.error}`);
+      // What the builder holds about Paper may be out of date: ask afresh next time.
+      forgetPaperCatalog();
       if (dry.refused) {
         // Paper refused what the builder's own copy of its rules let through:
         // the two disagree, and a person should know.
         await alertStaff(`ma-paper-dryrun-${centralToday()}-${(dry.field ?? "x").replace(/[^\w.]/g, "")}`.slice(0, 120), "Group orders: Paper refused a cart the builder thought fine", [
-          `Paper's dry run refused a group cart before payment${dry.field ? ` at ${dry.field}` : ""}: ${dry.error}`,
+          // (field and status only: Paper's own wording could repeat a recipient's details)
+          `Paper's dry run refused a group cart before payment (HTTP ${dry.status ?? "?"}${dry.field ? `, at ${dry.field}` : ""}).`,
           "Nothing was charged. The builder's copy of Paper's rules (src/lib/multi/paper-contract.ts) and Paper disagree.",
         ]);
         return fail(400, "not_ready", unitRefusal(dry.field ?? "(body)"), { quote });

@@ -168,6 +168,17 @@ describe("a body the hub sells that Paper doesn't know", () => {
     expect(alerts()[0].mail.text).toContain("Paper knows: STANDARD, PINK UNICORN.");
   });
 
+  it("a made-up style sent to the price check raises no staff alert (only bodies the hub offers are compared)", async () => {
+    f.paper.bodies = ["STANDARD"];
+    const w = await loadWorld(HOST, null);
+    if ("error" in w) throw new Error(w.error);
+    const made = [0, 1, 2].map((i) => gift({ id: `x${i}`, styleId: `nope${i}`, styleName: `Visit evil.example ${i}` }));
+    const { quote } = await quoteCart(made, w, null);
+    await paperCartProblems(quote, made, false);
+    expect(alerts()).toHaveLength(0);
+    expect(quote.gifts.every((g) => g.problems.some((p) => p.code === "style_unavailable"))).toBe(true);
+  });
+
   it("bodies are compared on letters and digits only (Pink Unicorn = PINK-UNICORN)", async () => {
     f.paper.bodies = ["GOOGLY", "PINK-UNICORN"];
     const r = await start({ gifts: [gift({ id: "a" }), gift({ id: "b", styleId: "pink-uni", styleName: "Pink Uni", address: ADDRESS_B })], expectedTotalCents: 1 });
@@ -208,6 +219,13 @@ describe("Paper's dry run, just before the payment page", () => {
     expect(f.stripe.sessions.size).toBe(0);
     expect(alerts()).toHaveLength(1);
     expect(alerts()[0].mail.text).toContain("units[1].recipient.zip");
+    // field and status only: Paper's own words could repeat a recipient's details
+    expect(alerts()[0].mail.text).not.toContain("A ZIP is five digits");
+    // and what the builder held about Paper is asked afresh
+    const before = f.paper.catalogCalls;
+    f.paper.dryRunMode = "ok";
+    expect((await start()).ok).toBe(true);
+    expect(f.paper.catalogCalls).toBe(before + 1);
   });
 });
 

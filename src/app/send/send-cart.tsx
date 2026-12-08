@@ -909,7 +909,8 @@ export default function SendCart(p: Props) {
                           {editDateProblem}
                         </p>
                       )}
-                      {p.guaranteeCents && editing.carrier === "fedex" ? (
+                      {/* (not offered when it goes by Priority: Priority has no guaranteed date) */}
+                      {p.guaranteeCents && editing.carrier === "fedex" && !priorityNote(editing) ? (
                         <label className={s.check}>
                           <input
                             type="checkbox"

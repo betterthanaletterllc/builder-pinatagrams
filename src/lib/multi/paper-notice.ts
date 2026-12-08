@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { alertStaff, staffUrl } from "./alert";
 import { KEY_MEMORY_MS } from "./settle";
 import type { Db } from "./db";
@@ -155,6 +156,14 @@ async function notePaperStatus(db: Db, cart: CartRow, gift: GiftRow, status: str
  */
 /* --- Paper moved a FedEx piñata to USPS Priority ------------------------------ */
 
+/** One recipient's address, as a short fingerprint (an email key; never shown). */
+const RECIPIENT_FIELDS = ["name", "address1", "address2", "city", "province", "zip"] as const;
+const recipientKey = (g: GiftRow) =>
+  createHash("sha256")
+    .update(JSON.stringify(RECIPIENT_FIELDS.map((k) => String(g.recipient[k] ?? "").trim().toLowerCase())))
+    .digest("hex")
+    .slice(0, 24);
+
 /**
  * The owner's rule (2026-12-08): FedEx can't reach a PO box or a military
  * address, so Paper ships such a piñata by USPS Priority Mail and says so
@@ -169,24 +178,43 @@ export async function noteCarrierChange(db: Db, cart: CartRow, gift: GiftRow): P
   if (gift.carrier === "fedex") {
     const a = gift.recipient;
     const why = fedexCannotDeliver({ ...a, state: a.province }) ?? "other";
+    // What the buyer sees from now on: Priority, not "FedEx delivery".
+    const rows = (gift.summary.rows ?? []).map((x) => (x.label === "FedEx delivery" ? { ...x, label: PRIORITY_LABEL } : x));
+    const guaranteeCents = rows.find((x) => x.label === "Guaranteed delivery date")?.cents ?? 0;
     const switched = await db.query<GiftRow>(
       `update builder_multi_gifts
           set carrier = 'usps', carrier_changed_at = $2, updated_at = $2,
               summary = summary || $3::jsonb
         where id = $1 and carrier = 'fedex'
         returning *`,
-      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why) })],
+      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why), rows })],
     );
     if (switched.rows[0]) {
       row = switched.rows[0];
       await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "paper", action: "carrier_changed", detail: { to: "usps", why } });
+      // A paid guaranteed date can't be kept by Priority: a person decides
+      // the refund of that fee (the builder refunds whole piñatas only).
+      if (guaranteeCents > 0) {
+        await alertStaff(`ma-carrier-guarantee-${gift.id}`, `Group order ${cart.ref}: refund a guaranteed-date fee`, [
+          `Paper moved piñata ${gift.ref} from FedEx to USPS Priority (FedEx can't reach its address). The buyer paid $${(guaranteeCents / 100).toFixed(2)} for a guaranteed date, which Priority can't keep.`,
+          `Refund that amount in Stripe: ${staffUrl(cart.host, cart.id)}`,
+        ]);
+      }
     } else {
       row = (await giftsOf(db, cart.id)).find((g) => g.id === gift.id) ?? gift;
     }
   }
   // Told before payment (the cart switched it) or told already: nothing to send.
   if (!row.carrier_changed_at || row.carrier_mail === "sent") return true;
-  if (row.order_status === "canceled" || row.refund_status === "refunded") return true;
+  // Nothing to say about a piñata that is being refunded or was cancelled.
+  if (row.order_status === "canceled" || row.refund_status !== "none" || row.paper_status === "cancelled") return true;
+  // One email per RECIPIENT: two piñatas to the same address that Paper
+  // both moved are one explanation (same key, and skipped once one went).
+  const same = (await giftsOf(db, cart.id)).filter((g) => g.id !== row.id && recipientKey(g) === recipientKey(row));
+  if (same.some((g) => g.carrier_mail === "sent" && g.carrier_changed_at)) {
+    await db.query(`update builder_multi_gifts set carrier_mail = 'sent', carrier_mail_at = $2 where id = $1`, [row.id, nowIso()]);
+    return true;
+  }
   const now = nowIso();
   // Same rule as every other email: one key, and only within the mailer's
   // memory. Past that, a person is told and the builder stops trying
@@ -217,7 +245,7 @@ export async function noteCarrierChange(db: Db, cart: CartRow, gift: GiftRow): P
   const mine = claim.rows[0];
   if (!mine) return false;
   try {
-    await mail().send(cart.buyer_email, carrierChangedEmail(cart, mine), `ma-carrier-${mine.id}`);
+    await mail().send(cart.buyer_email, carrierChangedEmail(cart, mine), `ma-carrier-${cart.id}-${recipientKey(mine)}`.slice(0, 200));
     await db.query(`update builder_multi_gifts set carrier_mail = 'sent', carrier_mail_at = $2 where id = $1`, [mine.id, nowIso()]);
     await logEvent(db, { cartId: cart.id, giftId: mine.id, actor: "system", action: "carrier_email_sent" });
     return true;

@@ -61,10 +61,10 @@ export async function fedexNumberAlert(): Promise<void> {
 }
 
 /** The hub sells a body Paper doesn't know: tell staff (once a day per body). */
-export async function bodyMismatchAlert(styleName: string, bodyStyle: string, paperBodies: string[]): Promise<void> {
+export async function bodyMismatchAlert(bodyStyle: string, paperBodies: string[]): Promise<void> {
   const day = new Date().toISOString().slice(0, 10);
   await alertStaff(`ma-paper-body-${bodyKey(bodyStyle)}-${day}`.slice(0, 120), "Group orders: the hub sells a body Paper doesn't know", [
-    `A buyer chose a ${styleName} piñata (body "${bodyStyle}"). The hub's catalog offers it, but Paper's catalog doesn't list it.`,
+    `A buyer chose a piñata with the body "${bodyStyle}". The hub's catalog offers it, but Paper's catalog doesn't list it.`,
     `Paper knows: ${paperBodies.join(", ").slice(0, 500)}.`,
     "Nothing was charged; the buyer was asked to remove it. Add the body in Paper (Settings), or take it off the hub, so the two agree.",
   ]);
@@ -81,7 +81,12 @@ export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], us
   if (!cat) return;
   const noFedex = fedexLabelNumberMissing(cat);
   let alerted = false;
+  let bodyAlerted = false;
   for (const g of quote.gifts) {
+    // Only piñatas that priced: their body is one the hub offers today, so
+    // nothing a visitor makes up reaches a staff alert (and a saved cart
+    // with a retired style is that piñata's own problem, not a mismatch).
+    if (g.problems.length > 0) continue;
     const input = gifts.find((x) => x?.id === g.id);
     if (!input || typeof input.styleId !== "string") continue;
     const add = (code: string, message: string) => {
@@ -95,7 +100,9 @@ export async function paperCartProblems(quote: CartQuote, gifts: GiftInput[], us
     const { bodyStyle } = paperSkuFor(input.styleId);
     if (!paperKnowsBody(cat, bodyStyle)) {
       add("style_unavailable", "This piñata can't be ordered just now — remove it or choose another body style.");
-      await bodyMismatchAlert(String(input.styleName ?? input.styleId), bodyStyle, cat.bodies);
+      // one alert per request at most (each body's is once a day anyway)
+      if (!bodyAlerted) await bodyMismatchAlert(bodyStyle, cat.bodies);
+      bodyAlerted = true;
     }
     // (a piñata already switched to Priority travels USPS: g.carrier)
     if (noFedex && g.carrier === "fedex") {
