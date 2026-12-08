@@ -52,6 +52,15 @@ What I did about it:
    lacked). I merged it (`git merge`, no force-push, no rebase). That is the merge commit
    `7f76eb0` in the history.
 
+**And then Paper's real contract arrived.** Late in the run the Paper side finished its half
+and put its contract in this repository: `docs/overnight/intake-orders.md`. Until then I had
+only a one-paragraph sketch to build against. The real document differed in ways that would
+have made Paper refuse paid orders (a phone number is required on every FedEx label; SKUs
+may not contain spaces; address lines are limited to 100 characters; design files are
+checked as Paper takes the order; a label bought early is "labelled", not "shipped"). I
+brought the builder in line with it. Section 8.3 lists what changed. Everything below
+describes the code as it is now.
+
 ## 3. What was built, feature by feature
 
 For each feature: what the app does **today**, what it does **after merge with the switch
@@ -84,6 +93,13 @@ page `/send` answers "not found" (a real 404, the same response as any unknown a
   through the same server rules.
 - The price of each piñata comes from **the same price source** as the one-recipient
   checkout: the two share one file of rules (`src/lib/order-core.ts`), so they cannot drift.
+- **The buyer's phone number** is asked for once, next to their email, when any piñata goes
+  by FedEx. FedEx will not make a label without a phone number, and the address form has
+  had no phone field since November. The buyer's number goes on every FedEx label. So if
+  FedEx has a delivery problem, it contacts the buyer, not the recipient.
+- A few things the workshop could not put a label on are stopped on this page with a plain
+  sentence: an address line over 100 characters, FedEx to a military address ("choose
+  USPS"), FedEx to a PO box (as today), and a Chonky piñata by USPS.
 - Limit: **20 piñatas** per order. Larger orders are pointed to the corporate page.
 - One piñata per recipient card. Two piñatas for the same person are two cards.
 
@@ -244,9 +260,14 @@ any number of group orders. Until that changes:
 
 **Switch on (several-recipient carts only).** No Shopify order is made. The paid cart is
 sent to Paper Next as **one order** in the channel `builder-multi`, with **one unit per
-piñata**, by `POST /api/intake/orders`, exactly as the handoff file describes it. The cart's
+piñata**, by `POST /api/intake/orders`, as `docs/overnight/intake-orders.md` describes it. The cart's
 reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
 
+- **A cart Paper would refuse is never charged.** Paper refuses a whole cart on the first
+  thing it will not take, and by then the buyer has paid. So Paper's rules are written out
+  in the builder as well (`src/lib/multi/paper-contract.ts`, every rule of the contract
+  document), and each piñata is checked against them, exactly as it will be sent, **before**
+  the payment page is opened.
 - **What is sent was fixed at the moment of payment.** Each piñata's unit (design file,
   message, recipient, date, carrier, price, delivery, tax, discount) is saved when the buyer
   presses Pay. If Paper is reached days later, after prices or the catalog changed, it still
@@ -269,10 +290,12 @@ reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
   afterwards. If Paper cannot cancel it, staff are told.
 - **The buyer already has the receipt** in all of these cases. The receipt does not wait for
   Paper.
-- **Design files.** Paper takes each front design with a fingerprint (sha256) of the file.
-  Designs made in the editor already have one. Library designs did not, so the builder
-  downloads the print file once from the store's CDN, fingerprints it, and remembers it. If a
-  design cannot be fingerprinted, no payment is taken.
+- **Design files.** Paper copies each design file into its own storage as it takes the
+  order, and refuses the cart if a file is missing, not a picture, over 12 MB, or (for
+  designs made in the editor) not the file that was saved with the design. So before
+  payment the builder fetches each file itself, once, checks the same things, and works out
+  its fingerprint from the file. If a file fails, no payment is taken, and the buyer is told
+  what to do (for an editor design: save it again).
 
 ### 3.6 The buyer's confirmation page and emails
 
@@ -289,6 +312,10 @@ builder sends everything, through Resend:
   tracking link once it ships. The same link is in the receipt.
 - **One receipt email** for the whole cart, sent as soon as the payment is recorded.
 - **One "shipped" email per piñata**, with tracking, when Paper says that unit shipped.
+  Paper may buy a label a day or two ahead; that is "labelled", not "shipped", and the buyer
+  is not told until Paper counts it shipped (the label is bought and its ship day has come).
+  A piñata that a person in Paper marks shipped without a tracking number still gets its
+  email, without a tracking line.
   Paper's message is signed and the signature is checked. Paper only announces a label being
   bought, never one being cancelled, so the message is treated as a hint: the builder asks
   Paper what that unit's tracking is **now**, and that is what the buyer is told. No label
@@ -481,8 +508,8 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `STRIPE_SECRET_KEY` | required | Stripe secret key |
 | `STRIPE_WEBHOOK_SECRET` | required | Signing secret of the Stripe webhook endpoint |
 | `PAPER_INTAKE_URL` | required | Paper Next's address (no path) |
-| `PAPER_INTAKE_SECRET` | required | The token Paper accepts on its intake (Paper calls it `PAPER_INTAKE_ORDERS_TOKEN`) |
-| `PAPER_NOTIFY_SECRET` | required | The different secret Paper signs "shipped" messages with |
+| `PAPER_INTAKE_SECRET` | required | The token Paper accepts on its intake. Must equal Paper's `PAPER_INTAKE_ORDERS_TOKEN`. At least 32 characters. |
+| `PAPER_NOTIFY_SECRET` | required | A different secret, which Paper signs "shipped" messages with. Must equal Paper's `PAPER_NOTIFY_SECRET_BUILDER_MULTI`. At least 32 characters. |
 | `RESEND_API_KEY` | required | Resend key, for the buyer's emails |
 | `MULTI_RECEIPT_FROM` | required | The "from" address, on a domain verified in Resend |
 | `MULTI_STAFF_KEY` | required for the staff page | Shared passphrase, 12 characters or more |
@@ -521,9 +548,11 @@ shipped and refundable. To switch everything off, remove those two settings as w
      Stripe's payment-method settings. The code copes with them (it waits, then flags the
      order for staff), but a piñata ordered for Friday and paid for the following Wednesday
      helps nobody.
-3. **Paper Next**: the `builder-multi` channel must exist, with its intake token, and with
-   its notify address set to `https://builder.pinatagrams.com/api/webhooks/paper` and a
-   notify secret.
+3. **Paper Next**, set up as the last section of `docs/overnight/intake-orders.md` says: its
+   migration applied, the two secrets set on both sides, the builder's notify address
+   (`https://builder.pinatagrams.com/api/webhooks/paper`) saved in Paper's Settings → Orders
+   from other apps, and that feature switched on in Paper. Buying real labels must also be
+   allowed in Paper, or a person makes each label by hand.
 4. **Resend account** with a verified sending domain.
 5. **A scheduled job**: `vercel.json` gains one entry that calls
    `/api/cron/multi-sweep` once a day (10:15 UTC). With the switch off and nothing
@@ -539,7 +568,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 243 of 243 in 18 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 258 of 258 in 19 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -560,9 +589,14 @@ same bytes; refunds stopping part-way at every step and resuming; two refunds at
 builder would send to Paper, checked against the contract; private data not appearing in
 analytics, alert emails or the buyer's page data; and one test or more for each fix in 8.1.
 
+One test builds a request from a real cart (three piñatas, two discount codes, a custom
+design, an add-on, a ZIP+4, a USPS piñata) and checks it against every rule of Paper's
+contract document, then breaks the request 44 different ways and checks that each break is
+caught at the right field.
+
 What the tests cannot show: that the real Stripe and the real Paper behave as their
-documents say. The fake Paper was written by the same hand as the code that talks to it, so
-it shares any misreading of the contract. That is what section 10 is for.
+documents say. The stand-in Paper applies the builder's own reading of Paper's document, so
+it shares any misreading. That is what section 10 is for.
 
 ## 8. The review pass
 
@@ -660,6 +694,29 @@ wrong:
 | 42 | The staff page said "cancelled in Paper" for a piñata Paper had refused to cancel, and nothing recorded that a refunded piñata would still ship. | The staff page says exactly which it is: cancelled in Paper, never sent, or "NOT cancelled: it will still arrive". It is also in the log and in the refund's confirmation message. |
 | 43 | The staff list showed the newest 60 orders, so an old stuck order could fall off it; the sweep's daily batch could be filled by orders that can never finish. | Every unfinished paid order is always listed. The sweep takes orders in turn, the one checked longest ago first. |
 
+### 8.3 After the review: Paper's real contract
+
+`docs/overnight/intake-orders.md` arrived after the review pass. Checking the builder against
+it, rule by rule, found these differences. All are fixed and tested. Without them, Paper
+would have refused the paid order.
+
+| # | What Paper's document requires | What the builder did before | Now |
+|---|---|---|---|
+| 44 | A phone number on every FedEx piñata | Sent none (the address form has no phone field) | The cart asks the buyer for one number; no payment without it when anything goes by FedEx |
+| 45 | A SKU with no spaces | Sent the store's SKU, which has a space for two-word bodies ("CUSTOM-PINK UNICORN") | Sent with a hyphen; see the open question in section 11 |
+| 46 | A body style that names the same body as the SKU | Sent the builder's own short id ("pink-uni") | Sends the body's name ("pink unicorn") |
+| 47 | Address lines of at most 100 characters | Allowed 120 | Stopped on the cart page |
+| 48 | No FedEx to a military address; no Chonky by USPS | Not checked | Stopped on the cart page |
+| 49 | ZIP+4 written `12345-6789` | Could send nine digits run together | Sent with the hyphen |
+| 50 | One discount code field, 80 characters at most | Two long codes joined could exceed it | Cut to 80 |
+| 51 | Design files: a real picture, 12 MB at most; an editor design must match its saved fingerprint, or the cart is refused | Trusted the fingerprint the browser sent; allowed 25 MB | Every file is fetched, checked and fingerprinted before payment |
+| 52 | "Shipped" means the label is bought **and** the ship day has come; a label bought early is only "labelled" | Treated any tracking number as shipped, so the daily catch-up could have emailed "has shipped" a day or two early | Only Paper's "shipped" counts |
+| 53 | A piñata can be marked shipped with no tracking number | No email was sent without one | The email is sent without a tracking line |
+| 54 | Both secrets at least 32 characters | Any length accepted | Shorter ones count as "not set up" |
+
+The same check now runs before every payment, so a future difference of this kind stops a
+checkout with a message instead of stranding a paid order.
+
 ### 8.2 Found and not fixed
 
 Each of these is a real limit. None can charge a buyer wrongly.
@@ -667,6 +724,9 @@ Each of these is a real limit. None can charge a buyer wrongly.
 1. **A cart Paper keeps refusing has no repair screen.** The builder cannot edit a paid
    piñata. If Paper refuses an order, either the cause is fixed (in Paper, or in this code)
    and staff press "Try again", or the piñatas are refunded. Staff are alerted at once.
+   Since section 8.3 this should be rare: what Paper would refuse is refused before payment.
+   What can still be refused afterwards is what only Paper knows: a body style it has never
+   seen, or a reference it already holds.
 2. **A refund that cannot finish cannot be abandoned from the staff page.** If Stripe
    permanently refuses a refund, the piñata stays "refund not finished" and the order stays
    on the attention list. It has to be settled in Stripe's dashboard.
@@ -705,11 +765,12 @@ Each of these is a real limit. None can charge a buyer wrongly.
 ## 9. What was not built, or not finished, and why
 
 1. **Nothing has been tried against the real Stripe or the real Paper Next.** I was not
-   allowed to call live services, and the Paper side was being written at the same time. The
-   Stripe requests were checked field by field against Stripe's published specification
-   (a copy of the relevant part is in `tests/fixtures/stripe-request-params.json`), and the
-   Paper requests against the contract in the handoff file. That is not the same as a real
-   call. Expect at least one small mismatch on first contact with Paper.
+   allowed to call live services. The Stripe requests were checked field by field against
+   Stripe's published specification (a copy of the relevant part is in
+   `tests/fixtures/stripe-request-params.json`), and the Paper requests against every rule
+   of Paper's contract document. That is not the same as a real call. Expect at least one
+   small mismatch on first contact with Paper; question 1 of section 11 is my best guess at
+   where.
 2. **Address lists are read simply.** Paste and file upload both work, but the reader only
    understands one address per line (or one per spreadsheet row). It does not understand
    "Last, First" names, and it does not accept Excel files, only CSV or text.
@@ -733,10 +794,13 @@ Each of these is a real limit. None can charge a buyer wrongly.
     understood it from the existing jobs). Faster recovery relies on Stripe repeating its
     message and on the buyer's page. If the plan allows hourly jobs, change one line in
     `vercel.json`.
-12. **Editing a paid order.** There is no screen to change a paid piñata (address, message,
+12. **"Held" at Paper is not shown on the builder's staff page.** If Paper could not copy a
+    design file when it took the order, it holds that piñata and flags it on Paper's own
+    Home page. The builder shows it as "Paper has it".
+13. **Editing a paid order.** There is no screen to change a paid piñata (address, message,
     date). See 8.2, point 1.
-13. **Per-person staff sign-in.** One shared key (8.2, point 7).
-14. **The leftovers listed in 8.2** are known and not fixed.
+14. **Per-person staff sign-in.** One shared key (8.2, point 7).
+15. **The leftovers listed in 8.2** are known and not fixed.
 
 ## 10. Before you turn this on
 
@@ -757,11 +821,12 @@ Do these in order. Everything up to "Going live" uses **Stripe test mode** and c
    to Stripe. The first real call (the "Price and tax" step) is the test. If Stripe answers that the
    version is unknown, set `STRIPE_API_VERSION` to the account's current version and repeat
    the happy path.
-4. **Paper Next (a test or staging copy):** create the `builder-multi` channel, set
-   `PAPER_INTAKE_URL`, `PAPER_INTAKE_SECRET`, `PAPER_NOTIFY_SECRET` on the preview
-   deployment, and give Paper the notify address of that deployment. **The Paper side had
-   not been built when this code was written. The "Pay" step below is the first time the
-   two meet.** Read section 11 with whoever built it before then.
+4. **Paper Next (a test or staging copy):** set it up as the last section of
+   `docs/overnight/intake-orders.md` says, set `PAPER_INTAKE_URL`, `PAPER_INTAKE_SECRET` and
+   `PAPER_NOTIFY_SECRET` on the preview deployment, and give Paper the notify address of
+   that deployment. **The two sides were built separately and have never talked. The "Pay"
+   step below is the first time they meet.** Read section 11 with whoever built Paper's side
+   before then.
 5. **Keep the test site apart from the real one.** A test payment on a preview site IS sent
    to whichever Paper that site points at, and would be made. Point the preview site at a
    test copy of Paper. If it must share the real Paper or the real Stripe account, set
@@ -838,81 +903,62 @@ Do these in order. Everything up to "Going live" uses **Stripe test mode** and c
     watch it through to delivery, and refund one of the two.
 21. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
     matters, and that email is how you hear about it without opening the staff page.
-24. **Ask whoever runs Paper when it downloads the design files.** The builder deletes
-    custom designs' files 90 days after they are made (the existing clean-up job assumes
-    Paper has copied them by then). A group order can be placed months ahead.
-    If Paper fetches the file only when it prints, a far-ahead custom design could be gone.
+24. **Order one two-word body** (for example a Pink Unicorn) in the first test order. See
+    question 1 of section 11: it is the one place where the builder had to bend the store's
+    own SKU to fit Paper's rule, and only the real Paper can say whether it reads it right.
+25. **In Paper, look for piñatas marked "held".** Paper takes an order even when it cannot
+    copy a design file at that moment, and holds that piñata until it can. The builder's
+    staff page does not show "held" (section 9).
 
 ## 11. Questions for whoever builds the Paper side
 
-The builder was written against the contract text in `docs/overnight/HANDOFF.md` plus a few
-details relayed by the planning session. Where the contract was silent I had to choose.
-Each choice below should be confirmed or corrected before the first real order.
+Paper's contract (`docs/overnight/intake-orders.md`) answered most of what I had to guess
+earlier in the night. What it settled, as the builder now does it:
 
-1. **`reference`** is `MA-<number>` (from 1001). **`unitRef`** is `MA-<number>-<position>`,
-   for example `MA-1001-3`. Both fit the 3–24 character rule up to very large numbers.
-2. **`Idempotency-Key`** is the builder's internal cart id (`mc_…`), not the reference.
-3. **`placedAt`** is the moment the payment was recorded, in UTC.
-4. **`buyer.name`** is the name on the card as Stripe reports it. If Stripe gives none, the
-   buyer's email is sent as the name, because the contract requires a name.
-5. **`discount.code`** holds both codes joined by a comma when two were used
-   (`"SAVE10,FREESHIP"`). `discount.cents` is the sum of the units' `discountCents`.
-6. **`priceCents`** is the piñata **with its add-ons and design upcharge, before discount**.
-   `shippingCents` is delivery before discount (including a guaranteed-date fee if any).
-   `taxCents` is the tax charged. `discountCents` is that unit's share of the discount.
-   So `priceCents + shippingCents + taxCents − discountCents` is what the buyer paid for the
-   unit, and the units add up to `payment.paidCents`.
-7. **`sku`** is the same SKU a Shopify line carries today (`CUSTOM-GOOGLY`, …).
-   **`bodyStyle`** is the builder's style id (`googly`, `pink-uni`, …).
-8. **`fillings`** is a one-item list with the filling's name as shown to the buyer
-   (`["Candy"]`). **`addOns`** is a list of add-on names as shown to the buyer
-   (`["Double Candy"]`), not SKUs.
-9. **`art.hash`** is the sha256 of the front print file. For library designs the builder
-   computes it from the file at `art.frontUrl`. `insideUrl` is never sent.
-10. **`message`** can be an empty string (a piñata with no message).
-11. **`shippingTitle`** is the same title a Shopify order's shipping line carries today
-    (for example "Guaranteed delivery on your selected dates", or the USPS wording), with
-    "— free shipping" added when a code made delivery free.
-12. **`recipient.country`** is always `"US"`. `company` is never sent (the cart has no
-    company field). `phone` and `address2` are left out when empty, not sent as empty text.
-13. **Things a Shopify order line carries today that the contract has no place for**, and so
-    are **not sent**: the library design code, the link to an editable design file, the
-    "guaranteed date" flag as its own field, the USPS arrival window, the storefront and
-    A/B variant, and analytics ids. If the workshop needs any of them, the contract needs a
-    field.
-14. **A refused order** is any 4xx answer except 408 and 429. Those two, any 5xx, and no
-    answer are treated as "Paper is down, try again".
-15. **Cancelling a unit** that was refunded before the order reached Paper: the builder
-    still sends the full order (the body must not change between tries), then cancels that
-    unit straight away.
-16. **"Shipped" messages.** The builder answers 200 when it has dealt with the message
-    (including "this is not one of mine" and "this tracking number is out of date") and 500
-    when Paper should send it again (could not confirm with Paper, or the buyer's email could
-    not be sent yet). It expects `GET /api/intake/orders/{reference}` to return either
-    `{ "units": [...] }` or a bare list.
-    Settled with the Paper side late in the night: a "shipped" message carries back exactly
-    the `reference` and `unitRef` the builder sent, plus Paper's own `paperOrderNumber` and
-    `paperUnitNumber`. The builder matches on the first two exactly and ignores the extras.
-17. **A voided label** is not announced. If a label is voided **after** the buyer was
-    emailed, the buyer is not told, and the old tracking link stays on their confirmation
-    page until a new "shipped" message replaces it.
-18. **Ids in answers.** The builder accepts `orderId` and `paperUnitId` as text or as a
-    number, and a tracking number likewise. A missing `shipDay` is stored as "not known".
-19. **Is cancelling a unit twice safe?** The builder may ask twice (a retry). If the second
-    answer is 409, staff are told "already labelled or shipped", which would be wrong for a
-    unit that was in fact cancelled. It should answer 200 again.
-20. **Does a refused order use up its key or its reference?** If a body is refused and the
-    builder later sends a corrected one under the same key, will Paper take it?
-21. **Is `unit.shipped` sent when the label is bought or when the carrier has the box?** The
-    buyer's email says "has shipped".
-22. **When does Paper download the design file** (at intake, or at print time)? See the last
-    point of section 10.
-23. **Does Paper check that the requested date is possible** and refuse or reschedule? The
-    builder does not compare the returned ship day with the promised date.
-24. **One slow answer must not block the rest.** If the builder answers 500 to one
-    "shipped" message, does Paper keep delivering the others?
-25. **There is no way to tell Paper "this unit was refunded but ships anyway"**, and no test
-    flag on an order.
+- The order's `reference` is `MA-<number>` (from 1001); each piñata's `unitRef` is
+  `MA-<number>-<position>`. The `Idempotency-Key` is the builder's internal cart id.
+- `placedAt` is the moment the payment was recorded. `buyer.name` is the name on the card as
+  Stripe reports it, or the buyer's email if Stripe gives none.
+- `priceCents` is the piñata with its add-ons and design upcharge, before discount.
+  `shippingCents` is delivery before discount. `discountCents` is that piñata's share of the
+  discount. Paper stores these for the record and does not add them up.
+- `fillings` is a one-item list with the filling's name; `addOns` is a list of add-on names.
+- Paper copies design files as it takes the order, so the builder's 90-day clean-up of
+  custom design files is not a risk.
+- Paper does not refuse a date it cannot meet; it ships on the first day it can. The builder
+  offers only dates its own calendar allows.
+- Cancelling a piñata twice is safe. After a refusal, a corrected order may be sent again
+  under the same key.
+
+**Three things still need a yes from the Paper side.** I have sent them to the session
+coordinating this work.
+
+1. **SKUs with a space.** The store's SKUs for two-word bodies contain a space
+   (`CUSTOM-PINK UNICORN`). Paper's rule for `sku` does not allow a space. The builder sends
+   a hyphen instead (`CUSTOM-PINK-UNICORN`) with `bodyStyle` "pink unicorn", relying on
+   Paper's "compared ignoring case and punctuation". **If Paper does not read that as the
+   Pink Unicorn it knows from Shopify orders, every two-word body in a group order will be
+   refused after payment.** One-word bodies are not affected.
+2. **Whose phone goes on a FedEx label.** The builder sends the buyer's. Paper may want the
+   recipient's, which the cart does not collect.
+3. **Which body styles Paper knows.** Paper refuses a body it has never seen. The builder
+   cannot check that before payment. A list it could read would close the gap.
+
+**Smaller things to know.**
+
+4. Not sent, because the contract has no place for them: the library design code, the link
+   to an editable design file, the "guaranteed date" flag as its own field (it is in the
+   shipping title), the USPS arrival window, the storefront and A/B variant, analytics ids,
+   a company name, and an inside image.
+5. **FedEx on Saturdays.** Paper says it does not ask FedEx whether it delivers on a
+   Saturday at that address for these orders (it does for Shopify orders). The builder
+   offers the same dates as the normal checkout.
+6. **A voided label after the buyer was emailed** is not announced by Paper, and the builder
+   only notices at its daily check. If no new label follows, the buyer is not told.
+7. **There is no way to tell Paper "this piñata was refunded but ships anyway"**, and no
+   test flag on an order.
+8. **The builder answers Paper's "shipped" message** with 200 when it has dealt with it and
+   500 when Paper should send it again (it could not confirm the shipment with Paper).
 
 ## 12. Where things are
 
