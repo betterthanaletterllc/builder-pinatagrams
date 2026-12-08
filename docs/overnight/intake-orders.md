@@ -100,14 +100,14 @@ spaces.
 | `channel` | string | **Required.** `"builder-multi"`. Must be a channel Paper lists as allowed to send orders (a row of data in Paper, not code). |
 | `reference` | string | **Required.** 3–24 characters, `A–Z a–z 0–9 -`, starting and ending with a letter or digit, no spaces. **Not starting with `B-` or `S-`** in any case (`B-1001`, `b-AB-7`, `S-X`: Paper's own number series). **Not digits only with four or more digits** (`201900`: shaped like a Shopify order number, which a later Shopify order could take; `123` is fine). Unique among **all** orders in Paper, ignoring case. It becomes the order's number, exactly as sent. |
 | `placedAt` | string | **Required.** ISO time **with its zone** (`2026-12-08T15:04:05Z`). Not more than 10 minutes in the future. It is the "order time" of the ship-day rule (6 am Central cut-off) — unless it is **more than 6 hours before Paper receives the call**: then the order time is the moment Paper receives it, as a Shopify order is dated from when Paper sees it. Stored as sent, for the record. |
-| `buyer.name` | string | **Required.** 1–120. Shown to staff as the order's client. |
+| `buyer.name` | string | **Required.** 1–120. Kept with the payment, for the owner and admins only (see "Money and personal data"). |
 | `buyer.email` | string | **Required.** An email, ≤ 254. Owner and admins only. |
 | `buyer.phone` | string | Optional, ≤ 32; the same characters as `recipient.phone` (an extension may follow). No digit count. Owner and admins only; never put on a label. |
 | `payment.provider` | string | **Required.** `"stripe"`. |
 | `payment.paymentIntentId` | string | **Required.** 1–120, letters, digits, `_` `-`. |
 | `payment.paidCents` | integer | **Required.** 0 – 100,000,000. |
 | `payment.currency` | string | **Required.** `"usd"`. |
-| `discount` | object or `null` | **Required** (send `null` when there is none). `{ "code": string 1–80, "cents": integer ≥ 0 }`. |
+| `discount` | object or `null` | **Required** (send `null` when there is none). `{ "code": string 1–80, "cents": integer 0 – 100,000,000 }`. |
 | `units` | array | **Required.** 1 to **200** piñatas. |
 
 Each entry of `units`:
@@ -116,23 +116,23 @@ Each entry of `units`:
 |---|---|---|
 | `unitRef` | string | **Required.** Your own id for this piñata: 1–64 of `A–Z a–z 0–9 . _ : -`, starting with a letter or digit, no spaces. Unique within the cart, compared exactly (`Unit_01` and `unit_01` are two piñatas). Used in `GET`, cancel and the shipped notice, exactly as sent. |
 | `sku` | string | **Required.** 1–64 characters: letters, digits, `+ _ . -`, and **single spaces between words** (no two spaces in a row, no tab or line break; spaces before or after it are trimmed). Starts with a letter or digit. Written `<design>-<body>`, then `+<addition>` for each addition — as on a Shopify line: `CUSTOM-STANDARD`, `CUSTOM-PINK UNICORN`, `CUSTOM-CHONKY+GRAD`. See "SKU and body style" for how the body is read and what Paper stores. |
-| `bodyStyle` | string | **Required.** 1–40. Must name the **same body as the SKU**, compared on letters and digits only — case, spaces, hyphens, underscores and other punctuation do not count (`pink unicorn`, `Pink-Unicorn` and `PINK_UNICORN` are one body). The body must be one Paper knows: one it has seen on any order, `STANDARD`, `CHONKY`, or one added in Paper's Settings (also compared that way). A body Paper does not know: `422`, `field` = `units[i].sku`. A body style the SKU does not name: `422`, `field` = `units[i].bodyStyle`. |
+| `bodyStyle` | string | **Required.** 1–40. Must name the **same body as the SKU**, compared on letters and digits only — case, spaces, hyphens, underscores and other punctuation do not count (`pink unicorn`, `Pink-Unicorn` and `PINK_UNICORN` are one body). The body must be one Paper takes **now** (also compared that way): one the **hub's catalog lists** (admin.betterthanaletter.com sets what is sold); only while the hub cannot be read, one Paper has seen on any order, `STANDARD` or `CHONKY`; and, either way, one in Paper's emergency override (Settings). See "Which bodies Paper takes". A body Paper does not know: `422`, `field` = `units[i].sku`. A body style the SKU does not name: `422`, `field` = `units[i].bodyStyle`. |
 | `fillings` | array of strings | **Required** (may be empty). At most 20, each 1–80 characters. Stored and printed as given. |
 | `addOns` | array of strings | **Required** (may be empty). At most 20, each 1–80. Stored and printed as given. |
 | `art.frontUrl` | string | **Required.** See "Art". |
 | `art.hash` | string | **Required.** sha256 of the front image's bytes, 64 hex characters. |
 | `art.insideUrl` | string | Optional. The inside (message) image. |
-| `art.insideHash` | string | Optional; only with `insideUrl`. sha256 of the inside image. **Send it** when you have it. |
+| `art.insideHash` | string | Optional; only with `insideUrl`. sha256 of the inside image. **Strongly recommended**, above all for carts with many inside images (see "Art"). |
 | `message` | string or `null` | Optional. At most 5,000 characters (Paper's limit for any message; the card shrinks the type to fit, there is no line count). Empty or missing: no message. |
 | `recipient.name` | string | **Required.** 1–80. |
 | `recipient.company` | string | Optional, ≤ 80. |
 | `recipient.address1` | string | **Required.** 1–100. |
 | `recipient.address2` | string | Optional, ≤ 100. |
 | `recipient.city` | string | **Required.** 1–60. |
-| `recipient.state` | string | **Required.** Two letters: a US state, `DC`, `PR VI GU AS MP`, or military `AA AE AP`. |
+| `recipient.state` | string | **Required.** Two letters: a US state, `DC`, `PR VI GU AS MP`, or military `AA AE AP`. Lower case is taken and stored in upper case (`tx` → `TX`). |
 | `recipient.zip` | string | **Required.** `12345` or `12345-6789`. |
-| `recipient.country` | string | **Required.** `"US"`. Paper ships within the United States only. |
-| `recipient.phone` | string | Optional for USPS. For FedEx: optional **only while Paper has a number of its own for FedEx labels** (Settings → Buying labels; see "The phone on a FedEx label") — otherwise required. ≤ 32 characters: digits, `+ ( ) . -` and spaces, optionally followed by an extension `x12`, `ext 12` or `ext. 12` (1–6 digits); at least 10 digits before the extension. Stored as sent. |
+| `recipient.country` | string | **Required.** `"US"` (`"us"` is taken too). Paper ships within the United States only. |
+| `recipient.phone` | string | **Optional**, for USPS and FedEx (see "The phone on a FedEx label"). ≤ 32 characters: digits, `+ ( ) . -` and spaces, optionally followed by an extension `x12`, `ext 12` or `ext. 12` (1–6 digits); at least 10 digits before the extension. Stored as sent. |
 | `requestedDate` | string | **Required.** `YYYY-MM-DD`, a real day, today (Central) or later, at most 400 days ahead. |
 | `carrier` | string | **Required.** `"usps"` or `"fedex"`. |
 | `shippingTitle` | string | **Required.** 1–120. Must be a title Paper's Settings → Shipping options table knows — the same titles Shopify orders carry (it matches on how the title starts: `USPS…`, `FedEx…`, `Guaranteed…`, `Priority…`, `Within 3 Business Days…`, `Standard Shipping…`). |
@@ -143,34 +143,32 @@ Also refused, because Paper could not put a label on it:
 - `carrier: "fedex"` to a **PO box** (`recipient.address1` / `address2`).
 - `carrier: "fedex"` to a **military address** — state `AA`/`AE`/`AP`, city
   `APO`/`FPO`/`DPO`, or a military ZIP. Send those USPS.
-- `carrier: "fedex"` without `recipient.phone` **while Paper has no number
-  of its own for FedEx labels**: `422`, `field` = `units[i].recipient.phone`,
-  `error` = "FedEx asks for the recipient's phone number, and Paper has no
-  number of its own to put on the label instead (Settings → Buying labels).
-  Send recipient.phone." `GET /api/intake/catalog` says beforehand whether
-  this applies (`fedexNeedsRecipientPhone`).
 - A body style with no label rule for that carrier (today: a Chonky by USPS).
 
 #### The phone on a FedEx label
 
-FedEx will not make a label without a phone number at the address. The
-label of a FedEx piñata sent this way carries, in this order:
+FedEx wants a phone number on every label. A FedEx piñata sent this way may
+come **without** `recipient.phone`. Its label carries, in this order:
 
 1. `recipient.phone`, when it was sent — without its extension (`x12` /
    `ext 12` is kept on the piñata and shown to staff, but a carrier takes
    the number to call, so the label has the digits before it);
-2. otherwise the number saved in Paper's **Settings → Buying labels →
-   "Phone on a FedEx label when the recipient has none"** (empty unless the
-   owner or an admin sets it). It is put on the label only, never stored as
-   the recipient's;
-3. otherwise there is no label: the cart is refused when it is sent (above).
+2. otherwise the **FedEx label phone** saved in Paper's Settings → Buying
+   labels — the company's own number (owner, 2026-12-08: "it is typically
+   our label and not the recipient's … I'm happy with it just being my
+   phone number"). It is put on the label only, never stored as the
+   recipient's;
+3. otherwise **no phone**: the label is asked for without one — the same as
+   a Shopify order's label, which Paper buys on the shipment ShipStation
+   imported, adding no phone of its own, with the same ship-from location
+   (ShipStation's default warehouse). What ShipStation then puts in its
+   place is ShipStation's doing; it has not been seen with a FedEx label in
+   Paper yet. Setting the FedEx label phone avoids depending on it.
 
 Paper never uses `buyer.phone` for a label. If the builder wants the buyer's
 number on a recipient's label, it sends it as that piñata's
-`recipient.phone` itself. If the Settings number is cleared after a cart was
-taken, a FedEx piñata of it without a phone needs one typed on its page in
-Paper before its label can be bought. A USPS label carries `recipient.phone`
-(without extension) when there is one, and nothing otherwise.
+`recipient.phone` itself. A USPS label carries `recipient.phone` (without
+extension) when there is one, and nothing otherwise.
 
 When `carrier` and `shippingTitle` disagree (a FedEx-named title with
 `carrier: "usps"`), **`carrier` wins** — for the ship day and for the label —
@@ -224,6 +222,29 @@ meant, and **`bodyStyle` decides**:
 - Nothing about the SKU is echoed back, so the stored spelling changes no
   answer.
 
+### Which bodies Paper takes
+
+The hub is the source of truth for what is sold. Paper reads the bodies from
+the hub's one public catalog (`/api/public/catalog`, the same answer Paper
+already reads its delivery calendar from, read once and kept five minutes):
+each entry of `bodyStyles`, by its `name`, matched with the same equivalence
+as `bodyStyle` (space, hyphen, underscore and case do not count).
+
+- The hub answers: exactly the bodies it lists (plus the override below) —
+  also when Paper has seen other bodies on past orders.
+- A body the hub lists as **out of stock** (`inStock: false`) is **not
+  refused**: the cart is paid. The order is taken, and its page in Paper
+  says "out of stock at the hub" beside each such piñata.
+- The hub does not answer (3 seconds), or answers without a list Paper can
+  read: the list read last is used if it is at most a day old; otherwise
+  Paper goes by what it always did — every body seen on an order,
+  `STANDARD`, `CHONKY`.
+- Settings → Orders from other apps → "Emergency override": bodies taken
+  whatever the hub says. Empty unless something is wrong in the hub.
+- `GET /api/intake/catalog` says which applies now: `bodiesSource`
+  (`"hub"` / `"fallback"`), `bodiesAsOf` (when the hub's list in use was
+  read) and `bodiesOverride`.
+
 ### What Paper echoes back
 
 - **`reference` is always the one you sent**, character for character — in
@@ -267,18 +288,31 @@ and prints only that copy — never your address.
   rule Shopify orders have always had), so `art.hash` guarantees nothing for
   those.
 - An inside image in the builder's store sent **without** `insideHash`: Paper
-  downloads it once to compute the hash, then files it under that. If that
-  download fails for a passing reason, the call is refused with `503` and
-  nothing is stored — send `insideHash` to avoid it.
+  downloads it to compute the hash and keeps its copy filed under that hash,
+  one image after another, all within the 25 seconds one call is given. If
+  one cannot be read in time (or its host does not answer), the call is
+  refused with `503` and **no order is made** — but the images already read
+  are kept, so the same call sent again does not read them again and gets
+  further each time. **Send `insideHash`** whenever you can: then nothing has
+  to be read before the order is taken, and an image that cannot be read
+  just leaves its piñata held (below) instead of refusing the cart.
 
 What happens when art cannot be copied:
 
 | What went wrong | Answer |
 |---|---|
-| Wrong host or path, not `https` | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. Nothing stored. |
-| The bytes do not match the hash | `422`, `field` = `units[i].art.hash` / `.insideHash`. Nothing stored. |
-| Not found (404/410), not a picture, empty, over 12 MB, forwards elsewhere | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. Nothing stored. |
-| The art host did not answer, answered 5xx, Paper's own image store did not take the copy, or the 25 seconds Paper gives one request ran out | **`200` — the order is taken.** That piñata is **held**: left out of the print run, no label can be bought for it, `GET` says `held`, and it is flagged on Paper's Home page. Paper tries again about once an hour until it is copied. |
+| Wrong host or path, not `https` | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. No order is made. |
+| The bytes do not match the hash | `422`, `field` = `units[i].art.hash` / `.insideHash`. No order is made. |
+| Not found (404/410), not a picture, empty, over 12 MB, forwards elsewhere — found by **this** call | `422`, `field` = `units[i].art.frontUrl` / `.insideUrl`. No order is made. |
+| The art host did not answer, answered 5xx, Paper's own image store did not take the copy, or the 25 seconds Paper gives one request ran out | **`200` — the order is taken.** That piñata is **held**: left out of the print run, no label can be bought for it, `GET` says `held`, and it is flagged on Paper's Home page. Paper tries again about once an hour until it is copied. This is so **also when an earlier, refused call found that same file missing** (404) or otherwise unusable: an old answer is not this call's — except a **certain** one (the bytes did not match the hash, or were not a picture), which refuses again with `422`. |
+
+**"No order is made" is not "nothing is stored".** Art Paper copied before
+the cart was refused (other piñatas' files, or the same file in an earlier
+try) is **kept**: a content-addressed copy, filed by its address and sha256,
+printed on nothing unless an order names it. Keeping it is what lets a
+corrected cart, or the same call sent again, go through without fetching it
+again. No order, piñata, idempotency record or payment record is ever kept
+for a refused cart.
 
 A paid order is never lost to a hiccup; art that is *wrong* is refused so it
 can be fixed before anything is made. Keep the files at their addresses until
@@ -324,7 +358,8 @@ only when one field is at fault). `field` is a path such as
 `units[3].recipient.zip`, `buyer.email`, `reference`, `Idempotency-Key`, or
 `(body)` / `units[0]` for an unknown field at that place. **The value that was
 sent is never in the answer.** The whole cart is refused on the first problem
-found; nothing of it is stored.
+found; no order, piñata or record of the call is stored (art already
+copied may be kept — see "Art").
 
 | Status | When |
 |---|---|
@@ -333,7 +368,7 @@ found; nothing of it is stored.
 | `409` | This key was used for a different body; or this `reference` is already an order. |
 | `413` | Body over 2,000,000 **bytes** (counted as it arrives, or as `Content-Length` says; refused before it is parsed). |
 | `422` | A value Paper will not take (the rules above), or art that is wrong. |
-| `500` | Paper could not save it. Nothing was stored; send it again. |
+| `500` | Paper could not save it. No order was made; send it again. |
 | `503` | Token not set up in Paper; the feature is switched off; or an inside image without `insideHash` could not be read just now. Send it again later. |
 
 ### Example
@@ -412,7 +447,7 @@ check the real call runs that needs nothing fetched or stored**:
   limits, unknown fields, text with control characters, references,
   `unitRef`s, SKU and body style against the bodies Paper knows, shipping
   titles against Paper's table, addresses, PO box and military rules for
-  FedEx, the FedEx phone rule as Paper's Settings stand now, the label rule
+  FedEx, phones, the label rule
   per body and carrier, dates, amounts;
 - the art addresses (host, path, `https`) and the shape of the hashes;
 - that `reference` is not already an order (`409`, `field` = `reference`).
@@ -452,11 +487,13 @@ ask again (Paper's Settings can change).
   "today": "2026-12-08",
   "cacheSeconds": 300,
   "bodies": ["CHONKY", "PINK UNICORN", "STANDARD", "WHITE UNICORN"],
+  "bodiesSource": "hub", "bodiesAsOf": "2026-12-08T15:00:00.000Z", "bodiesOverride": [],
   "sku": { "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9+_.-]*(?: [A-Za-z0-9+_.-]+)*$", "rule": "…in words…" },
   "bodyStyle": { "maxLength": 40, "compared": "letters and digits only: …" },
   "shippingTitles": [ { "title": "fedex", "carrier": "fedex" }, { "title": "usps", "carrier": "usps" } ],
   "carriers": ["usps", "fedex"],
-  "fedexNeedsRecipientPhone": true,
+  "fedexNeedsRecipientPhone": false,
+  "fedexPhoneWithoutRecipientPhone": "settings",
   "noLabel": [ { "body": "CHONKY", "carrier": "usps" } ],
   "fedexRefusedTo": ["a PO box", "a military address (…)"],
   "limits": {
@@ -476,10 +513,12 @@ ask again (Paper's Settings can change).
 |---|---|
 | `channel`, `channels` | The channel(s) that may send orders now; `channel` is `builder-multi` when it is one. |
 | `today` | Today in Central time: the first day `requestedDate` may be. |
-| `bodies` | Every body Paper knows, each under its one name. A `bodyStyle` is taken when it names one of these (letters and digits only) and the SKU names it too (see "SKU and body style"). |
+| `bodies` | Every body Paper takes now, each under its one name. A `bodyStyle` is taken when it names one of these (letters and digits only) and the SKU names it too (see "SKU and body style"). |
+| `bodiesSource`, `bodiesAsOf`, `bodiesOverride` | Where `bodies` comes from: `"hub"` (read at `bodiesAsOf`, at most a day old) or `"fallback"` (`bodiesAsOf` null: the hub could not be read); and the bodies Settings' emergency override adds. See "Which bodies Paper takes". |
 | `sku` | The SKU rule: `pattern` is the regular expression Paper uses (after trimming), `maxLength` its length. |
 | `shippingTitles` | Paper's shipping options table: a `shippingTitle` is taken when, in lower case with single spaces, it **starts with** one of these `title`s (the longest that fits decides). `carrier` is what that row ships by; the piñata's own `carrier` still decides its label and day. |
-| `fedexNeedsRecipientPhone` | `true`: a FedEx piñata must carry `recipient.phone`. `false`: Paper has a number of its own for the label, so it may come without one. |
+| `fedexNeedsRecipientPhone` | Always `false` now: a FedEx piñata may come without `recipient.phone`. Kept so a sender that reads it still works. |
+| `fedexPhoneWithoutRecipientPhone` | What such a label carries: `"settings"` (the FedEx label phone is set) or `"shipstation"` (none set: asked for without a phone). |
 | `noLabel` | Body and carrier pairs with no label rule (to an ordinary address): refused on `units[i].carrier`. |
 | `limits` | The fixed limits of this document, from the same constants the checks use. Patterns are JavaScript regular expressions as text. |
 
@@ -630,15 +669,38 @@ entered in Paper, not sent — so `unitRef` would be `null` and
 `paperUnitNumber` (with `paperOrderNumber`) the way to match a piñata.
 `POST /api/intake/planned` is unchanged by all of this.
 
+## Finding an order in Paper
+
+Paper's search box finds an order sent this way by:
+
+| What is typed | Who finds it |
+|---|---|
+| `reference`, in any case, with or without its punctuation (`M-10042`, `m10042`) | everyone who may search orders |
+| a piñata's piece number, `<reference>-<row>` (`M-10042-2`), as on its card and label | everyone who may search orders |
+| a piñata's floor name as the floor shows it (`Order M-10042 — 2 of 3`) | everyone who may search orders |
+| a piñata's `unitRef`, exactly, in any case | everyone who may search orders |
+| `payment.paymentIntentId` (`pi_…`), exactly | **owner and admins only**; anyone else finds nothing by it |
+
+`reference` **is** the order's number in Paper: there is no second number.
+`buyer.name`, `buyer.email` and `buyer.phone` are never searchable. The
+order's page shows the reference, each piñata's floor name and `unitRef`,
+and — to the owner and admins — the payment id. The warehouse (the
+fulfillment tier) sees the order number, piece numbers and floor names on
+the floor; it may search only if the owner opens search to it, and never
+finds anything by a payment id.
+
 ## Money and personal data
 
-- Paper stores `buyer.email`, `buyer.phone`, `payment.*`, `discount` and each
-  unit's four amounts **for the record only**, in two tables of their own.
+- Paper stores `buyer.name`, `buyer.email`, `buyer.phone`, `payment.*`,
+  `discount` and each unit's four amounts **for the record only**, in two
+  tables of their own.
   They are shown to Paper's owner and admins, on the order's page, and to
   nobody else: not the warehouse, not staff, not on a board, a card, a print
   run, an export, the hub's feed, a log line or the action log.
-- `buyer.name` is shown to staff as the order's client. Recipients, messages
-  and art are handled like those of every other order.
+- The order's **client** in Paper — on the board, cards, print runs, the
+  floor and the order's page — is the channel's name ("Builder — several
+  recipients"), and its name is `Order <reference>`: never the buyer.
+  Recipients, messages and art are handled like those of every other order.
 - Paper takes **no payment action**: it charges nothing, refunds nothing and
   never talks to Stripe.
 
@@ -671,3 +733,88 @@ entered in Paper, not sent — so `unitRef` would be `null` and
 4. Buying real labels must be allowed in Paper (Settings → Buying labels) for
    Paper to label these piñatas; until then a person makes the label by hand
    and presses "Mark shipped" on the order's page.
+5. **Set the FedEx label phone before turning FedEx orders from other apps
+   on:** Settings → Buying labels → "FedEx label phone" — the company's
+   number. It goes on every FedEx label of such a piñata whose recipient has
+   no phone.
+
+## Changes since the first version (2026-12-08)
+
+Everything the first version accepted is still accepted with the same
+meaning, **except** the five narrowings marked ✱, each of which closes a
+way a paid cart could break Paper or be mistaken for something else.
+
+**Asked for by the builder**
+
+1. **SKUs and body styles with a space.** `sku` may hold single spaces
+   between words (`CUSTOM-PINK UNICORN`, the store's own SKUs). The
+   hyphenated spelling (`CUSTOM-PINK-UNICORN` with `bodyStyle`
+   `pink unicorn`) means the same piñata: `bodyStyle` decides what a
+   hyphenated SKU's body is. Paper stores the store's own spelling
+   (`CUSTOM-PINK UNICORN`, body `PINK UNICORN`). See "SKU and body style".
+2. **FedEx without a recipient phone** is taken (it was refused). The label
+   carries the FedEx label phone from Settings → Buying labels (the
+   company's number), or, with none set, is asked for without a phone as a
+   Shopify order's is; never the buyer's.
+   Phones may end in an extension (`x12`, `ext 12`, `ext. 12`), stored as
+   sent and left off the label. See "The phone on a FedEx label".
+3. **Checking a cart before charging:** `POST /api/intake/orders?dryRun=1`
+   (every check that needs nothing fetched or stored, and each piñata's ship
+   day; stores nothing, needs no `Idempotency-Key`) and
+   `GET /api/intake/catalog` (what Paper takes right now; keep it up to five
+   minutes).
+
+4. **Which bodies are taken is the hub's:** the bodies its catalog lists;
+   the bodies seen on Paper's orders only while the hub cannot be read; a
+   Settings override for emergencies. ✱ A body Paper has seen on an order
+   but the hub does not list is refused while the hub answers. See "Which
+   bodies Paper takes".
+
+5. **Every identifier is findable in Paper:** the search box finds such an
+   order by its `reference` with or without punctuation and in any case
+   (`m10042`), each piñata by its piece number (`M-10042-2`), its floor name
+   (`Order M-10042 — 2 of 3`) or its `unitRef`; by `payment.paymentIntentId`
+   for Paper's owner and admins only. The order's page shows the reference,
+   each piñata's floor name and `unitRef`, and (owner and admins) the
+   payment id. Nothing changes in what the builder sends.
+
+**From the review of the first version**
+
+6. ✱ `reference` may not **start** with `B-` or `S-` in any case (it was:
+   not be exactly `B-<digits>` / `S-<digits>`), and may not be **digits
+   only with four or more digits**.
+7. ✱ No C0 control characters in any text (NUL, bell, …); `message` keeps
+   line breaks and tabs. `422` with the field (a NUL used to give a `500`
+   that retrying could never get past).
+8. ✱ Art on `cdn.shopify.com` only under this store's own files
+   (`/s/files/1/1116/8788/…`), not any store's; its hash is recorded, not
+   verified.
+9. ✱ FedEx to a PO box written `POB 12` is refused too (the label code's
+   own PO-box rule), as `PO Box 12` always was.
+10. A `placedAt` more than 6 hours before Paper receives the call is not the
+   order time: the moment Paper receives it is. A `shipDay` is never in the
+   past.
+11. `413` counts **bytes** (2,000,000), before parsing.
+12. Switching the feature off stops **new** orders only: `GET`, cancel, the
+    shipped look and `unit.shipped` notices go on for orders already taken
+    until each is done or cancelled.
+13. Two cancels of one piñata at the same moment both get `200`; a cancel
+    racing a label purchase gets `409` and no label is left on a cancelled
+    piñata. A piñata marked shipped by hand cannot be cancelled (`409`).
+14. A piñata marked shipped while its Paper label stood goes back to
+    `scheduled` if that label is voided, and no notice without tracking is
+    sent for it.
+15. An art host that does not answer leaves the piñata **held** (`200`) even
+    when an earlier refused call found that file missing; only a certain
+    verdict (bytes not matching the hash, not a picture) refuses again.
+    Inside images read without `insideHash` are kept, so the same call sent
+    again after a `503` gets further; `insideHash` is strongly recommended.
+16. Art copies made before a cart was refused are kept (content-addressed,
+    used by nothing unless an order names them); the order itself never is.
+17. The notify address must be plain `https` to a named site on the usual
+    port (no IP address, also not hidden in a name; no `localhost`, `.local`,
+    `.internal`, `.lan`, …).
+18. The order's client in Paper is the channel's name, never `buyer.name`.
+19. Written down, unchanged: lower-case `state` / `country` are taken; art
+    addresses may carry a query string; `discount.cents` is at most
+    100,000,000.
