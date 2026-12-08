@@ -166,8 +166,9 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
   // not, and Paper doesn't already have this order from a try whose answer
   // was lost, sending is pointless: stop and tell a person. If Paper DOES
   // have it, sending again just returns the order it took.
-  const body = paperIntakeBody(cart, gifts);
-  const problem = intakeProblem(body, { key: cart.id, today: centralDayPlus(0), nowMs: Date.now() });
+  let body = paperIntakeBody(cart, gifts);
+  const check = (b: PaperIntakeBody) => intakeProblem(b, { key: cart.id, today: centralDayPlus(0), nowMs: Date.now() });
+  let problem = check(body);
   if (problem) {
     let held: boolean | null = null;
     try {
@@ -180,9 +181,29 @@ async function sendToPaper(db: Db, cart: CartRow, gifts: GiftRow[], opts: Delive
       return 0;
     }
     if (!held) {
+      // Paper has never taken this order, so it may be sent in a new form
+      // (Paper remembers only orders it took). Leave out the piñatas that
+      // were refunded — that is how staff unblock an order one of whose
+      // dates has passed: refund that piñata, and the rest goes.
+      const refunded = new Set(gifts.filter((g) => g.refund_status !== "none").map((g) => g.ref));
+      if (refunded.size > 0 && refunded.size < gifts.length) {
+        const trimmed = { ...body, units: body.units.filter((u) => !refunded.has(u.unitRef)) };
+        if (!check(trimmed)) {
+          await db.query(
+            `update builder_multi_gifts set order_status = 'canceled', updated_at = $2
+              where cart_id = $1 and refund_status <> 'none' and order_status in ('creating', 'pending', 'failed')`,
+            [cart.id, nowIso()],
+          );
+          await logEvent(db, { cartId: cart.id, actor: "system", action: "sent_without_refunded", detail: { left_out: [...refunded] } });
+          body = trimmed;
+          problem = null;
+        }
+      }
+    }
+    if (problem && !held) {
       const why =
         problem.field.endsWith("requestedDate")
-          ? `A requested delivery date (${problem.field}) passed before the order reached Paper, and Paper won't take a date in the past — refund that piñata, or arrange a new date with the buyer`
+          ? `A requested delivery date (${problem.field}) passed before the order reached Paper, and Paper won't take a date in the past. Refund that piñata: the rest of the order is then sent without it ("Try again" after clearing this flag).`
           : `Paper would refuse this order as it is (${problem.field}: ${problem.error}) — it has NOT been sent`;
       await settle("failed", why, true);
       await flagForReview(db, cart.id, why);

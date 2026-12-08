@@ -6,7 +6,7 @@ import { getDb } from "@/lib/multi/db";
 import { staffCart } from "@/lib/multi/staff-view";
 import type { GiftRow } from "@/lib/multi/types";
 import { StaffGate } from "../gate";
-import { CartActions, RefundButton } from "../staff-ui";
+import { CartActions, RefundButton, ResendShippedButton } from "../staff-ui";
 import s from "../staff.module.css";
 
 export const dynamic = "force-dynamic";
@@ -174,9 +174,25 @@ async function Detail({ id }: { id: string }) {
                 )}{" "}
                 <span className={s.small}>
                   · shipped email:{" "}
-                  {g.shipped_mail === "sent" ? "sent" : g.shipped_mail === "failed" ? "FAILED — retried daily" : "not yet"}
+                  {g.shipped_mail === "sent"
+                    ? "sent"
+                    : g.shipped_mail_hold
+                      ? "NOT SENT AUTOMATICALLY"
+                      : g.shipped_mail === "failed"
+                        ? "failed — tried again automatically"
+                        : g.shipped_mail === "sending"
+                          ? "being sent"
+                          : "not yet"}
                 </span>
               </p>
+            )}
+            {g.shipped_mail_hold && g.shipped_mail !== "sent" && (
+              <div style={{ margin: "0 0 6px" }}>
+                <p className={s.err} style={{ margin: "0 0 4px" }}>
+                  Shipped email: {g.shipped_mail_hold}. Ask the buyer, or check the mailer&apos;s log, before sending again.
+                </p>
+                <ResendShippedButton cartId={cart.id} giftId={g.id} />
+              </div>
             )}
             <p className={s.small} style={{ margin: "0 0 4px" }}>
               Piñata {formatCents(g.merch_cents)} · delivery {formatCents(g.shipping_cents)}

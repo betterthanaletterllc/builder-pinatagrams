@@ -166,7 +166,7 @@ export type Described = {
  */
 export async function describeCodes(
   codes: string[],
-  opts: { db?: Db; email?: string; nowMs?: number } = {},
+  opts: { db?: Db; email?: string; nowMs?: number; exceptCartId?: string | null } = {},
 ): Promise<Described> {
   const out: Described = { rules: [], unknown: [], unchecked: [], refused: [], limits: {} };
   const nowMs = opts.nowMs ?? Date.now();
@@ -195,7 +195,7 @@ export async function describeCodes(
         if (limits.usageLimit !== null || limits.oncePerCustomer) {
           // The ledger decides; without it, a limited code can't be honoured.
           if (!opts.db) return void out.refused.push({ code, note: REFUSE_UNKNOWN });
-          const taken = await usesOf(opts.db, code, email, nowMs);
+          const taken = await usesOf(opts.db, code, email, nowMs, opts.exceptCartId);
           if (limits.usageLimit !== null && limits.timesUsed + taken.all >= limits.usageLimit) {
             return void out.refused.push({ code, note: "That code has been used up." });
           }
@@ -225,19 +225,23 @@ export const HOLD_MS = 70 * 60_000;
  * Uses of a code in the builder's own ledger: paid ones, plus ones held by
  * payment pages still open. `mine` = this email's, paid or held (an unpaid
  * page of the same buyer counts: two pages can't each take a
- * once-per-customer code).
+ * once-per-customer code). `exceptCartId` = the cart this checkout REPLACES
+ * (the buyer came back from Stripe and changed something): its hold is the
+ * buyer's own and is about to be released, so it doesn't count.
  */
 export async function usesOf(
   db: Pick<Db, "query">,
   code: string,
   email: string,
   nowMs = Date.now(),
+  exceptCartId: string | null = null,
 ): Promise<{ all: number; mine: number }> {
   const r = await db.query<{ n: string | number; mine: string | number }>(
     `select count(*) filter (where status = 'used' or at > $3) as n,
             count(*) filter (where buyer_email = $2 and (status = 'used' or at > $3)) as mine
-       from builder_multi_redemptions where code = $1`,
-    [code, email, new Date(nowMs - HOLD_MS).toISOString()],
+       from builder_multi_redemptions
+      where code = $1 and ($4::text is null or cart_id <> $4 or status = 'used')`,
+    [code, email, new Date(nowMs - HOLD_MS).toISOString(), exceptCartId],
   );
   return { all: Number(r.rows[0]?.n ?? 0), mine: Number(r.rows[0]?.mine ?? 0) };
 }

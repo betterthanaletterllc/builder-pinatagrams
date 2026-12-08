@@ -89,6 +89,9 @@ create table if not exists builder_multi_gifts (
   shipped_mail_at     timestamptz,
   shipped_mails       integer not null default 0,              -- shipped emails sent (a replaced label gets another)
   mailed_tracking     text,                        -- the tracking number in the last shipped email
+  shipped_mail_first_at timestamptz,               -- first try of the shipped email now owed (same key from then on)
+  shipped_mail_hold   text,                        -- set: not sent automatically any more; staff decide
+  shipped_mail_resends integer not null default 0, -- deliberate re-sends by staff (each gets a new key)
   tax_txn_status      text not null default 'none' check (tax_txn_status in ('none', 'recorded', 'failed')),
   tax_txn_attempts    integer not null default 0,
   tax_txn_claimed_at  timestamptz,

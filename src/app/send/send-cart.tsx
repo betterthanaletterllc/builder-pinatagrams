@@ -444,8 +444,33 @@ export default function SendCart(p: Props) {
 
   // An order for one person always goes through the regular checkout, never
   // Stripe: the piñata moves to the one-person order, then the buyer goes there.
-  const checkOutAlone = () => {
+  const checkOutAlone = async () => {
     if (inFlight.current) return;
+    // A payment page opened earlier (with more piñatas on it) must not stay
+    // payable once this piñata goes to the regular checkout.
+    const earlier = cartRef.current.lastToken;
+    if (earlier) {
+      inFlight.current = true;
+      setBusy(true);
+      let res: Response | null = null;
+      try {
+        res = await fetch("/api/multi/release", { method: "POST", headers: { "x-cart-token": earlier } });
+      } catch {
+        res = null;
+      }
+      inFlight.current = false;
+      setBusy(false);
+      const j = (await res?.json().catch(() => null)) as { code?: string; token?: string; error?: string } | null;
+      if (j?.code === "already_paid" && j.token) {
+        window.location.assign(`/send/thanks?c=${j.token}`);
+        return;
+      }
+      if (!res?.ok) {
+        setMoveError(j?.error ?? "We couldn't close your earlier payment page just now — please try again.");
+        return;
+      }
+      commit({ ...cartRef.current, lastToken: null });
+    }
     const now = cartRef.current;
     if (now.gifts.length !== 1) return;
     const g = now.gifts[0];

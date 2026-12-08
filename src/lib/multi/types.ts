@@ -182,6 +182,9 @@ export type GiftRow = {
   shipped_mail: "none" | "sending" | "sent" | "failed";
   shipped_mails: number;
   mailed_tracking: string | null;
+  shipped_mail_first_at: Date | string | null;
+  shipped_mail_hold: string | null;
+  shipped_mail_resends: number;
   /** What Paper said when asked to cancel this unit (null = never asked). */
   paper_cancel: "cancelled" | "too_late" | null;
   /** What Paper last said about this unit (its GET status). */

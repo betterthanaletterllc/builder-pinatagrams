@@ -351,3 +351,125 @@ describe("an email cut off mid-send is never sent twice, however late it is retr
     expect((await staffCart(db, cart.id))!.attention).toMatch(/shipped email didn't go out/);
   });
 });
+
+describe("third review", () => {
+  const SAVE10 = { code: "SAVE10", kind: "order", type: "percent", value: 10, minSubtotalCents: 0 };
+  // two piñatas, Texas + Oklahoma, default store: 10% of 6998 = 700 → 350 each; Texas tax on 3149 + 1000 → 260 + 83
+  const TOTAL = 3149 + 1000 + 343 + 3149 + 1000;
+  const start = (over: Record<string, unknown> = {}) =>
+    startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: TOTAL, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+      discountCodes: ["ONCE"], ...over,
+    });
+
+  it("coming back from Stripe and changing the cart keeps the buyer's own once-per-customer code", async () => {
+    f = await install({ discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: false } } });
+    const first = await start();
+    if (!first.ok) throw new Error(`${first.code}: ${first.error}`);
+    // the buyer changes a message and pays again, naming the page being replaced
+    const second = await start({
+      gifts: [gift({ id: "a", message: "Changed!" }), gift({ id: "b", address: ADDRESS_B })],
+      replacesToken: first.token,
+    });
+    if (!second.ok) throw new Error(`${second.code}: ${second.error}`);
+    const rows = (await db.query<{ status: string; cart_id: string }>("select status, cart_id from builder_multi_redemptions")).rows;
+    expect(rows).toHaveLength(1); // the replaced page's hold was released; the new one holds it
+  });
+
+  it("…and the last use of a limited code too", async () => {
+    f = await install({ discounts: { ONCE: { ...SAVE10, code: "ONCE", usageLimit: 1, timesUsed: 0 } } });
+    const first = await start();
+    if (!first.ok) throw new Error(first.error);
+    const second = await start({ gifts: [gift({ id: "a", message: "Changed!" }), gift({ id: "b", address: ADDRESS_B })], replacesToken: first.token });
+    expect(second.ok).toBe(true);
+  });
+
+  it("a date that passed while Paper was down: refunding that piñata (as the flag says) lets the rest of the order go", async () => {
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    f.paper.mode = "down";
+    await settleCart(db, cart.id);
+    f.paper.mode = "ok";
+    // piñata 2's date moves to the end of the month (as if it had been chosen that way)
+    const [g1, g2] = await giftsOf(db, cart.id);
+    const u2 = { ...(g2.order_input as { kind: "paper"; unit: Record<string, unknown> }) };
+    u2.unit = { ...u2.unit, requestedDate: "2026-12-30" };
+    await db.query(`update builder_multi_gifts set order_input = $2::jsonb where id = $1`, [g2.id, JSON.stringify(u2)]);
+    vi.setSystemTime(new Date("2026-12-17T18:00:00Z")); // piñata 1's date (Dec 15) has passed
+    await settleCart(db, cart.id, { force: true });
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/Refund that piñata: the rest of the order is then sent without it/);
+    // staff follow it
+    const { refundGift } = await import("@/lib/multi/refund");
+    expect(await refundGift(db, g1.id, { actor: "Kelsey", reason: "date passed" })).toMatchObject({ ok: true });
+    const { staffClearReview } = await import("@/lib/multi/staff");
+    await staffClearReview(db, cart.id, "Kelsey", "refunded piñata 1");
+    await settleCart(db, cart.id, { force: true });
+    expect(f.paper.orders.get(cart.ref)!.units.map((u) => u.unitRef)).toEqual([`${cart.ref}-2`]);
+    expect((await giftsOf(db, cart.id)).map((g) => g.order_status)).toEqual(["canceled", "created"]);
+    expect((await cartById(db, cart.id))!.needs_review).toBeNull();
+  });
+
+  it("a shipped email with no clear answer for over 23 hours is held, and staff can send it again on purpose", async () => {
+    const { cart } = await paidCart(1);
+    f.mail.fail = "lost";
+    await handlePaperNotice(db, f.paper.ship(cart.ref, `${cart.ref}-1`));
+    f.mail.fail = null;
+    later(24 * 60 * 60_000);
+    await reconcileShipping(db);
+    const g = (await giftsOf(db, cart.id))[0];
+    expect(g.shipped_mail_hold).toMatch(/not sure whether it was sent/);
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-shipped-"))).toHaveLength(0);
+    // staff press the button: a NEW key, so it is really sent
+    const { staffResendShipped } = await import("@/lib/multi/paper-notice");
+    expect(await staffResendShipped(db, g.id, "Kelsey")).toBe(true);
+    const sent = f.mail.sent.filter((m) => m.key.startsWith("ma-shipped-"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].key).toMatch(/-r1$/);
+    expect((await giftsOf(db, cart.id))[0]).toMatchObject({ shipped_mail: "sent", shipped_mail_hold: null });
+  });
+
+  it("a receipt with no clear answer is retried with the same key on the first day only, then held for a person", async () => {
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    const cart = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r.token])).rows[0];
+    f.stripe.pay(cart.stripe_session_id!);
+    await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
+    f.mail.fail = "lost";
+    await settleCart(db, cart.id);
+    f.mail.fail = null;
+    later(24 * 60 * 60_000);
+    await settleCart(db, cart.id);
+    expect(f.mail.sent.filter((m) => m.key.startsWith("ma-receipt-"))).toHaveLength(0);
+    expect((await cartById(db, cart.id))!.receipt_error).toMatch(/not sure whether it was sent/);
+  });
+
+  it("'Check out this piñata' closes the Stripe page opened earlier (or finds it was paid)", async () => {
+    const { releaseCart } = await import("@/lib/multi/checkout");
+    const r = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r.ok) throw new Error(r.error);
+    expect(await releaseCart(db, r.token)).toEqual({ ok: true, released: true });
+    expect([...f.stripe.sessions.values()][0].status).toBe("expired");
+    // a page that was in fact paid is reported, not closed
+    const r2 = await startMultiCheckout(db, {
+      gifts: [gift({ id: "a" }), gift({ id: "b", address: ADDRESS_B })], email: "buyer@example.com", phone: "512-555-0100",
+      clientKey: clientKey(), expectedTotalCents: 4871 + 4499, reqHost: HOST, origin: `https://${HOST}`, flow: "v2", previewVariant: null,
+    });
+    if (!r2.ok) throw new Error(r2.error);
+    const c2 = (await db.query<CartRow>("select * from builder_multi_carts where token = $1", [r2.token])).rows[0];
+    f.stripe.pay(c2.stripe_session_id!);
+    expect(await releaseCart(db, r2.token)).toMatchObject({ ok: false, code: "already_paid" });
+  });
+});

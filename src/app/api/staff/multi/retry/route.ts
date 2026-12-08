@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { multiBackendReady } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
+import { staffResendShipped } from "@/lib/multi/paper-notice";
 import { staffClearReview, staffResendReceipt, staffRetry } from "@/lib/multi/staff";
 import { staffActionAllowed } from "@/lib/multi/staff-auth";
 
@@ -30,6 +31,12 @@ export async function POST(req: Request) {
       return ok
         ? NextResponse.json({ ok: true, message: "Cleared. Press “Try again” to finish the cart." })
         : NextResponse.json({ error: "Nothing to clear on that cart." }, { status: 404 });
+    }
+    if (what === "shipped") {
+      const ok = await staffResendShipped(db, String(body?.giftId ?? ""), actor);
+      return ok
+        ? NextResponse.json({ ok: true, message: "Shipped email sent." })
+        : NextResponse.json({ error: "That email couldn't be sent just now — see the row." }, { status: 409 });
     }
     const r = what === "receipt" ? await staffResendReceipt(db, cartId, actor) : await staffRetry(db, cartId, actor);
     if (!r) return NextResponse.json({ error: "That cart wasn't found (or isn't paid)." }, { status: 404 });

@@ -498,8 +498,15 @@ export async function startMultiCheckout(
   const world = await loadWorld(input.reqHost, input.previewVariant);
   if ("error" in world) return fail(world.status, "unavailable", world.error);
 
+  // The cart this one replaces (the buyer came back from Stripe and changed
+  // something): its code holds are this buyer's own, and are released when
+  // it is closed below — they must not count against the new cart.
+  const replaced =
+    input.replacesToken && TOKEN_RE.test(input.replacesToken) ? await cartByToken(db, input.replacesToken) : null;
+  const exceptCartId = replaced && replaced.status !== "paid" ? replaced.id : null;
+
   // The codes, asked from the hub NOW — never the cart page's preview.
-  const described = await describeCodes(codes, { db, email });
+  const described = await describeCodes(codes, { db, email, exceptCartId });
 
   let result: Awaited<ReturnType<typeof quoteCart>>;
   try {
@@ -700,11 +707,13 @@ export async function startMultiCheckout(
       // counted once paid (Shopify's counters never see this cart).
       // Checked again and taken in ONE step, under a lock on the code, so two
       // buyers paying at the same moment can't both take its last use.
-      for (const c of usedCodes) {
+      // (Codes in a fixed order, so two buyers with the same two codes can
+      // never wait on each other's locks.)
+      for (const c of [...usedCodes].sort((a, b) => a.code.localeCompare(b.code))) {
         await tx.query("select pg_advisory_xact_lock(hashtext($1))", [`builder-multi-code:${c.code}`]);
         const limits = described.limits[c.code];
         if (limits && (limits.usageLimit !== null || limits.oncePerCustomer)) {
-          const taken = await usesOf(tx, c.code, email.toLowerCase());
+          const taken = await usesOf(tx, c.code, email.toLowerCase(), Date.now(), exceptCartId);
           if (
             (limits.usageLimit !== null && limits.timesUsed + taken.all >= limits.usageLimit) ||
             (limits.oncePerCustomer && taken.mine > 0)
@@ -721,9 +730,9 @@ export async function startMultiCheckout(
     });
   } catch (e) {
     if (e instanceof CodeTaken) {
-      return fail(409, "total_changed", "That discount code was just used up — the total has changed. Check it, then pay.", {
-        quote: { ...quote, totalCents: null, ready: false, codes: quote.codes.map((c) => c.code === e.code ? { code: c.code, cents: 0, note: "That code has been used up." } : c) },
-      });
+      // No half-made quote: pressing Pay again re-prices the cart with the
+      // code's real answer (and the new total).
+      return fail(409, "code_taken", `The code ${e.code} can't be used on this order any more — nothing was charged. Press Pay again to see the new total, or remove the code.`);
     }
     // Two requests with the same key raced: the other one made the cart.
     const other = await cartByClientKey(db, input.clientKey);
@@ -744,4 +753,16 @@ export async function startMultiCheckout(
   });
   const cart = (await cartByClientKey(db, input.clientKey))!;
   return openSession(db, cart, input.origin);
+}
+
+/**
+ * Close the payment page of an earlier, unpaid cart — when the buyer leaves
+ * the group path (one piñata left: it goes to the regular checkout). The
+ * same rule as replacing a cart: a page that might still take money is
+ * never left open. Answers "already paid" if it turned out to be paid.
+ */
+export async function releaseCart(db: Db, token: string): Promise<StartResult | { ok: true; released: true }> {
+  if (!TOKEN_RE.test(token)) return { ok: true, released: true };
+  const stop = await retire(db, token);
+  return stop ?? { ok: true, released: true };
 }

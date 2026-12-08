@@ -37,18 +37,35 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
   if (gift.shipped_mail === "sent") return true;
   // Nothing to say about a piñata that was cancelled before it shipped.
   if (!gift.shipped_at || gift.order_status === "canceled") return true;
+  if (gift.shipped_mail_hold) return false; // a person decides (staffResendShipped)
   const now = nowIso();
+  // Resend remembers a key for 24 hours. A send whose outcome is unclear
+  // (no answer, or the server stopped mid-send) is retried with the same
+  // key only within 23 hours of its FIRST try; after that nobody can know
+  // whether it went, so it is held for a person instead of risking a
+  // second copy (lib/multi/settle KEY_MEMORY_MS).
+  const held = await db.query(
+    `update builder_multi_gifts
+        set shipped_mail = 'failed', updated_at = $3,
+            shipped_mail_hold = 'not sure whether it was sent (no answer from the mailer) — check, then send it again'
+      where id = $1 and shipped_mail in ('sending', 'failed') and shipped_mail_hold is null
+        and shipped_mail_first_at < $2::timestamptz
+      returning id`,
+    [gift.id, new Date(Date.now() - KEY_MEMORY_MS).toISOString(), now],
+  );
+  if (held.rows[0]) {
+    await logEvent(db, { cartId: cart.id, giftId: gift.id, actor: "system", action: "shipped_email_held" });
+    return false;
+  }
   const claim = await db.query<GiftRow>(
-    `update builder_multi_gifts set shipped_mail = 'sending', shipped_mail_at = $2, updated_at = $2
-      where id = $1 and (shipped_mail in ('none', 'failed')
-                         or (shipped_mail = 'sending' and shipped_mail_at < $3::timestamptz
-                             and shipped_mail_at > $4::timestamptz))
+    `update builder_multi_gifts
+        set shipped_mail = 'sending', shipped_mail_at = $2, updated_at = $2,
+            shipped_mail_first_at = coalesce(shipped_mail_first_at, $2)
+      where id = $1 and shipped_mail_hold is null
+        and (shipped_mail in ('none', 'failed')
+             or (shipped_mail = 'sending' and shipped_mail_at < $3::timestamptz))
       returning *`,
-    // A send cut off with no answer is retried (same key) only while Resend
-    // still remembers the key; after that it is left for a person — the
-    // staff page says "a shipped email didn't go out" (lib/multi/settle
-    // KEY_MEMORY_MS).
-    [gift.id, now, new Date(Date.now() - 10 * 60_000).toISOString(), new Date(Date.now() - KEY_MEMORY_MS).toISOString()],
+    [gift.id, now, new Date(Date.now() - 10 * 60_000).toISOString()],
   );
   const mine = claim.rows[0];
   if (!mine) return false;
@@ -73,14 +90,15 @@ export async function sendShippedEmail(db: Db, cart: CartRow, gift: GiftRow): Pr
     await mail().send(
       cart.buyer_email,
       shippedEmail(cart, mine, { kind }),
-      `ma-shipped-${gift.id}-${tracking || "no-tracking"}`.slice(0, 200),
+      `ma-shipped-${gift.id}-${tracking || "no-tracking"}${mine.shipped_mail_resends > 0 ? `-r${mine.shipped_mail_resends}` : ""}`.slice(0, 200),
     );
     // Recorded as sent for THE NUMBER IN THIS EMAIL. If a newer number
     // arrived while it was being sent, it stays owed, and goes next.
     await db.query(
       `update builder_multi_gifts
           set shipped_mails = shipped_mails + 1, mailed_tracking = $3, shipped_mail_at = $2, updated_at = $2,
-              shipped_mail = case when coalesce(tracking_number, '') = $4 then 'sent' else 'none' end
+              shipped_mail = case when coalesce(tracking_number, '') = $4 then 'sent' else 'none' end,
+              shipped_mail_first_at = case when coalesce(tracking_number, '') = $4 then shipped_mail_first_at else null end
         where id = $1`,
       [gift.id, nowIso(), tracking || null, tracking],
     );
@@ -168,7 +186,8 @@ async function syncGift(
       `update builder_multi_gifts
           set tracking_carrier = $2, tracking_number = $3, tracking_url = $4,
               shipped_at = coalesce(shipped_at, $5), updated_at = $6,
-              shipped_mail = case when shipped_mail = 'sending' then 'sending' else 'none' end
+              shipped_mail = case when shipped_mail = 'sending' then 'sending' else 'none' end,
+              shipped_mail_first_at = case when shipped_mail = 'sending' then shipped_mail_first_at else null end
         where id = $1 and (shipped_at is null or coalesce(tracking_number, '') <> coalesce($3, ''))
         returning *`,
       [gift.id, (unit.carrier ?? gift.carrier).slice(0, 40), tracking || null, https(unit.trackingUrl).slice(0, 500), at, nowIso()],
@@ -240,7 +259,7 @@ export async function reconcileShipping(db: Db, opts: { limit?: number; deadline
   const due = await db.query<{ cart_id: string }>(
     `select g.cart_id from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
       where c.status = 'paid' and c.fulfillment = 'paper' and g.order_status = 'created'
-        and (g.shipped_at is null or g.shipped_mail <> 'sent')
+        and (g.shipped_at is null or (g.shipped_mail <> 'sent' and g.shipped_mail_hold is null))
       group by g.cart_id, c.shipping_checked_at
       order by c.shipping_checked_at nulls first, min(g.delivery_date) limit $1`,
     [opts.limit ?? 60],
@@ -283,4 +302,22 @@ export async function reconcileShipping(db: Db, opts: { limit?: number; deadline
     ]);
   }
   return sent;
+}
+
+/** Staff: send a piñata's shipped email again, on purpose (a new key, so it
+ *  is really sent — the person has checked it didn't arrive). */
+export async function staffResendShipped(db: Db, giftId: string, actor: string): Promise<boolean> {
+  const r = await db.query<GiftRow>(
+    `update builder_multi_gifts
+        set shipped_mail_hold = null, shipped_mail = 'none', shipped_mail_first_at = null,
+            shipped_mail_resends = shipped_mail_resends + 1, updated_at = $2
+      where id = $1 and shipped_at is not null and shipped_mail <> 'sent' and shipped_mail <> 'sending'
+      returning *`,
+    [giftId, nowIso()],
+  );
+  const gift = r.rows[0];
+  if (!gift) return false;
+  const cart = (await cartById(db, gift.cart_id))!;
+  await logEvent(db, { cartId: cart.id, giftId, actor, action: "shipped_email_resend" });
+  return sendShippedEmail(db, cart, gift);
 }

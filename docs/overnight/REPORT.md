@@ -379,6 +379,11 @@ it was on, so they can be finished or refunded.)
 - Per order: every piñata, where it stands at Paper, its ship day, tracking once shipped,
   money, and a log of who did what and when.
 - **"Try again"** finishes whatever is missing. It never sends a piñata to Paper twice.
+- **What Paper says** about each piñata (scheduled, being made, label bought, shipped,
+  held, cancelled). "Cancelled in Paper but not refunded" and "held" are flagged, with the
+  refund button beside them.
+- **"Send the shipped email again"**, for an email held because nobody can be sure the
+  first one went.
 - **"Refund this piñata"** refunds **one recipient's piñata in full**: the piñata, its
   add-ons, its delivery and its tax, less its share of any discount. It needs the staff
   member's name and a reason, both kept on the log. In order:
@@ -599,8 +604,8 @@ Run on the final commit of this branch, after the review fixes.
 
 | Check | Result |
 |---|---|
-| Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 258 of 258 in 19 files (`vitest`). 0 failures. |
+| Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 309 of 309 in 22 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -815,7 +820,21 @@ following, all done:
 
 A further short critical pass was run over just these changes; its findings are below.
 
-**Still running as this version was pushed.** If this line is still here, treat the changes in this table as checked by tests but not yet by an independent reviewer.
+That pass found one regression and two dead ends in these very changes. All are fixed:
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 88 | **A buyer who came back from Stripe and changed their cart lost their own once-per-customer or last-use code**, because the hold of the page they were replacing counted against them. (A regression from #75.) | The page being replaced is left out of the count; its hold is released when it is closed. |
+| 89 | An order whose date passed while Paper was down was flagged "refund that piñata", but doing so did not unblock the rest: the refunded piñata was still part of what had to be sent. | When Paper has never taken the order, refunded piñatas are left out of it, so the rest goes. The flag now says exactly that. |
+| 90 | A shipped email held after 23 hours (#84) stayed stuck for good, and the staff page had no button for it. | It is marked "not sent automatically" with the reason, and the staff page has "Send the shipped email again" (a new key, so it is really sent). |
+| 91 | #84 covered emails cut off mid-send, but not ones whose send ended without a clear answer, which could still be retried a day later with a key the mailer had forgotten. | Any unclear send is retried with the same key only within 23 hours of its first try. After that it is held for a person. |
+| 92 | Two buyers using the same two limited codes, typed in opposite orders, could make the database stop one of them (an error page; nothing charged). | Codes are always locked in the same order. |
+| 93 | When a code's last use was taken in the moment between pricing and saving, the page was left with no total and no Pay button. | Pay answers plainly; pressing it again re-prices. |
+| 94 | "Check out this piñata" left the Stripe page opened earlier (with both piñatas) payable for up to an hour. | That page is closed first, or, if it turns out to be paid, the buyer is taken to its confirmation. |
+
+Known and left: a once-per-customer code shows as applied on the cart page (which never sends the
+buyer's email) and is refused at Pay if this buyer has used it. Showing the answer earlier would
+mean the cart page reveals whether an email has used a code.
 
 ### 8.5 Found and not fixed
 

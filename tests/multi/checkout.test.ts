@@ -616,7 +616,10 @@ describe("discount codes at Pay", () => {
     expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
     expect((await ledger()).filter((l) => l.code === "LAST")).toHaveLength(1);
     const lost = a.ok ? b : a;
-    expect(lost).toMatchObject({ ok: false, code: "total_changed" });
+    // refused either while being priced, or by the locked check just before saving
+    expect(lost.ok).toBe(false);
+    if (lost.ok) throw new Error();
+    expect(["total_changed", "code_taken"]).toContain(lost.code);
   });
 
   it("once per customer: the same buyer's still-open payment page counts", async () => {

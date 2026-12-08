@@ -178,13 +178,19 @@ export type SettleResult = {
 export const KEY_MEMORY_MS = 23 * 60 * 60_000;
 
 async function sendReceipt(db: Db, cart: CartRow, gifts: GiftRow[], force: boolean): Promise<void> {
-  // A send cut off too long ago to retry safely: hand it to a person.
+  // An attempt with an unclear outcome (cut off mid-send, or no answer
+  // from the mailer) is retried with the SAME key — safe only within 23
+  // hours of the first try, which is when the cart was paid. Past that,
+  // hand it to a person. (A refusal is definite: the next try gets a new
+  // key, so it is always safe.)
   await db.query(
     `update builder_multi_carts
         set receipt_status = 'failed', receipt_attempts = greatest(receipt_attempts, $3::int),
-            receipt_error = 'not sure whether it was sent (the server stopped mid-send) — check before sending again',
+            receipt_error = 'not sure whether it was sent (no clear answer from the mailer) — check before sending again',
             updated_at = $4
-      where id = $1 and receipt_status = 'sending' and receipt_claimed_at < $2::timestamptz`,
+      where id = $1 and paid_at < $2::timestamptz
+        and (receipt_status = 'sending'
+             or (receipt_status = 'failed' and receipt_error not like 'refused%' and receipt_attempts < $3::int))`,
     [cart.id, new Date(Date.now() - KEY_MEMORY_MS).toISOString(), MAX_AUTO_ATTEMPTS, nowIso()],
   );
   const now = nowIso();

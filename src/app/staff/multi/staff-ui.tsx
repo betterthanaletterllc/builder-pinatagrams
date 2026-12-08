@@ -215,3 +215,32 @@ export function RefundButton({
     </div>
   );
 }
+
+/** Send one piñata's shipped email again, on purpose (it was held because
+ *  nobody can be sure whether the first one went). */
+export function ResendShippedButton({ cartId, giftId }: { cartId: string; giftId: string }) {
+  const router = useRouter();
+  const [name, setName] = useStaffName();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  return (
+    <div className={s.row}>
+      <input className={s.input} placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />
+      <button
+        className={`${s.btn} ${s.btnPlain}`}
+        disabled={busy || !name.trim()}
+        onClick={async () => {
+          setBusy(true);
+          setMsg(null);
+          const r = await post("/api/staff/multi/retry", { cartId, giftId, actor: name, what: "shipped" });
+          setBusy(false);
+          setMsg(r);
+          router.refresh();
+        }}
+      >
+        Send the shipped email again
+      </button>
+      {msg && <span className={`${s.msg} ${msg.ok ? "" : s.err}`} role="status">{msg.text}</span>}
+    </div>
+  );
+}
