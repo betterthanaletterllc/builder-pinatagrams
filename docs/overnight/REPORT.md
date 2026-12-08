@@ -944,6 +944,23 @@ coordinating this work.
 3. **Which body styles Paper knows.** Paper refuses a body it has never seen. The builder
    cannot check that before payment. A list it could read would close the gap.
 
+**What the Paper side said back** (relayed by the coordinating session; not yet in Paper's
+document, so not yet built here):
+
+- On 1: Paper will accept the store's real SKU with its space, and treats space, hyphen and
+  capitals as the same when matching a body. What the builder sends today stays accepted.
+- On 2: sending the buyer's number stays allowed. Paper will make the phone optional when it
+  has a fallback number of its own, and will say which applies.
+- On 3: Paper is adding a read-only list of the bodies and shipping titles it knows, and a
+  "dry run" of the order call that stores nothing. The plan is for the builder to make that
+  dry run just before charging, and refuse the cart with a plain message if Paper would
+  refuse it.
+
+**Still to build once Paper's updated document lands:** the dry run before charging, reading
+Paper's list for the cart page, asking for the buyer's phone only when Paper needs one, and
+sending the store's real SKU. Until then, the builder's own copy of Paper's rules does that
+job, minus the two things only Paper knows (question 3).
+
 **Smaller things to know.**
 
 4. Not sent, because the contract has no place for them: the library design code, the link
