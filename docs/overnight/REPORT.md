@@ -64,7 +64,7 @@ going?") has a small link, "Sending to several people?", that goes to the corpor
 page.
 
 **After merge, switch off.** The same. The link still goes to the corporate page. The new
-page `/send` answers "not found".
+page `/send` answers "not found" (a real 404, the same response as any unknown address).
 
 **Switch on.**
 
@@ -74,10 +74,11 @@ page `/send` answers "not found".
   (FedEx or USPS where the store offers USPS), arrival date, message, filling and
   add-ons**. Each can be edited or removed.
 - **"Send this design to someone else"** copies a piñata to a new recipient.
-- **Paste a list of addresses** (from a spreadsheet, or one address per line): the page
-  shows what it read, row by row, with anything it could not read marked, before adding
-  them. Each row becomes a copy of the chosen design. There is no file upload button; pasting
-  from a spreadsheet does the same job (see section 9).
+- **Paste or upload a list of addresses** (pasted from a spreadsheet, typed one address
+  per line, or a CSV / text file up to 200 KB): the page shows what it read, row by row,
+  with anything it could not read marked, before adding them. Each row becomes a copy of
+  the chosen design, and a card that began with the first person's name begins with each
+  new person's first name instead. The buyer is asked to check each message.
 - Addresses are checked the same way as today (the same address form and look-up, the same
   rules on the server: 5-digit ZIP, a real state, no PO boxes by FedEx). A pasted list goes
   through the same server rules.
@@ -150,7 +151,7 @@ touches the builder.
   ("Piñata for Sam R. — Austin, TX") and one "Sales tax" line.
 - **Pressing Pay twice, two tabs, or a retry after a timeout** makes one cart and one
   payment page, not two. The browser sends the same key each time and the database allows
-  that key once.
+  that key once. A repeat only ever gets the same page back for the same total.
 - **The total the buyer saw is the total charged.** The page sends the total it is showing;
   the server prices everything again from scratch, and if its total differs by a cent it
   refuses and shows the new total.
@@ -163,7 +164,11 @@ touches the builder.
 - **If that message never arrives**, the buyer's own confirmation page notices the payment,
   and so does a once-a-day sweep.
 - **If the amount Stripe took does not equal the cart's total**, the cart is marked paid,
-  flagged for a person, and **nothing is sent to Paper** until staff have looked.
+  flagged for a person, and **nothing is sent to Paper** until staff have looked. The same
+  happens if a payment arrives more than 6 hours after checkout (only possible with a slow
+  payment method such as a bank debit): the dates chosen may no longer be possible.
+- **An unpaid cart is never deleted while it could still be paid.** It is deleted a week
+  later only if Stripe has said its payment page expired.
 - **Nothing is created anywhere before payment succeeds.** No order at Paper, no email.
 
 ### 3.4 Discount codes
@@ -186,7 +191,8 @@ cannot apply the code. Instead:
 - A percentage or fixed amount comes off the piñatas (never off delivery or tax). It is
   rounded once for the whole cart, then split between the piñatas in proportion to their
   prices so the parts add up exactly.
-- A free-delivery code makes **every** piñata's delivery free.
+- A free-delivery code makes **every** piñata's delivery free. If the code only covers
+  "delivery under $X", each piñata's own delivery is compared with X.
 - At most **one money-off code and one delivery code** per cart, as on Shopify.
 - A code cannot make a piñata completely free here. If it would, the buyer is asked to
   remove it.
@@ -203,10 +209,10 @@ carefully.
 | The code exists and is switched on | **Enforced** (the hub decides what it tells the builder) |
 | Percentage or fixed amount | **Enforced** |
 | Minimum purchase | **Enforced, but measured on the whole cart's piñatas.** Three piñatas to three addresses count together. On Shopify today they would be three orders, each measured alone. |
-| Free delivery, with or without a "delivery under $X" limit | **Enforced** (the limit is compared with the whole cart's delivery) |
+| Free delivery, with or without a "delivery under $X" limit | **Enforced** (the limit is compared with each piñata's own delivery, as Shopify compares it with one order's) |
 | One money-off code plus one delivery code | **Enforced** |
 | Start and end dates | **Only if the hub sends them.** As far as this repository knows, the hub's answer has no dates today. If the hub already hides expired codes, they are refused; if not, they work. |
-| Total number of uses | **Partly.** Only if the hub sends the limit, and then counted against **the builder's own record only**. Uses at Shopify's checkout and uses on group orders are two separate counts. |
+| Total number of uses | **Partly.** Only if the hub sends the limit, and then counted against **the builder's own record only** (paid group orders, plus payment pages open right now). Uses at Shopify's checkout and uses on group orders are two separate counts. |
 | One use per customer | **Partly**, in the same way: only if the hub sends the flag, and only against group-order uses by the same email. |
 | Only for certain customers or customer groups | **Not enforced.** If the hub sends such a rule, the code is **refused** with: "That code has a rule we can't check on an order for several people — use it on a one-person order." If the hub does not send it, the builder cannot know and the code works for everyone. |
 | Only for certain products or collections | Same: refused if the hub says so; otherwise not known. |
@@ -249,12 +255,18 @@ reference looks like `MA-1001`; its piñatas are `MA-1001-1`, `MA-1001-2`, …
   contract says Paper answers a repeat with the order it already made.
 - **If Paper is down after a payment, nothing is lost.** The cart stays "paid, not
   delivered". It is tried again each time Stripe repeats its message (Stripe repeats for up
-  to three days), each time the buyer's confirmation page is open, and by the daily sweep.
-  It shows at the top of the staff page in those words. If you set `MULTI_ALERT_EMAIL`, that
-  address gets one email a day listing such carts.
+  to three days), when the buyer's confirmation page is open, and by the daily sweep, with at
+  least three minutes between tries and up to 30 tries before it is left for staff. It shows
+  at the top of the staff page in those words. If you set `MULTI_ALERT_EMAIL`, that address
+  gets one email a day listing such carts.
 - **If Paper refuses the order** (it read it and said no), automatic tries stop at once,
   because sending the same thing again cannot help. Staff see Paper's own reason, including
-  which field it objected to, and can press "Try again" once the cause is fixed.
+  which field it objected to, and can press "Try again" once the cause is fixed. The alert
+  address is emailed straight away, not at the next daily sweep.
+- **A Stripe test payment on the live site is never sent to Paper.** It is flagged instead.
+- **A piñata refunded before its cart reached Paper** is still part of the order when it is
+  sent (the order must be identical on every try) and is cancelled at Paper immediately
+  afterwards. If Paper cannot cancel it, staff are told.
 - **The buyer already has the receipt** in all of these cases. The receipt does not wait for
   Paper.
 - **Design files.** Paper takes each front design with a fingerprint (sha256) of the file.
@@ -278,9 +290,13 @@ builder sends everything, through Resend:
 - **One receipt email** for the whole cart, sent as soon as the payment is recorded.
 - **One "shipped" email per piñata**, with tracking, when Paper says that unit shipped.
   Paper's message is signed and the signature is checked. Paper only announces a label being
-  bought, never one being cancelled, so before the buyer is told anything the builder asks
-  Paper what that unit's tracking is **now**. If the two do not match, the buyer is not
-  emailed.
+  bought, never one being cancelled, so the message is treated as a hint: the builder asks
+  Paper what that unit's tracking is **now**, and that is what the buyer is told. No label
+  now means no email.
+- **Once a day the builder asks Paper about every piñata that has not shipped**, so a
+  message that never arrived is caught up.
+- **If a label is replaced after the buyer was emailed**, they get one more email with the
+  new tracking number, saying the old one no longer works.
 - **One refund email** when staff refund a piñata.
 - No email is sent twice: each carries a key that the mailer will not send again.
 
@@ -291,9 +307,10 @@ send no referrer, because their address contains the private link.
 
 **Today.** Nothing like it. Refunds are made in Shopify.
 
-**After merge, switch off.** `/staff/multi` exists but shows nothing useful unless the
-database and `MULTI_STAFF_KEY` are set. If they are, it says "Switched off" and still shows
-carts that were paid while it was on, so they can be finished or refunded.
+**After merge, switch off.** `/staff/multi` answers "not found", like any unknown address.
+(If the feature was on and is switched off again while the database and Stripe key are
+still set, the page stays, says "Switched off", and still shows orders that were paid while
+it was on, so they can be finished or refunded.)
 
 **Switch on.** `/staff/multi`, behind a shared passphrase (`MULTI_STAFF_KEY`):
 
@@ -308,12 +325,14 @@ carts that were paid while it was on, so they can be finished or refunded.
   member's name and a reason, both kept on the log. In order:
   1. Paper is told to cancel that unit. If Paper has already labelled or shipped it, Paper
      says no and **nothing is refunded**, unless staff tick "Refund even if it has already
-     shipped".
+     shipped". In that case the page, the log and the confirmation all say the piñata was
+     refunded **and will still arrive**.
   2. Stripe refunds the money to the buyer's card.
   3. That piñata's tax record in Stripe Tax is reversed.
   4. The buyer gets a short email.
   If it stops part-way (Paper or Stripe down), the page says how far it got and the same
-  button carries on from there. No step is done twice.
+  button carries on from there. No step is done twice, and only one person's click works on
+  a piñata at a time.
 - There is **no partial refund** of a piñata (for example "refund just the delivery"). That
   would be done in Stripe's dashboard, and the cart is then flagged, because Paper and the
   tax record know nothing of it.
@@ -345,8 +364,21 @@ working code was touched.
 How I know it behaves the same: **before** moving anything I recorded what the untouched
 checkout answers for 13 different orders (prices, line details, tags, error messages) as
 "golden" snapshots (`tests/checkout-golden.test.ts`). After the move, the checkout still
-gives the same 13 answers, character for character. Section 8 records what the reviewers
-found when they compared the two versions line by line.
+gives the same 13 answers, character for character. A reviewer then compared the old file
+with the new pair line by line and found only plumbing: the same messages, status codes,
+order of fields, rounding and order of checks. The one difference found: for a broken
+catalog from the hub, one check now runs slightly earlier, which could turn a "400" error
+into a "500" error for that already-broken case.
+
+The golden snapshots do **not** cover everything the checkout can do. Not covered: the
+rate limit, sending the invoice email, replacing an older draft order, the "store can't be
+reached" errors, capped free shipping, and the production-only branches. Those paths were
+compared by reading, not by test.
+
+Two other existing files changed, both only by adding: the site's middleware (it now
+answers 404 for the new pages while the feature is off, and tells browsers not to frame the
+staff pages), and the analytics set-up (it now skips the staff and confirmation pages,
+which did not exist before).
 
 ## 4. What the buyer loses by paying through Stripe instead of Shopify
 
@@ -458,10 +490,19 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `MULTI_ALERT_EMAIL` | optional, recommended | Gets one email a day listing paid orders that need a person |
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | optional | Stripe Tax product codes (see 3.2) |
 | `STRIPE_API_VERSION` | optional | Overrides the Stripe API version the code was written for |
+| `MULTI_REF_PREFIX` | optional, **needed on a second site** | The letters order references start with (default `MA`). Every database starts counting at 1001, and Paper and Stripe Tax refuse a reference they have seen. A preview site that talks to the same Paper or the same Stripe account must use other letters, for example `MT`. |
+| `MULTI_TAX_PREVIEWS_PER_HOUR` | optional | Site-wide limit on new tax look-ups from the cart page per hour (default 1,500). Each is a paid Stripe call. |
+| `MULTI_ART_CDN_PREFIX` | optional, normally not needed | The store's own folder on Shopify's file host. Worked out automatically from the Classic design's file. |
 | `CRON_SECRET` | already in use | The daily sweep checks it like the existing scheduled jobs do |
 
 The feature shows to shoppers only when the switch is on **and** every "required" row is
 present. Shopify credentials are **not** needed by this feature.
+
+**One thing to know about the switch.** It controls what shoppers can reach. Once
+`BUILDER_DATABASE_URL` and `STRIPE_SECRET_KEY` are set, the background parts (Stripe's and
+Paper's messages, the daily sweep, confirmation links, the staff page) keep working with the
+switch off. That is deliberate: an order paid before a switch-off must still be finished,
+shipped and refundable. To switch everything off, remove those two settings as well.
 
 ### 6.3 External accounts and keys
 
@@ -476,6 +517,10 @@ present. Shopify credentials are **not** needed by this feature.
      `charge.dispute.created`.
    If this Stripe account is shared with another product, that is fine: messages about
    other payments are ignored.
+   - **Turn off slow payment methods** (bank debits, bank transfers) for this checkout in
+     Stripe's payment-method settings. The code copes with them (it waits, then flags the
+     order for staff), but a piñata ordered for Friday and paid for the following Wednesday
+     helps nobody.
 3. **Paper Next**: the `builder-multi` channel must exist, with its intake token, and with
    its notify address set to `https://builder.pinatagrams.com/api/webhooks/paper` and a
    notify secret.
@@ -513,13 +558,141 @@ documents say. That is what section 10 is for.
 
 ## 8. The review pass
 
-**In progress as this version of the report was pushed.** Five reviewers who did not write
-the code are each going over the whole change with one question: money and tax arithmetic;
-double charges, double deliveries and races; who can get in and what private data can leak;
-whether the switch being off really changes nothing, and the buyer's pages; the Paper
-contract, refunds and time zones. Their findings, and what was fixed, will replace this
-paragraph. If this paragraph is still here, the review had not finished: treat the code as
-**unreviewed by anyone but its author**.
+After the build, five reviewers who had not written any of the code each went over the
+whole change with one question:
+
+1. Is every cent right (prices, discounts, tax, what Stripe is charged, refunds)?
+2. Can anyone be charged twice, an order be lost or sent twice, or two things happen at once
+   and go wrong?
+3. Who can get in, and what private data can leak?
+4. Does the switch being off really change nothing? Do the buyer's pages work?
+5. Does what is sent to Paper match the written contract? Refunds, dates and time zones?
+
+They were told to try to break it and to prove what they found by running it. **None found
+an arithmetic error**: across several thousand generated carts every sum added up, the
+single-recipient and several-recipient prices matched in all 128 combinations tried, and
+the refactored checkout matched the original line for line. They did find real problems at
+the edges. Everything they confirmed is listed here, with what was done.
+
+### 8.1 Found and fixed
+
+**Could have lost an order, shipped a refunded one, or charged twice**
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 1 | **A refunded order could still be made and shipped.** If Paper took an order but its answer was lost, the staff page said "not delivered". If staff then refunded every piñata, the builder marked them cancelled locally and never told Paper. (Found independently by three reviewers.) | If a send was ever tried, the order is sent again (the same key returns the same order) and every refunded unit is cancelled at Paper. Cancelling refunded units is now re-checked on every pass, so a server stopping at the wrong moment cannot skip it. |
+| 2 | **A retried "Pay" could leave two payment pages open.** The page only told the server which earlier payment page to close on its first try. If that try failed, the retry opened a new page and left the old one payable: a double charge and a double order were possible. | The page now names the earlier payment page on every request, and the server closes it before opening another. |
+| 3 | **The same payment page could be returned for a different total.** A second press of Pay with the same cart got the old page back without comparing the total on screen. A cart saved without a page could be reopened days later at old prices. | A repeat only ever returns the same page **for the same total**; anything else is priced afresh. A saved cart that never got its page is closed after 10 minutes. |
+| 4 | **An unpaid cart could be deleted while its payment was still on its way.** Unpaid carts were deleted after 7 days on age alone. With a slow payment method (a bank debit), or if Stripe could not be asked for a week, the money could arrive for a cart that no longer existed. | A cart is deleted only when Stripe has said its page expired, or when no page was ever opened. A payment arriving more than 6 hours after checkout is marked paid and put in front of staff (the dates chosen may have passed) instead of being sent blindly. |
+| 5 | **"Shipped" news could be silently dropped.** If Paper's status answer was empty, in an unexpected shape, or a moment behind, the message was acknowledged and the buyer never heard. Nothing checked again. | An answer that cannot be read is treated as "could not ask", and Paper is asked to send the message again. The daily sweep now asks Paper about every piñata that has not shipped, so a missed message is caught up within a day. |
+| 6 | **A replaced shipping label left the buyer with a dead tracking number.** | A new label after the first email sends one more email, "New tracking number…", saying the old one no longer works. A failed shipped email is no longer re-sent later without asking Paper first. |
+| 7 | **A Stripe test payment would have been sent to the real workshop.** | A test payment on the live site is flagged and never sent. (On a preview site it is still sent to whichever Paper that site is pointed at. See section 10.) |
+| 8 | **Paper answering with numbers where text was expected** (order ids) was read as "not an order", so a delivered order showed as undelivered. | Numbers are accepted. |
+| 9 | **A wrong token or wrong address for Paper counted as Paper refusing the order**, which stopped all retries for that cart. | Those are now "try again later"; only a real refusal of the order stops retries. |
+| 10 | **Two staff refunding the same piñata at the same moment** could leave the database saying "not refunded" after the money had gone back. | One refund call works on a piñata at a time; a second is told to wait. |
+| 11 | **A tax record could be left unreversed** after a refund, if Stripe had recorded the tax but its answer was lost. | The refund now asks Stripe for that record again and reverses it. If Stripe cannot be asked, the refund still completes and the order is flagged with what to check. |
+| 12 | **A payment page could not be reopened after a lost answer** from Stripe, because the retry sent a slightly different request under the same key. | The retry now sends exactly the same request. |
+| 13 | **A short outage could use up every automatic retry**, because the buyer's confirmation page asks again every few seconds. (Found during the build, before the review.) | A step that just failed waits three minutes before its next automatic try. |
+
+**Money and discounts**
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 14 | A code that takes money off **and** frees delivery, used with a separate free-delivery code, showed and recorded the delivery saving twice (the charge itself was right). | Delivery is counted once; the second code says it was not needed. |
+| 15 | A "free delivery under $X" code was compared with the whole cart's delivery, so two $10 deliveries were refused by a "under $15" code that Shopify would have honoured on each. | The limit is compared with each piñata's own delivery, as Shopify does per order. |
+| 16 | A code with a usage limit could be used by two buyers paying at the same moment. | An open payment page now holds a use for as long as it can be paid. |
+| 17 | The paid-order analytics event counted delivery inside "subtotal" and "discounts", unlike the Shopify event. | The numbers now mean the same as Shopify's. |
+| 18 | After a tax rate changed, the cart page kept showing yesterday's total after every reload. | When payment finds the page's total out of date, the remembered answer is dropped. |
+| 19 | The staff page could miss a refund made directly in Stripe's dashboard if a staff-page refund had been started but not finished. | Only refunds that actually moved money are counted. |
+
+**Who can get in; private data; abuse**
+
+No way was found to read an order, retry or refund without the staff key, or to forge a
+message from Stripe or Paper. What was found:
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 20 | **Anyone could run up Stripe Tax costs** by asking the cart page for tax on endless made-up addresses (560 paid look-ups a minute from one address in the test). | A site-wide limit on new look-ups per hour (default 1,500, `MULTI_TAX_PREVIEWS_PER_HOUR`). Past it, the cart page says tax cannot be worked out just now, and paying waits. |
+| 21 | **The server would download any file from Shopify's shared file host**, up to 20 files of 25 MB per request, including other stores' files, and send that file to Paper as the design. | Only files in this store's own folder are downloaded; anything else stops the checkout before payment. |
+| 22 | **Guessing the staff key was barely slowed down.** | After 10 wrong keys in 15 minutes, sign-in closes for everyone for 15 minutes, and wrong tries are logged. The advice in `.env.example` is now to use a long random key. |
+| 23 | The private order link's token was sent in the address of background requests, where logs and session recording can pick it up. | It is sent in a header. |
+| 24 | A recipient name could contain a line break and so break (or add to) the subject line of an email. | Names are reduced to one line wherever they go into a subject, Stripe's page, or Paper. |
+| 25 | Reloading the confirmation page in a loop made a Stripe request each time. | Rationed like the page's own background checks. |
+| 26 | The alert email could carry another system's raw error text. | Alert emails carry the order reference, a link, and at most the builder's own one-line reason. Never another system's text. |
+| 27 | A generic `DATABASE_URL` setting could switch the background parts on by accident. | Only `BUILDER_DATABASE_URL` is read. |
+| 28 | Staff pages could be framed by another site on the same domain; the sign-in origin check ignored http vs https. | Both tightened. |
+| 29 | The record of handled messages and the design-file fingerprints were never cleaned up. | Deleted after 90 and 180 days. |
+
+**The switch being off**
+
+The reviewer confirmed the important things: the checkout refactor is word for word, the
+golden snapshots were recorded from the untouched code, step 4 of the journey is unchanged,
+nothing new runs in the browser, and the new scheduled job does nothing. Two things were
+wrong:
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 30 | With the switch off, `/send`, `/send/thanks` and `/staff/multi` answered "200 OK" with the feature's page title (and then showed "not found"), and `/staff/multi` showed a page naming the setting to set. | All three now answer a real 404, identical to any unknown address. Checked on a running server with the switch off. |
+| 31 | `.env.example` said nothing is read while the switch is off. That is not true once the database and Stripe key are set (on purpose: paid orders must still be finished). | The file now says exactly that, and how to switch everything off. |
+
+**The buyer's pages**
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 32 | **A pasted address list put the first recipient's name on every card.** The journey writes cards as "Sam, … From: Alex", and copies kept "Sam,". | A copy's first line is changed to the new person's first name (or removed if there is none yet). The page says so and asks the buyer to check each message. |
+| 33 | If the browser could not save the latest change, Pay charged for the older saved cart. | Pay sends what is on screen. |
+| 34 | After any change, the old total and a working "Pay $old" stayed on screen until the new price arrived. | Pay is disabled and says "Working out your total…" until the price on screen is for the cart on screen. |
+| 35 | A failed price or tax look-up left no way to retry. | "Try again" button. |
+| 36 | Coming back from Stripe with the Back button could leave Pay stuck. | Fixed the way the existing pages do it. |
+| 37 | A second browser tab could overwrite the cart. | The page follows changes made in another tab. |
+| 38 | "Bring in the N piñatas" silently dropped the ones over the 20 limit. | The rest stay in the one-person order, and the page says how many. |
+| 39 | Paste a list: the "only N more fit" number was wrong; rows over the limit vanished; a file that was too big was ignored without a word. | Counted correctly and said plainly. Also reads "State/Province" headers, a trailing "USA", and separate first-name and last-name columns. |
+| 40 | Discount box: a code with a disallowed character showed a blank line; a third code silently replaced the oldest; removing the last piñata wiped the email and codes. | Each now says what happened; email and codes are kept. |
+| 41 | The confirmation page said "on their way" straight after payment and for refunded orders, and never showed refund amounts. | The headline follows the real state; refunded amounts are shown; the planned ship day is shown. |
+| 42 | The staff page said "cancelled in Paper" for a piñata Paper had refused to cancel, and nothing recorded that a refunded piñata would still ship. | The staff page says exactly which it is: cancelled in Paper, never sent, or "NOT cancelled: it will still arrive". It is also in the log and in the refund's confirmation message. |
+| 43 | The staff list showed the newest 60 orders, so an old stuck order could fall off it; the sweep's daily batch could be filled by orders that can never finish. | Every unfinished paid order is always listed. The sweep takes orders in turn, the one checked longest ago first. |
+
+### 8.2 Found and not fixed
+
+Each of these is a real limit. None can charge a buyer wrongly.
+
+1. **A cart Paper keeps refusing has no repair screen.** The builder cannot edit a paid
+   piñata. If Paper refuses an order, either the cause is fixed (in Paper, or in this code)
+   and staff press "Try again", or the piñatas are refunded. Staff are alerted at once.
+2. **A refund that cannot finish cannot be abandoned from the staff page.** If Stripe
+   permanently refuses a refund, the piñata stays "refund not finished" and the order stays
+   on the attention list. It has to be settled in Stripe's dashboard.
+3. **The refund email is sent once and not retried** if the mailer is down at that moment.
+4. **If a label is voided after the buyer was emailed and never replaced**, the buyer is
+   not told, and the old tracking link stays on their page.
+5. **The earliest-delivery rule has a one-day grace** at checkout (existing behaviour, shared
+   with the normal checkout). A cart started just before midnight and paid just after can
+   ask Paper for a date one day sooner than the calendar now offers.
+6. **Minimum-purchase codes are measured on the whole cart** (3.4). That is a choice, and it
+   is more generous than Shopify. Say if you want it per piñata.
+7. **The staff key is one shared key**, also used to sign the sign-in cookie. There are no
+   per-person accounts, the name typed on a refund is not verified, and the only way to sign
+   everyone out is to change the key.
+8. **The private order link never expires**, and it is stored by Stripe as the address to
+   return to after payment. Anyone with the link can see the buyer's email, recipients'
+   names and cities, prices and tracking. Not street addresses.
+9. **The receipt goes to whatever email the buyer typed**, unverified, as on most shops.
+10. **Rate limits are per server and per visitor address** (an existing design in this
+    app). The two new site-wide limits (tax look-ups, staff sign-in) are counted in the
+    database; the others can be dodged by a determined visitor changing address.
+11. **`lead_time_days` in the analytics event can be a day short** for orders paid late in
+    the evening in winter. The same is true of the existing Shopify event it was copied
+    from; I left them equal.
+12. **Buyer-page leftovers:** "Last, First" names in a pasted list are still mis-read; a
+    code used in the one-person journey is not carried into the group order; keyboard focus
+    is lost after closing a piñata's editor; cancelling a just-duplicated piñata leaves an
+    empty one to remove by hand.
+13. **Two unrelated packages moved by a patch version** (`nanoid`, `source-map-js`) because
+    the test tools need the newer ones. They are shared with the site's CSS tooling.
+14. **A pre-existing weakness this feature inherits:** the price tier of a library design is
+    decided from what the browser sends, so a doctored request can name a custom file as a
+    library design. It exists in today's checkout too (the review documents list it). On
+    this path the file must now at least be in the store's own folder.
 
 ## 9. What was not built, or not finished, and why
 
@@ -529,9 +702,9 @@ paragraph. If this paragraph is still here, the review had not finished: treat t
    (a copy of the relevant part is in `tests/fixtures/stripe-request-params.json`), and the
    Paper requests against the contract in the handoff file. That is not the same as a real
    call. Expect at least one small mismatch on first contact with Paper.
-2. **Uploading an address file.** The task asked for "paste or upload". Pasting is built
-   (including straight from a spreadsheet). A file-upload button is not. Reason: pasting
-   covers the same need with less on screen; say if you want the button.
+2. **Address lists are read simply.** Paste and file upload both work, but the reader only
+   understands one address per line (or one per spreadsheet row). It does not understand
+   "Last, First" names, and it does not accept Excel files, only CSV or text.
 3. **The hub's side of group orders**: revenue, channel, stock, COGS, review requests
    (section 5). Not in this repository, so not built.
 4. **Abandoned-cart reminders** for group orders. Not built. It needs a decision about
@@ -552,10 +725,14 @@ paragraph. If this paragraph is still here, the review had not finished: treat t
     understood it from the existing jobs). Faster recovery relies on Stripe repeating its
     message and on the buyer's page. If the plan allows hourly jobs, change one line in
     `vercel.json`.
+12. **Editing a paid order.** There is no screen to change a paid piñata (address, message,
+    date). See 8.2, point 1.
+13. **Per-person staff sign-in.** One shared key (8.2, point 7).
+14. **The leftovers listed in 8.2** are known and not fixed.
 
 ## 10. Before you turn this on
 
-Do these in order. Steps 1–9 use **Stripe test mode** and cost nothing. Do not skip to 10.
+Do these in order. Everything up to "Going live" uses **Stripe test mode** and costs nothing.
 
 **Set-up**
 
@@ -569,26 +746,32 @@ Do these in order. Steps 1–9 use **Stripe test mode** and cost nothing. Do not
    in that deployment's settings.
 3. **Confirm the Stripe API version.** The code was written against version
    `2026-09-30.endive` from Stripe's published specification, and no call has ever been made
-   to Stripe. The first real call (step 6) is the test. If Stripe answers that the version is
-   unknown, set `STRIPE_API_VERSION` to the account's current version and repeat steps 6–9.
+   to Stripe. The first real call (the "Price and tax" step) is the test. If Stripe answers that the
+   version is unknown, set `STRIPE_API_VERSION` to the account's current version and repeat
+   the happy path.
 4. **Paper Next (a test or staging copy):** create the `builder-multi` channel, set
    `PAPER_INTAKE_URL`, `PAPER_INTAKE_SECRET`, `PAPER_NOTIFY_SECRET` on the preview
    deployment, and give Paper the notify address of that deployment. **The Paper side had
-   not been built when this code was written. Step 7 is the first time the two meet.** Read
-   section 11 with whoever built it before this step.
-5. **Resend:** set `RESEND_API_KEY` and `MULTI_RECEIPT_FROM`; set `MULTI_STAFF_KEY` and
+   not been built when this code was written. The "Pay" step below is the first time the
+   two meet.** Read section 11 with whoever built it before then.
+5. **Keep the test site apart from the real one.** A test payment on a preview site IS sent
+   to whichever Paper that site points at, and would be made. Point the preview site at a
+   test copy of Paper. If it must share the real Paper or the real Stripe account, set
+   `MULTI_REF_PREFIX=MT` on it so its references cannot collide with real ones, and cancel
+   its orders in Paper afterwards.
+6. **Resend:** set `RESEND_API_KEY` and `MULTI_RECEIPT_FROM`; set `MULTI_STAFF_KEY` and
    `MULTI_ALERT_EMAIL`; set `MULTI_ADDRESS_CHECKOUT=on` **on the preview deployment only**.
    Open `/staff/multi`, sign in, and check the green box says "Switched on" with nothing
    listed as missing.
 
 **The happy path**
 
-6. **Price and tax.** On the preview site design a piñata, press "Send to several people",
+7. **Price and tax.** On the preview site design a piñata, press "Send to several people",
    add three recipients: one in a registered state, one in an unregistered state, and a
    second in the registered state with an add-on. Check each card shows its own tax (zero
    for the unregistered state), that the per-recipient numbers add up to the total, and
    that the same piñata to one address costs the same on the normal checkout (before tax).
-7. **Pay** with Stripe's test card `4242 4242 4242 4242`. Check, in this order:
+8. **Pay** with Stripe's test card `4242 4242 4242 4242`. Check, in this order:
    - Stripe's page shows one line per piñata and one "Sales tax" line, and the total equals
      the cart page's total;
    - you land on the confirmation page and within a few seconds every piñata reads
@@ -599,52 +782,58 @@ Do these in order. Steps 1–9 use **Stripe test mode** and cost nothing. Do not
    - one receipt email arrived, with the right names and numbers;
    - in Stripe → Tax → Transactions there are three transactions referenced `MA-…-1/2/3`;
    - `/staff/multi` shows the order with nothing needing attention.
-8. **Shipping.** In Paper, buy (test) labels for two units. Check one "shipped" email per
+9. **Shipping.** In Paper, buy (test) labels for two units. Check one "shipped" email per
    unit arrives with a working tracking link, and the confirmation page shows the links.
    Then void one label in Paper before its message is delivered if you can arrange it, and
    check no email is sent for it.
-9. **Refund.** On the staff page refund the unit that has **not** shipped: check Paper
+10. **Refund.** On the staff page refund the unit that has **not** shipped: check Paper
    shows it cancelled, Stripe shows a refund of exactly that piñata's total, Stripe Tax
    shows a reversal, and the refund email arrives. Then try to refund a **shipped** unit:
    it must refuse until "Refund even if it has already shipped" is ticked.
 
 **The unhappy paths** (each takes a minute; they are the reason this is safe)
 
-10. **Paper down.** Take the Paper test copy offline (or set a wrong `PAPER_INTAKE_URL`
+11. **Paper down.** Take the Paper test copy offline (or set a wrong `PAPER_INTAKE_URL`
     host), pay for a cart. Check: the buyer still gets the receipt; the staff page says
     "PAID, NOT DELIVERED"; bring Paper back and press "Try again"; the order appears in
     Paper **once**.
-11. **Paper refuses.** Give `PAPER_INTAKE_SECRET` a wrong value, pay, and check the staff
+12. **Paper refuses.** Give `PAPER_INTAKE_SECRET` a wrong value, pay, and check the staff
     page shows Paper's refusal and stops retrying. Restore the value, "Try again".
-12. **No webhook.** Disable the Stripe webhook endpoint, pay, and stay on the confirmation
+13. **No webhook.** Disable the Stripe webhook endpoint, pay, and stay on the confirmation
     page: it must still turn to "Order received" (the page asks Stripe itself). Re-enable.
-13. **Double pay.** Press Pay, come back with the browser's Back button, change a message,
+14. **Double pay.** Press Pay, come back with the browser's Back button, change a message,
     press Pay again. In Stripe the first payment page must show as expired. Pay the second.
     Exactly one payment, one order in Paper.
-14. **Discount codes.** With real codes from Shopify, one at a time: a percentage code, a
+15. **Discount codes.** With real codes from Shopify, one at a time: a percentage code, a
     fixed-amount code, a free-shipping code, a code with a minimum, an expired code, a
     single-use code that has already been used at Shopify, and a customer-specific code.
+    Also try a 100%-off code and a free-delivery code on their own: they send Stripe Tax a
+    line of $0.00, which the fake accepts and the real Stripe has not been asked.
     For each, write down what the cart does and compare with the table in 3.4. **The last
     three are the ones I expect to surprise you**: what happens depends on what the hub's
     discount endpoint returns for them, which I could not see.
-15. **A forged message.** `curl -X POST` anything to `/api/webhooks/stripe` and
+16. **A forged message.** `curl -X POST` anything to `/api/webhooks/stripe` and
     `/api/webhooks/paper` on the preview site. Both must refuse (400 and 401).
-16. **The switch off.** Set `MULTI_ADDRESS_CHECKOUT` to nothing on the preview deployment.
+17. **The switch off.** Set `MULTI_ADDRESS_CHECKOUT` to nothing on the preview deployment.
     Check `/send` is "not found", step 4 of the journey shows the old corporate link, the
-    normal checkout still works, and the order from step 7 is still visible on its
+    normal checkout still works, and the order paid earlier is still visible on its
     confirmation link and on the staff page.
 
 **Going live**
 
-17. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
+18. Ask the accountant to confirm the tax codes (3.2, point 4) and that Stripe's
     registrations match Shopify's.
-18. Decide what to do about hub revenue, stock and review requests for these orders
+19. Decide what to do about hub revenue, stock and review requests for these orders
     (section 5) **before** real orders arrive, or accept that they will be missing.
-19. Repeat steps 1–5 with **live** Stripe keys and the real Paper on production, with the
-    switch still off. Then switch it on, place one real order to yourself at two addresses,
+20. Repeat the set-up steps with **live** Stripe keys and the real Paper on production, with
+    the switch still off. Then switch it on, place one real order to yourself at two addresses,
     watch it through to delivery, and refund one of the two.
-20. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
+21. Keep `MULTI_ALERT_EMAIL` set. A paid order that Paper does not have is the failure that
     matters, and that email is how you hear about it without opening the staff page.
+24. **Ask whoever runs Paper when it downloads the design files.** The builder deletes
+    custom designs' files 90 days after they are made (the existing clean-up job assumes
+    Paper has copied them by then). A group order can be placed months ahead.
+    If Paper fetches the file only when it prints, a far-ahead custom design could be gone.
 
 ## 11. Questions for whoever builds the Paper side
 
@@ -696,6 +885,23 @@ Each choice below should be confirmed or corrected before the first real order.
 17. **A voided label** is not announced. If a label is voided **after** the buyer was
     emailed, the buyer is not told, and the old tracking link stays on their confirmation
     page until a new "shipped" message replaces it.
+18. **Ids in answers.** The builder accepts `orderId` and `paperUnitId` as text or as a
+    number, and a tracking number likewise. A missing `shipDay` is stored as "not known".
+19. **Is cancelling a unit twice safe?** The builder may ask twice (a retry). If the second
+    answer is 409, staff are told "already labelled or shipped", which would be wrong for a
+    unit that was in fact cancelled. It should answer 200 again.
+20. **Does a refused order use up its key or its reference?** If a body is refused and the
+    builder later sends a corrected one under the same key, will Paper take it?
+21. **Is `unit.shipped` sent when the label is bought or when the carrier has the box?** The
+    buyer's email says "has shipped".
+22. **When does Paper download the design file** (at intake, or at print time)? See the last
+    point of section 10.
+23. **Does Paper check that the requested date is possible** and refuse or reschedule? The
+    builder does not compare the returned ship day with the promised date.
+24. **One slow answer must not block the rest.** If the builder answers 500 to one
+    "shipped" message, does Paper keep delivering the others?
+25. **There is no way to tell Paper "this unit was refunded but ships anyway"**, and no test
+    flag on an order.
 
 ## 12. Where things are
 
