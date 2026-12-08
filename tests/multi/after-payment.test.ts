@@ -132,7 +132,7 @@ describe("payment → the cart goes to Paper Next", () => {
     expect(body.units.map((u) => u.unitRef)).toEqual(["MA-1001-1", "MA-1001-2", "MA-1001-3", "MA-1001-4", "MA-1001-5"]);
     expect(body.units[2]).toMatchObject({
       sku: "CUSTOM-GOOGLY",
-      bodyStyle: "Googly", // the hub's name for the style
+      bodyStyle: "GOOGLY", // the SKU's body
       fillings: ["Candy"],
       addOns: ["Double Candy"],
       art: { frontUrl: LIBRARY_GRAPHIC.art },

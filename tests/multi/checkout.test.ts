@@ -243,7 +243,7 @@ describe("what Paper will be sent, decided at payment time", () => {
     expect(unit(a)).toEqual({
       unitRef: "MA-1001-1",
       sku: "CUSTOM-GOOGLY",
-      bodyStyle: "Googly", // the hub's name for the style
+      bodyStyle: "GOOGLY", // the SKU's body
       fillings: ["Candy"],
       addOns: ["Double Candy"],
       art: { frontUrl: LIBRARY_GRAPHIC.art, hash: expect.stringMatching(/^[a-f0-9]{64}$/) },
@@ -297,7 +297,7 @@ describe("what Paper will be sent, decided at payment time", () => {
     const [g] = await giftsOf(db, cart.id);
     expect(unit(g).art).toEqual({ frontUrl: CUSTOM_REAL.art, hash: artSha(CUSTOM_REAL.art) });
     // the store's own SKU, and the body named as the hub's catalog names it
-    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Unicorn" });
+    expect(unit(g)).toMatchObject({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "PINK UNICORN" });
     expect(f.hub.artRequests).toEqual([CUSTOM_REAL.art]);
 
     // the file at that address is NOT the one the design was saved with: Paper would refuse the
@@ -390,9 +390,9 @@ describe("what Paper would refuse is refused before payment", () => {
       discount: { code: "SAVE 10,SHIP#FREE" },
     });
     expect(body.units.map((u) => [u.unitRef, u.sku, u.bodyStyle, u.recipient.zip, u.recipient.phone, u.carrier])).toEqual([
-      ["MA-1001-1", "CUSTOM-GOOGLY", "Googly", "78701", undefined, "fedex"],
-      ["MA-1001-2", "CUSTOM-GOOGLY", "Googly", "74103-1234", undefined, "usps"],
-      ["MA-1001-3", "CUSTOM-PINK UNICORN", "Pink Unicorn", "78701", "(737) 555-0142", "fedex"],
+      ["MA-1001-1", "CUSTOM-GOOGLY", "GOOGLY", "78701", undefined, "fedex"],
+      ["MA-1001-2", "CUSTOM-GOOGLY", "GOOGLY", "74103-1234", undefined, "usps"],
+      ["MA-1001-3", "CUSTOM-PINK UNICORN", "PINK UNICORN", "78701", "(737) 555-0142", "fedex"],
     ]);
     expect(body.units[1].message).toBe("");
 

@@ -23,7 +23,7 @@ import {
   type TaxCalculationInput,
 } from "@/lib/multi/stripe";
 import type { GiftInput } from "@/lib/multi/types";
-import { ADDON_VARIANTS, ADDRESS_A, catalog, CUSTOM_GRAPHIC, CUSTOM_VARIANTS, FEDEX_DATE, HUB, LIBRARY_GRAPHIC } from "./fixtures";
+import { ADDON_VARIANTS, ADDRESS_A, CUSTOM_GRAPHIC, CUSTOM_VARIANTS, FEDEX_DATE, HUB, LIBRARY_GRAPHIC } from "./fixtures";
 import { artSha, fakeFetch, newWorld, type World } from "./harness";
 
 /**
@@ -346,8 +346,9 @@ export class FakePaper implements PaperPort {
   cancelDown = false;
   /** GET /api/intake/catalog: the bodies Paper knows and whether a FedEx
    *  piñata must carry a phone (false = Paper has a number of its own). */
-  // (Paper's list is the hub catalog's bodyStyles[].name, compared on letters only)
-  bodies = ["Camo", "Chonky", "Googly", "Pink Unicorn", "Standard"];
+  // (Paper's list is the hub catalog's bodyStyles[].sku without "CUSTOM-",
+  // compared on letters only)
+  bodies = ["CAMO", "CHONKY", "GOOGLY", "PINK UNICORN", "STANDARD"];
   // (false: the owner's set-up — the company number on every FedEx label)
   fedexNeedsRecipientPhone = false;
   /** catalog fedexPhoneWithoutRecipientPhone ("settings": the company's number is set) */
@@ -574,16 +575,7 @@ export async function install(hub: Partial<World> = {}): Promise<Fakes> {
     paper: new FakePaper(),
     shopify: new FakeShopify(),
     mail: new FakeMail(),
-    // The group-order tests' hub names the pink unicorn "Pink Unicorn", as its
-    // SKU (CUSTOM-PINK UNICORN) does: Paper names bodies by the hub's name and
-    // requires the SKU to name the same body. (The shared fixture keeps "Pink
-    // Uni" for the one-person checkout's golden snapshots.)
-    hub: newWorld({
-      bodyStyles: catalog(hub.variant ?? "default").bodyStyles.map((s) =>
-        s.id === "pink-uni" ? { ...s, name: "Pink Unicorn" } : s,
-      ),
-      ...hub,
-    }),
+    hub: newWorld(hub),
     paidEvents: [],
   };
   vi.stubGlobal("fetch", fakeFetch(fakes.hub));

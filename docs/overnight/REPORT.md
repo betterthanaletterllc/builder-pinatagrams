@@ -586,21 +586,20 @@ the night) added two read-only calls. The builder uses both.
 - **The store's own SKU** (`CUSTOM-PINK UNICORN`, with its space) is sent now. Paper's
   updated contract takes it and files the piñata exactly as a Shopify order for the same
   body.
-- **The body is named by the hub's name for the style** (`bodyStyle` = the hub catalog's
-  `bodyStyles[].name`, e.g. "Pink Unicorn"), because Paper's list of bodies is now that same
-  list, compared on letters only. It is never worked out from the id or the SKU: an id like
-  `grad` need not match its name. Without a name it falls back to the SKU's body.
-- **Paper's final contract still requires the SKU to name the same body as `bodyStyle`**
-  ("SKU and body style", rule 1). Paper's list of bodies is the hub's names. So **a style
-  whose hub name and SKU name different bodies cannot be taken by Paper at all.** One
-  example: name "Pink Uni" with SKU `CUSTOM-PINK UNICORN`. Paper also reads a bare `GRAD`
-  in a SKU as `STANDARD`. The builder refuses such a piñata before payment (cart page and
-  Pay), and the staff alert address gets "a body's name and SKU disagree", naming both.
-  **The fix is in the hub:** make each style's name and SKU name the same body. Letters and
-  digits are compared; spaces, hyphens and case are not. The builder's own test data names
-  the pink unicorn "Pink Uni". If the live hub does too, Pink Unicorn group orders will be
-  refused until that is changed. Tests run the dry run over four bodies in the hub's catalog
-  shape (`tests/multi/hub-bodies.test.ts`).
+- **The body is the SKU's body.** `bodyStyle` is the hub catalog's `bodyStyles[].sku` with
+  "CUSTOM-" removed ("PINK UNICORN", "GRAD"); where the hub has no `sku` yet, the old
+  spelling's body. Paper builds its list of bodies the same way from the same field (the
+  agreed fix, on Paper's side), so the SKU and `bodyStyle` always name the same body, as
+  Paper's rule 1 requires. The hub's `name` ("Pink Uni") is for display only and is not sent,
+  so a name that differs from its SKU no longer matters.
+- The builder still checks both of Paper's body rules before payment: the SKU must name the
+  body sent, and Paper's list (from its catalog) must hold it. Either failing refuses that
+  piñata on the cart page and at Pay, and the staff alert address is told which. **Until
+  Paper's change is deployed, Paper's list is the hub's names.** A body whose name differs
+  from its SKU (e.g. "Pink Uni" / `CUSTOM-PINK UNICORN`) is then refused before payment
+  with "the hub sells a body Paper doesn't know". Tests run the dry run over four bodies in
+  the hub's catalog shape, with display names that differ from their SKUs
+  (`tests/multi/hub-bodies.test.ts`).
 - Paper's catalog now says whether FedEx labels carry the company's number
   (`fedexPhoneWithoutRecipientPhone`). If it says none is set, FedEx still goes (Paper
   labels it as it does a Shopify order), and staff get one email a day to set it.
@@ -929,7 +928,7 @@ lists five narrowings, marked ✱. Each was checked against what the builder sen
 
 | ✱ | Paper's rule | The builder |
 |---|---|---|
-| 4 | A body the hub doesn't list is refused | Sends the hub's name for the style; refuses before payment any body Paper's catalog lacks, and any whose hub name and SKU disagree (3.11) |
+| 4 | A body the hub doesn't list is refused | Sends the SKU's body (the hub's `sku` without "CUSTOM-"), which Paper's list is built from; refuses before payment any body Paper's catalog lacks (3.11) |
 | 6 | A reference may not start `B-`/`S-`, nor be four or more digits only | `MA-1001` (preview `MT-…`): fine. Its copy of the rules checks both |
 | 7 | No C0 control characters in any text; the message keeps line breaks and tabs | Names and addresses were already cleaned; the message is now cleaned too (control characters removed, line breaks and tabs kept). Its copy checks every field |
 | 8 | Art on Shopify's CDN only under this store's own folder | Only this store's folder is fetched or sent; its copy checks it |

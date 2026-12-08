@@ -86,10 +86,9 @@ export async function fedexOffAlert(why: "no_number" | "no_catalog"): Promise<vo
 /**
  * Would Paper take this piñata's body? Two of Paper's rules ("SKU and body
  * style"; "Which bodies Paper takes"):
- *   "sku_mismatch" — the hub's name for the style and its SKU name different
- *                    bodies (no bodyStyle can satisfy both: Paper's list is
- *                    the names, and the SKU must name the same body);
- *   "unknown"      — Paper's list (the catalog, when read) lacks the name.
+ *   "sku_mismatch" — the SKU doesn't name the body sent (cannot happen while
+ *                    both come from the hub's sku; checked all the same);
+ *   "unknown"      — Paper's list (the catalog, when read) lacks the body.
  */
 export function bodyProblem(cat: PaperCatalog | null, sku: string, bodyStyle: string): null | "sku_mismatch" | "unknown" {
   if (!skuNamesBody(sku, bodyStyle)) return "sku_mismatch";
@@ -107,8 +106,8 @@ export async function bodyProblemAlert(
   if (why === "unknown") return bodyMismatchAlert(bodyStyle, paperBodies ?? []);
   const day = new Date().toISOString().slice(0, 10);
   await alertStaff(`ma-paper-skuname-${bodyKey(bodyStyle)}-${day}`.slice(0, 120), "Group orders: a body's name and SKU disagree", [
-    `The hub calls a body "${bodyStyle}", but its SKU is ${sku}. Paper names bodies by the hub's name and requires the SKU to name the same body, so it would refuse this piñata.`,
-    "Nothing was charged; the buyer was asked to remove it. Make the hub's name and SKU name the same body (letters and digits are compared; spaces, hyphens and case are not).",
+    `A piñata's body was sent as "${bodyStyle}" with the SKU ${sku}, and the two don't name the same body, so Paper would refuse it.`,
+    "Nothing was charged; the buyer was asked to remove it. Check that body's sku in the hub's catalog (bodyStyles[].sku).",
   ]);
 }
 

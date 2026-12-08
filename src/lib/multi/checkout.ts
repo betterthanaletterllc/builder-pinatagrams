@@ -182,20 +182,19 @@ export const PAPER_SKU_SPELLING: "hyphen" | "store" = "store";
 
 export function paperSkuFor(
   styleId: string,
-  /** The hub's style: its `sku` (order-core customSkuFor) and its `name`. */
-  style?: { sku?: unknown; name?: unknown } | null,
+  /** The hub's style: its `sku` (order-core customSkuFor). */
+  style?: { sku?: unknown } | null,
   spelling: "hyphen" | "store" = PAPER_SKU_SPELLING,
 ): { sku: string; bodyStyle: string } {
   const storeSku = customSkuFor(styleId, style); // "CUSTOM-PINK UNICORN"
-  const body = storeSku.replace(/^CUSTOM-/, "").trim(); // "PINK UNICORN"
-  // Paper's list of bodies is the hub catalog's bodyStyles[].name, compared
-  // on letters only — so the body is named by the hub's NAME for this style
-  // ("Pink Uni"), never worked out from the SKU or the id (an id like "grad"
-  // need not match its name). Without a name: the SKU's body, as before.
-  const name = typeof style?.name === "string" ? style.name.replace(/\s+/g, " ").trim().slice(0, 40) : "";
+  // The body is the hub's SKU without "CUSTOM-" ("PINK UNICORN", "GRAD"):
+  // Paper builds its list of bodies the same way from the same catalog
+  // field, so bodyStyle and SKU always name the same body. The hub's `name`
+  // ("Pink Uni") is for display only and is not sent.
+  const body = storeSku.replace(/^CUSTOM-/, "").trim().slice(0, 40);
   return {
     sku: spelling === "store" ? storeSku : `CUSTOM-${body.replace(/[^A-Za-z0-9+_.]+/g, "-")}`,
-    bodyStyle: name || body.toLowerCase(),
+    bodyStyle: body,
   };
 }
 

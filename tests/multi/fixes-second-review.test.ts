@@ -187,12 +187,12 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     const { paperSkuFor, PAPER_SKU_SPELLING } = await import("@/lib/multi/checkout");
     const { unitProblem } = await import("@/lib/multi/paper-contract");
     expect(PAPER_SKU_SPELLING).toBe("store");
-    // without the hub's style: the body as the SKU spells it
-    expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
-    expect(paperSkuFor("pink-uni", null, "hyphen")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "pink unicorn" });
-    expect(paperSkuFor("googly")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
-    expect(paperSkuFor("pink-uni", null, "store")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
-    expect(paperSkuFor("googly", null, "store")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "googly" });
+    // the body is the SKU's body (Paper builds its list the same way)
+    expect(paperSkuFor("pink-uni")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "PINK UNICORN" });
+    expect(paperSkuFor("pink-uni", null, "hyphen")).toEqual({ sku: "CUSTOM-PINK-UNICORN", bodyStyle: "PINK UNICORN" });
+    expect(paperSkuFor("googly")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "GOOGLY" });
+    expect(paperSkuFor("pink-uni", null, "store")).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "PINK UNICORN" });
+    expect(paperSkuFor("googly", null, "store")).toEqual({ sku: "CUSTOM-GOOGLY", bodyStyle: "GOOGLY" });
     // both spellings pass the contract; two spaces in a row, or a body the SKU doesn't name, do not
     const base = {
       unitRef: "MA-1001-1", fillings: ["Candy"], addOns: [], message: "",
@@ -204,9 +204,9 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", null, "hyphen") }, "units[0]")).toBeNull();
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni", null, "store") }, "units[0]")).toBeNull();
     expect(unitProblem({ ...base, sku: "CUSTOM-PINK  UNICORN", bodyStyle: "pink unicorn" }, "units[0]")?.field).toBe("units[0].sku");
-    // the body is the hub's NAME for the style (Paper's list is those names), not the SKU's spelling
-    expect(paperSkuFor("pink-uni", { name: "Pink Uni", sku: "CUSTOM-PINK UNICORN" })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" });
-    expect(paperSkuFor("grad", { name: "Graduation Cap", sku: "CUSTOM-GRADUATION CAP" })).toEqual({ sku: "CUSTOM-GRADUATION CAP", bodyStyle: "Graduation Cap" });
+    // the hub's display name plays no part: the body is the SKU's
+    expect(paperSkuFor("pink-uni", { name: "Pink Uni", sku: "CUSTOM-PINK UNICORN" } as { sku: string })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "PINK UNICORN" });
+    expect(paperSkuFor("grad", { name: "Graduation Cap", sku: "CUSTOM-GRAD" } as { sku: string })).toEqual({ sku: "CUSTOM-GRAD", bodyStyle: "GRAD" });
     // Paper's rule 1: the SKU must name the body bodyStyle names (the hub's name)
     expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Unicorn" }, "units[0]", undefined, { bodies: ["Pink Unicorn"] })).toBeNull();
     expect(unitProblem({ ...base, sku: "CUSTOM-PINK UNICORN", bodyStyle: "Pink Uni" }, "units[0]", undefined, { bodies: ["Pink Uni"] })?.field).toBe("units[0].bodyStyle");
@@ -214,10 +214,10 @@ describe("the SKU spelling for Paper (one function decides it)", () => {
     expect(unitProblem({ ...base, sku: "CUSTOM-GOOGLY", bodyStyle: "Googly" }, "units[0]", undefined, { bodies: ["Pink Unicorn"] })?.field).toBe("units[0].sku");
     // the hub's catalog states the SKU (one catalog, the owner's decision); the
     // builder's old spelling is only the fallback while the hub lacks it
-    expect(paperSkuFor("pink-uni", { sku: "CUSTOM-PINK UNICORN" })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "pink unicorn" });
-    expect(paperSkuFor("rose-uni", { sku: " CUSTOM-ROSE UNICORN " })).toEqual({ sku: "CUSTOM-ROSE UNICORN", bodyStyle: "rose unicorn" });
-    expect(paperSkuFor("rose-uni", { sku: "" })).toEqual({ sku: "CUSTOM-ROSE UNI", bodyStyle: "rose uni" }); // fallback
-    expect(paperSkuFor("rose-uni", { sku: "PINK UNICORN" })).toEqual({ sku: "CUSTOM-ROSE UNI", bodyStyle: "rose uni" }); // not a CUSTOM- SKU: fallback
+    expect(paperSkuFor("pink-uni", { sku: "CUSTOM-PINK UNICORN" })).toEqual({ sku: "CUSTOM-PINK UNICORN", bodyStyle: "PINK UNICORN" });
+    expect(paperSkuFor("rose-uni", { sku: " CUSTOM-ROSE UNICORN " })).toEqual({ sku: "CUSTOM-ROSE UNICORN", bodyStyle: "ROSE UNICORN" });
+    expect(paperSkuFor("rose-uni", { sku: "" })).toEqual({ sku: "CUSTOM-ROSE UNI", bodyStyle: "ROSE UNI" }); // fallback
+    expect(paperSkuFor("rose-uni", { sku: "PINK UNICORN" })).toEqual({ sku: "CUSTOM-ROSE UNI", bodyStyle: "ROSE UNI" }); // not a CUSTOM- SKU: fallback
     // a body Paper's catalog doesn't list is refused on the SKU
     expect(unitProblem({ ...base, ...paperSkuFor("pink-uni") }, "units[0]", undefined, { bodies: ["STANDARD"] })?.field).toBe("units[0].sku");
   });

@@ -4,7 +4,7 @@ import { startMultiCheckout, type StartInput } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
 import { giftsOf } from "@/lib/multi/store";
 import type { CartRow, FrozenOrder, GiftInput, GiftRow } from "@/lib/multi/types";
-import { ADDRESS_B, catalog, CUSTOM_GRAPHIC, line, NOW, USPS_DATE } from "../helpers/fixtures";
+import { ADDRESS_B, CUSTOM_GRAPHIC, line, NOW, USPS_DATE } from "../helpers/fixtures";
 import { newWorld, runCheckout } from "../helpers/harness";
 import { clientKey, freshDb, gift, install, wipe, type Fakes } from "../helpers/multi";
 
@@ -78,8 +78,7 @@ describe("(unwired Shopify route) the Shopify order decided at payment time", ()
       tags: string[];
       customAttributes: { key: string; value: string }[];
     };
-    // the shared hub as the one-person checkout sees it ("Pink Uni"), to compare the two
-    f = await install({ variant: "version-b", bodyStyles: catalog("version-b").bodyStyles });
+    f = await install({ variant: "version-b" });
     const gifts = picks.map((p) => gift(p));
     const { quoteCart, loadWorld } = await import("@/lib/multi/quote");
     const { freshGiftTax } = await import("@/lib/multi/tax");
