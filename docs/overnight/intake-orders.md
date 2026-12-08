@@ -227,8 +227,14 @@ meant, and **`bodyStyle` decides**:
 The hub is the source of truth for what is sold. Paper reads the bodies from
 the hub's one public catalog (`/api/public/catalog`, the same answer Paper
 already reads its delivery calendar from, read once and kept five minutes):
-each entry of `bodyStyles`, by its `name`, matched with the same equivalence
-as `bodyStyle` (space, hyphen, underscore and case do not count).
+each entry of `bodyStyles`, by the body its **`sku`** names with the `CUSTOM-`
+prefix taken off (`CUSTOM-PINK UNICORN` → `PINK UNICORN`, `CUSTOM-GRAD` →
+`GRAD`), matched with the same equivalence as `bodyStyle` (space, hyphen,
+underscore and case do not count). The hub's display `name` ("Pink Uni") is
+shown on the order page only and is never matched. A style without `sku` is
+matched by its `name` (older hub answers). Paper does not pool bodies: a
+`CUSTOM-GRAD` with `bodyStyle` `GRAD` is taken as GRAD; pooling is a stock
+matter for the hub.
 
 - The hub answers: exactly the bodies it lists (plus the override below) —
   also when Paper has seen other bodies on past orders.
@@ -818,3 +824,5 @@ way a paid cart could break Paper or be mistaken for something else.
 19. Written down, unchanged: lower-case `state` / `country` are taken; art
     addresses may carry a query string; `discount.cents` is at most
     100,000,000.
+
+20. **Bodies are matched on the hub's `sku`, not its display name** (added later on 2026-12-08): see "Which bodies Paper takes". `bodiesSource` is unchanged (`hub` | `fallback`). Before this, a hub display name that differed from the SKU spelling ("Pink Uni" on `CUSTOM-PINK UNICORN`) made that body impossible to send.
