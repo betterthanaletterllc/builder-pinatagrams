@@ -100,7 +100,37 @@ export type RefundOpts = {
   /** Paper's eventId for that request: recorded with the claim itself, so
    *  only the request that claimed the refund can later be told it's done. */
   paperEventId?: string;
+  /** A second named person who approved it: required on the staff page once
+   *  the cart's refunds, this one counted, pass APPROVAL_OVER_CENTS. */
+  approver?: string;
 };
+
+/** Over this many cents refunded on one cart (counting the new refund),
+ *  a second named person must approve a staff-page refund — the rule Paper
+ *  and the Portal apply. Paper applies it to its own requests itself. */
+export const APPROVAL_OVER_CENTS = 50_000;
+
+/**
+ * Money refunded on this payment that no piñata's refund accounts for:
+ * refunds made in Stripe's dashboard (or anywhere else around the staff
+ * page and Paper). Every refund the builder makes carries its piñata's
+ * reference (metadata gift_ref); anything else counts here. Failed and
+ * cancelled refunds don't count.
+ */
+export async function refundedOutside(paymentIntent: string): Promise<number> {
+  const all = (await stripe().listRefunds(paymentIntent)).filter((r) => r.status !== "failed" && r.status !== "canceled");
+  return all.filter((r) => !r.metadata?.gift_ref).reduce((sum, r) => sum + r.amount, 0);
+}
+
+/** "Check Stripe": a refund was made around the builder, or one failed.
+ *  Nothing more is refunded on such a cart until a person has looked. */
+export const OUTSIDE_REFUND_TEXT =
+  "A refund was made on this payment outside the builder (or a refund failed). Check Stripe before refunding anything more; clear the cart's flag once it adds up.";
+/** The two flags that mean money may already have gone back: a refund made
+ *  in Stripe directly (lib/multi/webhook, charge.refunded) and a refund
+ *  Stripe reported as failed. Other flags (a payment to check, a date that
+ *  passed — whose fix may be this very refund) don't stop a staff refund. */
+const refundFlag = (why: string | null) => !!why && /made in Stripe directly|NOT been paid back/.test(why);
 
 async function refundGiftInner(
   db: Db,
@@ -120,6 +150,41 @@ async function refundGiftInner(
   }
   if (gift.refund_status === "refunded") {
     return { ok: true, done: true, message: "This piñata was already refunded." };
+  }
+  // Never refund on top of money that went back around the builder: the
+  // same piñata could be paid back twice. (A flag about refunds means a
+  // person must look first; other flags — a payment to check, say — don't
+  // stop a refund.)
+  if (refundFlag(cart.needs_review) || (opts.fromPaper && cart.needs_review)) {
+    return { ok: false, code: "check_stripe", error: OUTSIDE_REFUND_TEXT };
+  }
+  try {
+    if ((await refundedOutside(cart.stripe_payment_intent)) > 0) {
+      return { ok: false, code: "check_stripe", error: OUTSIDE_REFUND_TEXT };
+    }
+  } catch (e) {
+    return { ok: false, code: "stripe_unreachable", error: `Couldn't check the payment's refunds in Stripe: ${errText(e)}` };
+  }
+  // A second person for big refunds (staff page only; Paper applies the
+  // same rule before it asks).
+  if (!opts.fromPaper && gift.refund_status === "none") {
+    const done = await db.query<{ cents: string | number | null }>(
+      `select coalesce(sum(coalesce(refund_cents, total_cents)), 0) as cents from builder_multi_gifts
+        where cart_id = $1 and refund_status <> 'none'`,
+      [cart.id],
+    );
+    const total = Number(done.rows[0]?.cents ?? 0) + gift.total_cents;
+    if (total > APPROVAL_OVER_CENTS) {
+      const approver = (opts.approver ?? "").trim().slice(0, 80);
+      if (!approver || approver.toLowerCase() === actor.toLowerCase()) {
+        return {
+          ok: false,
+          code: "approval",
+          error: `Refunds on this order would come to $${(total / 100).toFixed(2)}: over $${APPROVAL_OVER_CENTS / 100}, a second person must approve. Enter their name under "Approved by".`,
+        };
+      }
+      opts = { ...opts, reason: `${reason} (approved by ${approver})` };
+    }
   }
   const viaShopify = cart.fulfillment === "shopify";
   // An order that may be mid-creation is left alone until we know.
@@ -162,7 +227,7 @@ async function refundGiftInner(
           and (order_status in ('pending', 'failed', 'created', 'canceled')
                or (order_status in ('creating', 'unknown') and order_claimed_at < $5::timestamptz))
         returning *`,
-      [gift.id, reason, actor, nowIso(),
+      [gift.id, opts.reason.trim().slice(0, 300), actor, nowIso(),
         new Date(Date.now() - (viaShopify ? UNKNOWN_WAIT_MS : 2 * 60_000)).toISOString(),
         opts.paperEventId ?? null],
     );
@@ -172,7 +237,7 @@ async function refundGiftInner(
     gift = claim.rows[0];
     await logEvent(db, {
       cartId: cart.id, giftId: gift.id, actor, action: "refund_started",
-      detail: { reason, cents: gift.refund_cents, evenIfShipped: opts.evenIfShipped === true },
+      detail: { reason, cents: gift.refund_cents, evenIfShipped: opts.evenIfShipped === true, ...(opts.approver ? { approver: opts.approver } : {}) },
     });
   } else {
     // Carrying on a refund someone started: take it over only if nobody is
@@ -290,7 +355,9 @@ async function refundGiftInner(
         (await stripe().refund({
           paymentIntent: cart.stripe_payment_intent,
           cents,
-          key: `ma-refund-${gift.id}`,
+          // a new key after a refund that failed (Stripe would give the
+          // failed one back for the old key for 24 hours)
+          key: gift.refund_attempts > 0 ? `ma-refund-${gift.id}-${gift.refund_attempts}` : `ma-refund-${gift.id}`,
           meta: { cart_ref: cart.ref, gift_ref: gift.ref, by: actor },
         }));
       if (refund.amount !== cents) {
@@ -298,6 +365,12 @@ async function refundGiftInner(
       }
       if (refund.status === "failed" || refund.status === "canceled") {
         return stop(db, gift, `Stripe says the refund ${refund.status}.`);
+      }
+      // Done only once Stripe says so: a refund still on its way can yet
+      // fail. The next press finds it (by the piñata's reference) and goes
+      // on when it has succeeded.
+      if (refund.status !== "succeeded") {
+        return stop(db, gift, `Stripe is still processing the refund (${refund.status}) — press Refund again in a few minutes.`);
       }
       gift = await setStep(db, gift, "money", { stripeRefundId: refund.id });
       await logEvent(db, {

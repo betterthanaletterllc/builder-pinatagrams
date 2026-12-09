@@ -7,7 +7,7 @@ import { PRIORITY_LABEL, priorityNotice } from "./carrier-label";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { fedexCannotDeliver } from "./paper-contract";
 import { carrierChangedEmail, mail, shippedEmail } from "./receipt";
-import { refundGift } from "./refund";
+import { refundedOutside, refundGift } from "./refund";
 import { cartById, giftsOf, logEvent, nowIso } from "./store";
 import type { CartRow, GiftRow } from "./types";
 
@@ -436,6 +436,22 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
     ]);
     return done("already_refunded", gift.stripe_refund_id, gift.refund_cents ?? gift.total_cents);
   }
+  // A NEW request for the whole of a piñata already refunded in full on the
+  // staff page: that refund is the answer. (One refunded at another Paper
+  // request's asking is refused below: Paper already has its answer.) Paper
+  // records it (unit.refunded) and the hub drops a repeat of the same
+  // refund id, so the hub's revenue and tax learn of staff-page refunds too.
+  if (
+    gift.refund_status === "refunded" && !gift.refund_event_id && gift.stripe_refund_id &&
+    n.amountCents === gift.total_cents && (gift.refund_cents ?? gift.total_cents) === gift.total_cents
+  ) {
+    await db.query(
+      `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ($1, $2, $3, $4, $5)
+       on conflict (id) do update set outcome = excluded.outcome`,
+      [id, n.event, cart.id, nowIso(), `refunded:${gift.stripe_refund_id}:${gift.total_cents}`],
+    );
+    return done("already_refunded", gift.stripe_refund_id, gift.total_cents);
+  }
   // A NEW request for a piñata refunded before (from Paper or the staff
   // page): more than was paid, counting that refund.
   if (gift.refund_status !== "none" && !ours) {
@@ -458,6 +474,16 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
   }
   const disputed = await db.query(`select 1 from builder_multi_log where cart_id = $1 and action = 'dispute' limit 1`, [cart.id]);
   if (disputed.rows[0]) return refuse("The buyer's bank has opened a dispute on this payment. Answer it in Stripe; it can't be refunded here.");
+  // Money already went back around the builder (Stripe's dashboard), or the
+  // cart waits for a person: refunding now could pay the same piñata twice.
+  if (cart.needs_review) return refuse("A refund was made outside the staff page, or this order waits for a person; check Stripe and the builder's staff page.");
+  try {
+    if ((await refundedOutside(cart.stripe_payment_intent!)) > 0) {
+      return refuse("A refund was made outside the staff page; check Stripe.");
+    }
+  } catch {
+    return { status: 503, outcome: "couldn't check refunds", body: { error: "Stripe didn't answer; nothing was refunded. Ask again in a minute." } };
+  }
   const paidMs = new Date(cart.paid_at ?? cart.created_at).getTime();
   if (Date.now() - paidMs > REFUND_MAX_AGE_DAYS * 86_400_000) {
     return refuse(`This payment is more than ${REFUND_MAX_AGE_DAYS} days old; refund it in Stripe by hand.`);

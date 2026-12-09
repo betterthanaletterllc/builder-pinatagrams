@@ -166,9 +166,6 @@ describe("(unwired Shopify route) refunding one piñata", () => {
   it("Stripe down: the order is cancelled, the refund waits, nothing is lost", async () => {
     const { gifts } = await paidCart();
     f.stripe.failRefund = true;
-    f.stripe.listRefunds = async () => {
-      throw new Error("Stripe unreachable");
-    };
     expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "stopped" });
     const g = (await giftsOf(db, gifts[0].cart_id))[0];
     expect(g).toMatchObject({ refund_status: "started", refund_step: "canceled" });

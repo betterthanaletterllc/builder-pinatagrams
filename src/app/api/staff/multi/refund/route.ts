@@ -13,7 +13,9 @@ export const maxDuration = 60;
  * it at Paper (refused once labelled or shipped, unless staff tick "refund
  * even if it has shipped"), refund it through Stripe, reverse its Stripe
  * Tax record, email the buyer. Signed-in staff only; name and reason
- * required.
+ * required, and a second person's name ("approver") once the order's
+ * refunds pass $500 (lib/multi/refund APPROVAL_OVER_CENTS). Refused when
+ * money went back around the builder (Stripe's dashboard): check Stripe.
  */
 export async function POST(req: Request) {
   if (!multiBackendReady()) return NextResponse.json({ error: "Not found." }, { status: 404 });
@@ -24,6 +26,7 @@ export async function POST(req: Request) {
       actor: String(body?.actor ?? ""),
       reason: String(body?.reason ?? ""),
       evenIfShipped: body?.evenIfShipped === true,
+      approver: typeof body?.approver === "string" ? body.approver : undefined,
     });
     return r.ok
       ? NextResponse.json({ ok: true, message: r.message })

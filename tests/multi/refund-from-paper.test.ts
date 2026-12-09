@@ -140,12 +140,19 @@ describe("a refund started in Paper", () => {
     expect(f.stripe.refunds).toHaveLength(0);
   });
 
-  it("a piñata already refunded from the builder's staff page: Paper's request is refused, nothing refunded twice", async () => {
+  it("a piñata already refunded in full on the builder's staff page: Paper hears already_refunded with that refund, nothing refunded twice", async () => {
     const cart = await paidCart();
     const { refundGift } = await import("@/lib/multi/refund");
     const [a] = await giftsOf(db, cart.id);
     expect((await refundGift(db, a.id, { actor: "Staff", reason: "Asked by phone" })).ok).toBe(true);
-    expect((await handlePaperNotice(db, request())).status).toBe(422);
+    const [a2] = await giftsOf(db, cart.id);
+    expect(await handlePaperNotice(db, request())).toMatchObject({
+      status: 200,
+      body: { result: "already_refunded", refundId: a2.stripe_refund_id, amountCents: 4871 },
+    });
+    // the same answer on Ask again; a part of it is still refused
+    expect((await handlePaperNotice(db, request())).body).toMatchObject({ result: "already_refunded", refundId: a2.stripe_refund_id });
+    expect((await handlePaperNotice(db, request({ eventId: "refund-evt-9", amountCents: 1000 }))).status).toBe(422);
     expect(f.stripe.refunds).toHaveLength(1);
   });
 

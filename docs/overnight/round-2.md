@@ -101,6 +101,20 @@ Hub (A3), and, if the piñata had not shipped and staff chose "cancel and refund
 The channel emails the buyer its usual refund email. Paper's refund button starts off, per
 channel. Large refunds keep the Portal's approval rule ($500, admins) on Paper's side.
 
+**Builder, after the money review (2026-12-09):**
+- `already_refunded` can answer a **new** eventId: when Paper asks for the whole of a piñata
+  that staff already refunded in full on the builder's staff page, the builder answers
+  `200 { "result": "already_refunded", "refundId", "amountCents" }` with that refund. Paper
+  treats it as done and sends `unit.refunded`; the Hub drops a repeat of the same refund id.
+  (A piñata refunded at another Paper request's asking is still refused: Paper already has
+  that answer.)
+- `422` also when money went back around the builder (a refund made in Stripe's dashboard,
+  or a refund Stripe reported as failed): "check Stripe".
+- A refund still pending at Stripe is answered `503` (not known yet; Ask again), never
+  `refunded`.
+- The builder's staff page applies the same $500 rule: once an order's refunds, the new one
+  counted, pass $500, a second named person must approve.
+
 ## D. Builder, Stripe path only (owner: Builder)
 
 - Marketing opt-in checkbox on the group checkout; unticked by default; sent to Paper as

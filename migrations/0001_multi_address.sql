@@ -261,3 +261,7 @@ create table if not exists builder_multi_charges (
   updated_at       timestamptz not null
 );
 create index if not exists builder_multi_charges_cart_idx on builder_multi_charges (cart_id);
+
+-- A refund Stripe reported as failed puts the piñata back to unrefunded;
+-- the next try uses a new Stripe key (attempt number).
+alter table builder_multi_gifts add column if not exists refund_attempts integer not null default 0;

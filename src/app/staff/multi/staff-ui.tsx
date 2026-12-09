@@ -157,6 +157,7 @@ export function RefundButton({
   const [name, setName] = useStaffName();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
+  const [approver, setApprover] = useState("");
   const [shipped, setShipped] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -183,6 +184,15 @@ export function RefundButton({
           onChange={(e) => setReason(e.target.value)}
         />
       </div>
+      <div className={s.row}>
+        <input
+          className={s.input}
+          placeholder="Approved by (a second person, over $500)"
+          aria-label="Approved by"
+          value={approver}
+          onChange={(e) => setApprover(e.target.value)}
+        />
+      </div>
       <label className={s.small}>
         <input type="checkbox" checked={shipped} onChange={(e) => setShipped(e.target.checked)} /> Refund even if it has
         already shipped
@@ -199,6 +209,7 @@ export function RefundButton({
               actor: name,
               reason: reason || "continuing an earlier refund",
               evenIfShipped: shipped,
+              ...(approver.trim() ? { approver } : {}),
             });
             setBusy(false);
             setMsg(r);

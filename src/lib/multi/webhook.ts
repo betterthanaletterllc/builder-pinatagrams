@@ -110,9 +110,21 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
       );
       const gift = r.rows[0];
       if (!gift) return done(null, "not ours");
-      const why = `Stripe says the refund for ${gift.ref} ${obj.status} — the buyer has NOT been paid back`;
+      // The money didn't go back: the piñata is NOT refunded. Put it back
+      // to unrefunded (the next try uses a new Stripe key), and hold the
+      // cart for a person — Paper may have cancelled the piñata, and its
+      // tax record may already have been reversed.
+      await db.query(
+        `update builder_multi_gifts
+            set refund_status = 'none', refund_step = null, refund_claimed_at = null, stripe_refund_id = null,
+                refund_event_id = null, refund_attempts = refund_attempts + 1,
+                refund_error = $2, updated_at = $3
+          where id = $1 and stripe_refund_id = $4`,
+        [gift.id, `Stripe says the refund ${obj.status}: the buyer has NOT been paid back. Refund again once the cart is checked.`, nowIso(), String(obj.id)],
+      );
+      const why = `Stripe says the refund for ${gift.ref} ${obj.status} — the buyer has NOT been paid back. The piñata is back to "not refunded" (check whether Paper cancelled it and whether its tax record was reversed), then refund it again`;
       await flagForReview(db, gift.cart_id, why);
-      await logEvent(db, { cartId: gift.cart_id, giftId: gift.id, actor: "stripe", action: "needs_review", detail: { why } });
+      await logEvent(db, { cartId: gift.cart_id, giftId: gift.id, actor: "stripe", action: "refund_failed", detail: { why, refund: String(obj.id) } });
       return done(gift.cart_id, "refund failed");
     }
 

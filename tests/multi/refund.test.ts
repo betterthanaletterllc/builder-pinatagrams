@@ -152,18 +152,28 @@ describe("refunding one piñata", () => {
     expect(f.stripe.refunds).toHaveLength(1);
   });
 
-  it("Stripe down: the piñata is cancelled at Paper, the refund waits, and finishing it later refunds once", async () => {
+  it("Stripe down before anything: nothing starts (the payment's refunds can't be checked); later it refunds once", async () => {
     const { gifts } = await paidCart();
-    f.stripe.failRefund = true;
     const listRefunds = f.stripe.listRefunds.bind(f.stripe);
     f.stripe.listRefunds = async () => {
       throw new Error("Stripe unreachable");
     };
+    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "stripe_unreachable" });
+    expect((await giftsOf(db, gifts[0].cart_id))[0]).toMatchObject({ refund_status: "none" });
+    expect(f.paper.unit("MA-1001", "MA-1001-1").status).not.toBe("cancelled");
+    f.stripe.listRefunds = listRefunds;
+    expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: true, done: true });
+    expect(f.stripe.refunds).toHaveLength(1);
+    expect(f.paper.cancelCalls).toEqual(["MA-1001-1"]);
+  });
+
+  it("Stripe down mid-way: the piñata is cancelled at Paper, the refund waits, and finishing it later refunds once", async () => {
+    const { gifts } = await paidCart();
+    f.stripe.failRefund = true;
     expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: false, code: "stopped" });
     expect((await giftsOf(db, gifts[0].cart_id))[0]).toMatchObject({ refund_status: "started", refund_step: "canceled" });
     expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("cancelled");
     f.stripe.failRefund = false;
-    f.stripe.listRefunds = listRefunds;
     expect(await refundGift(db, gifts[0].id, who)).toMatchObject({ ok: true, done: true });
     expect(f.stripe.refunds).toHaveLength(1);
     expect(f.paper.cancelCalls).toEqual(["MA-1001-1"]); // not cancelled twice

@@ -246,6 +246,8 @@ export type GiftRow = {
   refund_cents: number | null;
   /** The Paper refund request (eventId) that claimed this refund, if any. */
   refund_event_id: string | null;
+  /** Refunds Stripe reported as failed (the next uses a new Stripe key). */
+  refund_attempts: number;
   stripe_refund_id: string | null;
   refund_error: string | null;
   created_at: Date;
