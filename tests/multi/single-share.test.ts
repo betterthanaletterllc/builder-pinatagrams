@@ -38,6 +38,7 @@ const ALL = {
   PAPER_INTAKE_URL: "https://paper.test",
   PAPER_INTAKE_SECRET: "intake-token-for-tests-0123456789abcdef",
   PAPER_NOTIFY_SECRET: "notify-secret-for-tests-0123456789abcdef",
+  HUB_DISCOUNT_TOKEN: "hub-discount-token-for-tests-0123456789",
   RESEND_API_KEY: "re_fake",
   MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
     MULTI_RECEIPT_REPLY_TO: "help@example.com",

@@ -756,7 +756,7 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `MULTI_RECEIPT_REPLY_TO` | required | Where a buyer's reply goes (the receipt says "reply to fix a mistake") |
 | `MULTI_BUSINESS_ADDRESS` | required | The business's postal address, for every email's footer |
 | `MULTI_ALERT_EMAIL` | optional, recommended | Gets one email a day listing paid orders that need a person |
-| `HUB_DISCOUNT_TOKEN` | optional, needed for discount codes | Equal to the hub's `HUB_DISCOUNT_TOKEN`. Lets the hub state each code's limits to this server. Without it, every code is refused on group orders |
+| `HUB_DISCOUNT_TOKEN` | required (32+ characters) | Equal to the hub's `HUB_DISCOUNT_TOKEN`. Lets the hub state each code's limits to this server. The hub ignores a token under 32 characters, so the builder treats one as not set: group orders stay off and the staff page names it (16.6) |
 | `PAPER_MARKETING_OPT_IN` | switch (round 2) | `on`: send the buyer's marketing opt-in to Paper as `buyer.marketingOptIn`. Only once Paper's intake takes the field (14.1) |
 | `ASK_EMAIL_BEFORE_CHECKOUT` | switch (round 2) | `on`: one optional email field on the one-person journey's last step (14.2) |
 | `META_CAPI`, `META_CAPI_TOKEN` | switch + secret (round 2) | Meta Conversions API for paid group orders (14.3). Optional with it: `META_CAPI_PIXEL_ID`, `META_GRAPH_VERSION`, `META_TEST_EVENT_CODE` |
@@ -815,7 +815,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 471 of 471 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 472 of 472 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1431,7 +1431,7 @@ Each has my recommendation and what happens if nobody answers.
 | D1 | A FedEx piñata to a PO box goes by USPS Priority. Keep charging the FedEx price? (yes / charge the USPS price / charge a Priority price you set) | **Yes**, keep the FedEx price (no price change in the middle of a cart; revisit once real Priority label costs are known) | The FedEx price is charged |
 | D2 | No guaranteed-date fee on a piñata that goes by Priority? (yes / no, refuse the cart instead) | **Yes** | The fee is not charged |
 | D3 | While Paper can't be reached, group checkout is closed (nothing charged). Keep that? (yes / no, take payment and send later) | **Yes** | Group checkout stays closed while Paper is down |
-| D4 | Discount codes on group orders: switch them on at launch by setting `HUB_DISCOUNT_TOKEN` on both the hub and the builder (13.5, steps 4c–4d)? (yes / launch without codes) | **Yes.** The hub now states each code's limits (3.4). Codes limited to some customers or products, and once-per-customer codes the hub can't check (older than 59 days, unless its Shopify app has `read_all_orders`), are refused on group orders with a plain message | Without the two settings, every code is refused on group orders, with a plain message |
+| D4 | Discount codes on group orders: switch them on at launch by setting `HUB_DISCOUNT_TOKEN` on both the hub and the builder (13.5, steps 4c–4d)? (yes / launch without codes) | **Yes.** The hub now states each code's limits (3.4). Codes limited to some customers or products, and once-per-customer codes the hub can't check (older than 59 days, unless its Shopify app has `read_all_orders`), are refused on group orders with a plain message | **Settled (16.6):** the builder's token is now required for group orders, so it is yes |
 | D5 | How long to keep paid group orders' recipient names, addresses and messages? (1 year / 2 years / keep) | **2 years**, then a person deletes them (no automatic deletion is built) | Kept with no end date |
 | D6 | Turn off slow payment methods (bank debits, bank transfers) for this checkout? (yes / no) | **Yes** | They stay on; a late payment is flagged for staff |
 | D7 | Go live while the hub's revenue, COGS and review emails don't count group orders (section 5)? Stock **is** counted once both the hub and Paper have their units link switched on (13.5, steps 4a–4b). (yes / wait for the hub) | **Yes for a soft launch**; the rest of the hub work follows | Nothing blocks launch; revenue, COGS and review emails for group orders are simply missing |
@@ -2255,8 +2255,23 @@ Before/after screenshots at 390px: `docs/overnight/design-shots/`.
   priced; no email field for a lone piñata; a sticky total and "Review & pay" on phones;
   pasted PO-box and military rows are marked and confirmed together.
 
-### 16.6 Checks
+### 16.6 The contract check's last two points (after `f706491`)
 
-Typecheck 0 errors; 58 of 58 source checks and 471 of 471 tests in 36 files pass; the
+- **`HUB_DISCOUNT_TOKEN` under 32 characters counts as not set**, as on the hub (which
+  answers 503 to a shorter one). It is now one of the settings group orders need
+  (`multiMissing`): without it every code would come back unchecked and be refused with no
+  reason shown, so instead group orders (and the single-piñata share) stay off and the staff
+  page names the setting. This changes D4: launching group orders "without codes" is no longer
+  a choice; set the token on both sides (13.5 steps 4c–4d).
+- **Paper waits 15 seconds for a charge's answer.** The builder answers after the tax
+  calculation, the charge, the Stripe Tax record and the email (normally a few seconds; each
+  Stripe call may take up to 15 seconds and the email up to 10 in the worst case). Left as is,
+  because sending the email after answering could lose it on the platform, and a slow answer is
+  safe: Paper shows "not known", its Ask again gets "under way" (503) while the first try is
+  still running, then `already_charged` with the same charge. Nothing is charged twice.
+
+### 16.7 Checks
+
+Typecheck 0 errors; 58 of 58 source checks and 472 of 472 tests in 36 files pass; the
 production build passes. Against the stand-ins: Smoke test A, Smoke test B (main vs branch,
 byte for byte) and the phase-3 rehearsal pass on the final code (`852a7fc`).

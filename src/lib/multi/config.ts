@@ -43,7 +43,12 @@ export const alertEmail = () => env("MULTI_ALERT_EMAIL");
  * Without it the hub leaves the limits out, and every code is refused on
  * group orders (lib/multi/discount: fail closed).
  */
-export const hubDiscountToken = () => env("HUB_DISCOUNT_TOKEN");
+export const hubDiscountToken = () => {
+  // The hub treats a token under 32 characters as not set (its
+  // shared-secret rule) and answers 503, so a shorter one here can't work.
+  const t = env("HUB_DISCOUNT_TOKEN");
+  return t.length >= 32 ? t : "";
+};
 
 /**
  * Send the buyer's marketing opt-in to Paper (buyer.marketingOptIn). Paper
@@ -119,6 +124,9 @@ export function multiMissing(): string[] {
   // shorter one here can't be the right value.
   if (paperSecret().length < 32) missing.push("PAPER_INTAKE_SECRET");
   if (paperNotifySecret().length < 32) missing.push("PAPER_NOTIFY_SECRET");
+  // Without the hub's token every group-order code comes back unchecked (and
+  // is refused); the hub ignores one under 32 characters.
+  if (!hubDiscountToken()) missing.push("HUB_DISCOUNT_TOKEN");
   if (!resendApiKey()) missing.push("RESEND_API_KEY");
   if (!receiptFrom()) missing.push("MULTI_RECEIPT_FROM");
   // Buyers are told to reply to fix a mistake: the reply must reach a person.

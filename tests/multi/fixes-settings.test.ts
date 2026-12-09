@@ -73,6 +73,7 @@ describe("settings", () => {
     PAPER_INTAKE_URL: "https://paper.test",
     PAPER_INTAKE_SECRET: "intake-token-for-tests-0123456789abcdef",
     PAPER_NOTIFY_SECRET: "notify-secret-for-tests-0123456789abcdef",
+    HUB_DISCOUNT_TOKEN: "hub-discount-token-for-tests-0123456789",
     RESEND_API_KEY: "re_fake",
     MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
     MULTI_RECEIPT_REPLY_TO: "help@example.com",
@@ -97,6 +98,17 @@ describe("settings", () => {
     setAll(blank);
     expect(multiMissing()).toEqual(Object.keys(ALL));
     setAll(ALL);
+    expect(multiMissing()).toEqual([]);
+  });
+
+  it("a HUB_DISCOUNT_TOKEN under 32 characters counts as not set (the hub ignores it), and is named as missing", async () => {
+    setAll(ALL);
+    vi.stubEnv("HUB_DISCOUNT_TOKEN", "a".repeat(31));
+    const { hubDiscountToken } = await import("@/lib/multi/config");
+    expect(hubDiscountToken()).toBe("");
+    expect(multiMissing()).toEqual(["HUB_DISCOUNT_TOKEN"]);
+    vi.stubEnv("HUB_DISCOUNT_TOKEN", " " + "a".repeat(32) + " ");
+    expect(hubDiscountToken()).toBe("a".repeat(32));
     expect(multiMissing()).toEqual([]);
   });
 
