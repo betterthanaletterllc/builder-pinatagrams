@@ -815,7 +815,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 469 of 469 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 471 of 471 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -2166,7 +2166,18 @@ same eventId twice. Their findings, all fixed in `852a7fc` unless marked:
 | 121 | Refund and dispute checks ran only on a new eventId. | Also on repeats: a waiting page is closed and the request ends. |
 | 122 | The link email said "we couldn't charge your saved card" when no card was saved; long eventIds broke Stripe's metadata; stuck charges had no alarm. | Wording follows whether a card was saved; eventIds over 200 characters are refused; the sweep reports charges stuck for hours. |
 | 123 | A failed bank payment on a change's page would leave it stuck. | Moot: every page is cards only (16.4). |
-| 124 | **Not fixed:** the ordering connector (branch `feat/ordering-mcp`, not merged, not touched) calls `POST /api/checkout` in-process with no cookies. If it merges with the share on, its one-piñata orders would be drawn afresh each time and could get `stripe:` ids its own tools don't know. | Before merging that branch, have it send a header the routing treats as "Shopify only" (a one-line check in `single-checkout.ts`), or keep the share at 0. |
+| 124 | The ordering connector (branch `feat/ordering-mcp`, not merged, not touched) calls `POST /api/checkout` in-process with no cookies. If it merged with the share on, its one-piñata orders would be drawn afresh each time and could get `stripe:` ids its own tools don't know. | Fixed on this branch: a **"Shopify only"** flag (`shopifyOnly()` in `src/lib/multi/single-checkout.ts`). A checkout whose body says `source: "mcp"` or `payPath: "shopify"` is never drawn: no cookie, no `_pay*` attributes, no comparison row, Shopify's draft as today (a Stripe page it replaces is still closed first). See the note below. |
+
+**When `feat/ordering-mcp` merges:** nothing to add. Its `createViaRoute` (`src/lib/mcp-tools/checkout.ts`) already sends
+`source: "mcp"` in the body it posts to the checkout route, which the flag honours. Keep that
+line; if it is ever removed, add `payPath: "shopify"` to the same body instead. A dry merge
+(`git merge-tree`, nothing written) shows conflicts in `package.json`, `package-lock.json`,
+`vitest.config.mts` and two hunks of `src/app/api/checkout/route.ts` (the branch's new
+helper functions next to `cleanSupersedes`, and the draft's `tags`/comment block): in the
+route, take the branch's side of both hunks; neither touches this branch's `routeSingle`
+call. After the merge, a check worth running: with `SINGLE_STRIPE_SHARE=100`, the connector's
+own checkout tests (`src/lib/mcp-tools/checkout.test.ts`) must still pass, all on Shopify.
+The flag only opts out, so a browser that sends it just gets Shopify; nothing has to trust it.
 
 ## 16. The night's reviews of rounds 1–2 (2026-12-09)
 
@@ -2246,6 +2257,6 @@ Before/after screenshots at 390px: `docs/overnight/design-shots/`.
 
 ### 16.6 Checks
 
-Typecheck 0 errors; 58 of 58 source checks and 469 of 469 tests in 36 files pass; the
+Typecheck 0 errors; 58 of 58 source checks and 471 of 471 tests in 36 files pass; the
 production build passes. Against the stand-ins: Smoke test A, Smoke test B (main vs branch,
 byte for byte) and the phase-3 rehearsal pass on the final code (`852a7fc`).

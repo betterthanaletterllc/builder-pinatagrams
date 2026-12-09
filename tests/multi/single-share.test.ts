@@ -143,6 +143,35 @@ describe("the checkout route with the share setting", () => {
     expect(f.stripe.sessions.size).toBe(0);
   });
 
+  it("\"Shopify only\" (the ordering connector's source \"mcp\", or payPath \"shopify\"): never drawn, even at 100%", async () => {
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "100");
+    for (const flag of [{ source: "mcp" }, { payPath: "shopify" }]) {
+      // a visitor already drawn for Stripe, and one with no cookie (the connector sends none)
+      for (const headers of [cookie(0), {}]) {
+        const r = await checkout({ lines: [line()], ...flag }, headers);
+        expect(r.status).toBe(200);
+        expect(r.draftInputs).toHaveLength(1);
+        expect(r.setCookies).toEqual([]);
+        expect(Object.keys(attrs(r.draftInputs[0])).filter((k) => k.startsWith("_pay"))).toEqual([]);
+        expect((r.json as { payPath?: string }).payPath).not.toBe("stripe");
+      }
+    }
+    expect(await rows()).toEqual([]);
+    expect(f.stripe.sessions.size).toBe(0);
+    // without the flag, the same visitor is drawn for Stripe as usual
+    expect((await checkout({ lines: [line()] }, cookie(0))).draftInputs).toEqual([]);
+  });
+
+  it("\"Shopify only\" replacing a Stripe page still closes that page first", async () => {
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "100");
+    const r = await checkout({ lines: [line()] }, cookie(1));
+    const old = (r.json as { orders: { draftOrderId: string; nonce: string }[] }).orders[0];
+    const [cart] = await carts();
+    const again = await checkout({ lines: [line()], payPath: "shopify", supersedes: { draftOrderId: old.draftOrderId, nonce: old.nonce } }, cookie(1));
+    expect(again.draftInputs).toHaveLength(1);
+    expect(f.stripe.sessions.get(cart.stripe_session_id!)!.status).toBe("expired");
+  });
+
   it("set but not fully set up (a group-order setting missing): today's checkout", async () => {
     vi.stubEnv("SINGLE_STRIPE_SHARE", "100");
     vi.stubEnv("RESEND_API_KEY", "");

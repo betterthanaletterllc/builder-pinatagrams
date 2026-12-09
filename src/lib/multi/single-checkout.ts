@@ -42,6 +42,19 @@ export type SingleRouting = {
 
 const UNTOUCHED: SingleRouting = { handled: null, attributes: [], cookies: [] };
 
+/**
+ * "Shopify only": a checkout that must never be drawn for the Stripe share.
+ * The ordering connector (branch feat/ordering-mcp) calls this route
+ * in-process with no cookies and its tools only know Shopify drafts, so its
+ * checkouts are today's checkout whatever the share says. It already sends
+ * `source: "mcp"`; any caller can also send `payPath: "shopify"`. Both only
+ * opt OUT of the share (a browser that sends them just gets Shopify), so
+ * nothing needs to trust them.
+ */
+export function shopifyOnly(body: Record<string, unknown> | null | undefined): boolean {
+  return body?.payPath === "shopify" || body?.source === "mcp";
+}
+
 /** The Stripe path's piñata, from the cart line the browser sent. */
 export function giftFromLine(l: CartLine): GiftInput {
   return {
@@ -144,6 +157,9 @@ export async function routeSingle(req: Request, body: Record<string, unknown>): 
     }
   }
 
+  // After the replaced page is closed (a "Shopify only" checkout must still
+  // never leave a payable Stripe page behind), before any draw or cookie.
+  if (shopifyOnly(body)) return UNTOUCHED;
   if (!shareConfigured()) return UNTOUCHED;
   try {
     db ??= await getDb();
