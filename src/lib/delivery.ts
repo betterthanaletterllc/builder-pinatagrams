@@ -391,9 +391,3 @@ export function uspsSpreadLabel(cfg: DeliveryConfig): string {
   const fast = Math.max(1, slow - cfg.uspsWindowDays);
   return fast === slow ? `${slow}` : `${fast}–${slow}`;
 }
-
-/** "2 mailing days" with the count from the hub config, pluralized. */
-export function uspsWindowLabel(cfg: DeliveryConfig): string {
-  const n = cfg.uspsWindowDays;
-  return `${n} mailing day${n === 1 ? "" : "s"}`;
-}

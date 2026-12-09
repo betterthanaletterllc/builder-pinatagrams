@@ -6,7 +6,6 @@ import {
   formatWindow,
   formatYmd,
   uspsWindow,
-  uspsWindowLabel,
   type Carrier,
   type DeliveryConfig,
 } from "@/lib/delivery";
@@ -236,8 +235,8 @@ const StepDeliver = forwardRef<
                   <Mail size={18} />
                   <span>
                     {p.date && !p.dateError
-                      ? `Usually arrives ${formatWindow(uspsWindow(p.date, p.cfg))} — First Class mail lands within ${uspsWindowLabel(p.cfg)} of the day you pick.`
-                      : `First Class mail usually lands within ${uspsWindowLabel(p.cfg)} of the day you pick.`}
+                      ? `Usually arrives ${formatWindow(uspsWindow(p.date, p.cfg))} — First Class mail can land a couple of days before or a few days after the day you pick.`
+                      : `First Class mail can land a couple of days before or a few days after the day you pick.`}
                   </span>
                 </p>
               )}
