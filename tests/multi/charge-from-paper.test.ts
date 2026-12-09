@@ -203,16 +203,23 @@ describe("a charge Paper asks for (paper-next docs/channel-charges.md, a82d795)"
     expect(f.mail.sent.filter((m) => m.mail.subject.startsWith("Receipt for a change"))).toHaveLength(1);
   });
 
-  it("an eventId reused for another amount or piñata is refused; a request with no eventId is refused", async () => {
+  it("an eventId reused for another amount or piñata: refused unless it was charged (then the charge made); no eventId is refused", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart();
-    await handlePaperNotice(db, request());
-    expect((await handlePaperNotice(db, request({ amountCents: 1300 }))).status).toBe(422);
-    expect((await handlePaperNotice(db, request({ unitRef: "MA-1001-2" }))).status).toBe(422);
+    f.stripe.chargeMode = "decline";
+    await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait" }));
+    expect((await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait", amountCents: 1300 }))).status).toBe(422);
+    expect((await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait", unitRef: "MA-1001-2" }))).status).toBe(422);
+    f.stripe.chargeMode = "ok";
+    const first = await handlePaperNotice(db, request());
+    // A charge that went through is never refused (Paper's rule): it answers
+    // with what was charged, whatever the repeat says.
+    const odd = await handlePaperNotice(db, request({ amountCents: 1300, unitRef: "MA-1001-2" }));
+    expect(odd.body).toEqual({ ...(first.body as object), result: "already_charged" });
     // no eventId: Paper's notices otherwise get a stand-in id; a charge never does
     expect((await handlePaperNotice(db, request({ eventId: "MA-1001-1:", rawEventId: "" }))).status).toBe(422);
     expect((await handlePaperNotice(db, request({ eventId: "x".repeat(201), rawEventId: "x".repeat(201) }))).status).toBe(422);
-    expect(f.stripe.charges).toHaveLength(1);
+    expect(f.stripe.charges).toHaveLength(2); // the declined try and the one charge
   });
 
   it("refuses what it shouldn't charge: unknown piñata, a bad amount, a refunded piñata, a dispute", async () => {
@@ -349,8 +356,50 @@ describe("a charge Paper asks for (paper-next docs/channel-charges.md, a82d795)"
     vi.setSystemTime(NOW.getTime() + 24 * 3600_000);
     f.stripe.chargeMode = "ok";
     const r = await handlePaperNotice(db, request());
-    expect(r.status).toBe(422);
-    expect(String(r.body?.error)).toMatch(/check Stripe/);
+    // Not known is 503, never a refusal: the first try may have gone through.
+    expect(r.status).toBe(503);
+    expect(String(r.body?.error)).toMatch(/person is checking it in Stripe/);
+    expect(f.stripe.charges).toEqual([]);
+    expect((await charges())[0].status).toBe("charging");
+    vi.stubEnv("MULTI_ALERT_EMAIL", "alerts@example.com");
+    expect((await handlePaperNotice(db, request())).status).toBe(503);
+    expect(f.mail.sent.some((m) => /needs checking in Stripe/.test(m.mail.subject))).toBe(true);
+  });
+
+  it("a repeated eventId answers its stored state even with PAPER_CHARGES off; only a new one is refused", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    const done = await handlePaperNotice(db, request());
+    f.stripe.chargeMode = "decline";
+    const wait = await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait" }));
+    expect(wait.body).toMatchObject({ result: "needs_customer_action" });
+    f.stripe.chargeMode = "down";
+    await handlePaperNotice(db, request({ eventId: "e-cut", rawEventId: "e-cut" }));
+    const tries = f.stripe.charges.length;
+    vi.stubEnv("PAPER_CHARGES", "");
+    expect((await handlePaperNotice(db, request())).body).toEqual({ ...(done.body as object), result: "already_charged" });
+    expect((await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait" }))).body).toEqual(wait.body);
+    vi.setSystemTime(NOW.getTime() + 5 * 60_000);
+    // cut off, switch now off: not tried again, and not refused
+    expect((await handlePaperNotice(db, request({ eventId: "e-cut", rawEventId: "e-cut" }))).status).toBe(503);
+    expect((await handlePaperNotice(db, request({ eventId: "e-new", rawEventId: "e-new" }))).status).toBe(422);
+    expect(f.stripe.charges).toHaveLength(tries);
+    // the waiting page is paid while off: the next ask says charged
+    const sid = (await charges()).find((c) => c.event_id === "e-wait")!.link_session_id as string;
+    const s = f.stripe.sessions.get(sid)!;
+    Object.assign(s, { status: "complete", payment_status: "paid", payment_intent: "pi_paid_link" });
+    expect((await handlePaperNotice(db, request({ eventId: "e-wait", rawEventId: "e-wait" }))).body).toMatchObject({ result: "already_charged", chargeId: "pi_paid_link" });
+  });
+
+  it("refunded while a cut-off charge is unclear: not tried again and not refused (a person checks)", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    f.stripe.chargeMode = "down";
+    await handlePaperNotice(db, request());
+    await db.query(`update builder_multi_gifts set refund_status = 'refunded' where ref = 'MA-1001-1'`);
+    vi.setSystemTime(NOW.getTime() + 5 * 60_000);
+    f.stripe.chargeMode = "ok";
+    expect((await handlePaperNotice(db, request())).status).toBe(503);
     expect(f.stripe.charges).toEqual([]);
   });
 

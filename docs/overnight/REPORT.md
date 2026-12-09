@@ -815,7 +815,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 467 of 467 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 469 of 469 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1933,8 +1933,8 @@ Paper's final contract (paper-next `docs/channel-charges.md`, `a82d795`). Paper 
 anything else, read as `other`), a `description` meant for the buyer and a `reason` meant for
 staff. The builder:
 
-1. refuses (422, one sentence ≤300 characters for Paper's staff): switched off, no eventId of
-   its own (or one over 200 characters), no such paid piñata, an amount that isn't a whole
+1. refuses a **new** eventId (422, one sentence ≤300 characters for Paper's staff): switched
+   off, no eventId of its own (or one over 200 characters), no such paid piñata, an amount that isn't a whole
    number of cents above zero, a refunded piñata, a disputed payment (on the order, or on an
    earlier change's payment), an eventId already used for another piñata or amount. **No
    refusal for size**: Paper applies its $500 two-person rule before it asks;
@@ -1952,13 +1952,18 @@ staff. The builder:
    Paper.** Paid → Stripe's webhook marks it charged and a receipt goes; closed unpaid → the
    request ends (422);
 4. the same eventId again answers the charge's **current** state (Paper re-asks a waiting
-   charge about hourly): `already_charged` with the same ids and amounts, the same
-   `needs_customer_action`, or the 422 it ended with. Never a second charge;
+   charge about hourly), looked up **before any other check, the switch included**:
+   `already_charged` with the same ids and amounts, the same `needs_customer_action`, or the
+   422 it ended with. Never a second charge, and a charge that went through is never refused
+   (even if the repeat names another amount or piñata, or the switch is now off);
 5. "not known" is 503: Stripe silent, the same eventId under way, a charge still processing
    (read back on the next ask, never made again), or any Stripe error that isn't a card
-   decline. A charge whose outcome is still unknown after 23 hours (Stripe forgets keys after
-   24) stops for a person, with a staff alert; the daily sweep also reports charges stuck for
-   hours.
+   decline. An attempt that was cut off is tried again with the same Stripe key, except when
+   that could charge twice or charge the wrong thing: more than 23 hours on (Stripe forgets
+   keys after 24), the piñata refunded or disputed since, or the switch now off. Then it
+   stays 503 ("a person is checking it in Stripe") and staff get an alert; it is never
+   refused, because the first try may have gone through. The daily sweep also reports charges
+   stuck for hours. A payment page is ended only once Stripe says it is closed and unpaid.
 
 The staff order page lists every change charged, with its status.
 
@@ -2125,7 +2130,10 @@ tests A, C and D on a preview with Stripe test mode remain necessary.
 
 ### 15.7 Paper's charge contract
 
-Final: paper-next `docs/channel-charges.md` (`a82d795`), matched in `852a7fc`. Request keys,
+Final: paper-next `docs/channel-charges.md` (`a82d795`, with Paper's later notes), matched in
+`852a7fc`; Paper's two no-double-charge rules (a repeated eventId answered from what is stored
+before any other check; a charge that went through never answered 422) in the commit after
+`8c20b73`. Request keys,
 in order: `event`, `eventId`, `reference`, `unitRef`, `paperOrderNumber`, `paperUnitNumber`,
 `amountCents` (before tax), `kind`, `description` (≤200, for the buyer), `reason` (≤500,
 staff's words), `requestedBy`, `requestedAt`. Answers as in 15.1. Two notes for Paper's side:
@@ -2238,6 +2246,6 @@ Before/after screenshots at 390px: `docs/overnight/design-shots/`.
 
 ### 16.6 Checks
 
-Typecheck 0 errors; 58 of 58 source checks and 467 of 467 tests in 36 files pass; the
+Typecheck 0 errors; 58 of 58 source checks and 469 of 469 tests in 36 files pass; the
 production build passes. Against the stand-ins: Smoke test A, Smoke test B (main vs branch,
 byte for byte) and the phase-3 rehearsal pass on the final code (`852a7fc`).

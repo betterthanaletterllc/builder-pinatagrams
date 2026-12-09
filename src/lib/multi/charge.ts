@@ -106,6 +106,10 @@ const waiting = (row: ChargeRow): NoticeResult => ({
   },
 });
 
+async function giftIs(db: Db, giftId: string, ref: string): Promise<boolean> {
+  return !!(await db.query(`select 1 from builder_multi_gifts where id = $1 and ref = $2`, [giftId, ref])).rows[0];
+}
+
 async function rowByEvent(db: Db, eventId: string): Promise<ChargeRow | null> {
   return (await db.query<ChargeRow>(`select * from builder_multi_charges where event_id = $1`, [eventId])).rows[0] ?? null;
 }
@@ -262,27 +266,43 @@ function settledBy(pi: StripePaymentIntent): "charged" | "declined" | "processin
 }
 
 export async function handleChargeRequested(db: Db, n: PaperNotice): Promise<NoticeResult> {
-  if (!paperChargesOn()) return refuse("Charging the buyer from Paper is switched off on the builder (PAPER_CHARGES). Nothing was charged.");
   const eventId = n.rawEventId ?? "";
   if (!eventId || eventId.length > 200) return refuse("The request has no eventId (or one over 200 characters). Nothing was charged.");
-  if (!n.unitRef || !n.reference) return refuse("The request names no piñata. Nothing was charged.");
-  const found = await db.query<GiftRow>(
-    `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
-      where g.ref = $1 and c.ref = $2 and c.fulfillment = 'paper' and c.status = 'paid'`,
-    [n.unitRef, n.reference],
-  );
-  const gift = found.rows[0];
-  if (!gift) return refuse("No paid builder piñata has that reference.");
-  const cart = (await cartById(db, gift.cart_id))!;
   const cents = n.amountCents;
 
+  // A repeated eventId answers from what is stored FIRST, before the switch
+  // or any other check: a charge that went through always answers
+  // already_charged, never a refusal (Paper's rule, channel-charges.md).
   let row = await rowByEvent(db, eventId);
+  let gift: GiftRow;
+  let cart: CartRow;
   if (row) {
-    // The same eventId again: the charge's state now, never a second charge.
-    if (row.gift_id !== gift.id || row.amount_cents !== cents) {
+    if (row.status === "charged") {
+      if (row.amount_cents !== cents || !(await giftIs(db, row.gift_id, n.unitRef ?? ""))) {
+        console.error(`multi: charge request ${eventId} came again for a different piñata or amount; answered with the charge made`);
+      }
+      return charged(row, true);
+    }
+    gift = (await db.query<GiftRow>(`select * from builder_multi_gifts where id = $1`, [row.gift_id])).rows[0];
+    cart = (await cartById(db, row.cart_id))!;
+    if (gift.ref !== n.unitRef || cart.ref !== n.reference || row.amount_cents !== cents) {
       return refuse("That eventId was already used for a different piñata or amount. Nothing was charged.");
     }
-    if (row.status === "charged") return charged(row, true);
+  } else {
+    if (!paperChargesOn()) return refuse("Charging the buyer from Paper is switched off on the builder (PAPER_CHARGES). Nothing was charged.");
+    if (!n.unitRef || !n.reference) return refuse("The request names no piñata. Nothing was charged.");
+    const found = await db.query<GiftRow>(
+      `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
+        where g.ref = $1 and c.ref = $2 and c.fulfillment = 'paper' and c.status = 'paid'`,
+      [n.unitRef, n.reference],
+    );
+    if (!found.rows[0]) return refuse("No paid builder piñata has that reference.");
+    gift = found.rows[0];
+    cart = (await cartById(db, gift.cart_id))!;
+  }
+
+  if (row) {
+    // The same eventId again: the charge's state now, never a second charge.
     if (row.status === "failed") return refuse(row.error ?? "This charge ended without payment.");
     const stop = row.payment_intent ? null : await blocked(db, cart, gift);
     if (row.status === "needs_customer_action") {
@@ -293,10 +313,13 @@ export async function handleChargeRequested(db: Db, n: PaperNotice): Promise<Not
             return charged(await markCharged(db, cart, gift, row, String(s.payment_intent), "link"), true);
           }
           if (stop) {
-            if (s.status === "open") await stripe().expireSession(s.id).catch(() => {});
-            return fail(db, row, stop);
+            // Close the page first; only a page Stripe says is closed (and
+            // unpaid) ends the request. A page paid meanwhile stays a charge.
+            const closed = s.status === "open" ? await stripe().expireSession(s.id) : s;
+            if (closed.status === "expired" && closed.payment_status !== "paid") return fail(db, row, stop);
+            return later("Couldn't close the payment page just now; ask again in a minute.");
           }
-          if (s.status === "expired" || ms(row.link_expires_at) < Date.now()) {
+          if (s.status === "expired" && s.payment_status !== "paid") {
             return fail(db, row, "The buyer didn't pay the payment page before it closed. Nothing was charged.");
           }
         } catch {
@@ -310,12 +333,20 @@ export async function handleChargeRequested(db: Db, n: PaperNotice): Promise<Not
     }
     // status charging: under way, or cut off
     if (Date.now() - ms(row.claimed_at) < STALE_CLAIM_MS) return later("This charge is already under way. Ask again in a minute.", "charge under way");
-    if (Date.now() - ms(row.created_at) > KEY_SAFE_MS && !row.payment_intent) {
-      const why = `Unknown whether ${usd(total(row))} was charged for ${gift.ref}: check Stripe (metadata paper_event = ${row.event_id}) before charging by hand.`;
-      await alertStaff(`ma-charge-unknown-${row.id}`, `Order ${cart.ref}: a change charge needs checking in Stripe`, [why]);
-      return fail(db, row, why);
+    // A cut-off attempt may have reached Stripe. With the piñata now refunded
+    // or disputed, or Stripe's key memory nearly gone, trying again could
+    // charge a second time, and refusing could deny a charge that went
+    // through: a person checks Stripe. Until then the answer is "not known".
+    const tooOld = Date.now() - ms(row.created_at) > KEY_SAFE_MS;
+    if (!row.payment_intent && (tooOld || stop || !paperChargesOn())) {
+      const why = `Unknown whether ${usd(total(row))} was charged for ${gift.ref} (request ${row.event_id}): check Stripe (metadata paper_event = ${row.event_id}).`;
+      await alertStaff(`ma-charge-unknown-${row.id}`, `Order ${cart.ref}: a change charge needs checking in Stripe`, [
+        why,
+        stop ?? (tooOld ? "Stripe no longer protects a retry from charging twice." : "PAPER_CHARGES is off, so it isn't tried again."),
+        `Charges on this order: ${staffUrl(cart.host, cart.id)}`,
+      ]);
+      return later("It isn't known whether this charge went through; a person is checking it in Stripe. Ask again later.", "charge unknown");
     }
-    if (stop) return fail(db, row, stop);
     const took = await db.query<ChargeRow>(
       `update builder_multi_charges set claimed_at = $2, updated_at = $2 where id = $1 and status = 'charging' and claimed_at = $3 returning *`,
       [row.id, nowIso(), row.claimed_at],
@@ -357,6 +388,7 @@ export async function handleChargeRequested(db: Db, n: PaperNotice): Promise<Not
       const state = settledBy(pi);
       if (state === "charged") return charged(await markCharged(db, cart, gift, row, pi.id, "saved card"), false);
       if (state === "processing") return later("Stripe is still processing this charge. Ask again in a few minutes.");
+      if (!paperChargesOn()) return fail(db, row, `The card wasn't charged (the payment ended ${pi.status}) and charging from Paper is now switched off on the builder.`);
       return offerLink(db, cart, gift, row, null, `the saved card's payment ended ${pi.status}`);
     } catch {
       return later("Stripe didn't answer; ask again in a minute (it can't be charged twice).");
