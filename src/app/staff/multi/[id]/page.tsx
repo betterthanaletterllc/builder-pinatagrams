@@ -45,9 +45,20 @@ const REFUND_STEPS: Record<string, string> = {
   tax: "finishing",
 };
 
+type ChargeLine = { id: string; amount_cents: number; reason: string; status: string; payment_url: string | null; payment_intent: string | null; requested_by: string | null; created_at: Date | string };
+
 async function Detail({ id }: { id: string }) {
-  const data = await staffCart(await getDb(), id);
+  const db = await getDb();
+  const data = await staffCart(db, id);
   if (!data) notFound();
+  // phase 3: changes Paper asked to be paid for (lib/multi/charge)
+  const changes = (
+    await db.query<ChargeLine>(
+      `select id, amount_cents, reason, status, payment_url, payment_intent, requested_by, created_at
+         from builder_multi_charges where cart_id = $1 order by created_at`,
+      [id],
+    )
+  ).rows;
   const { cart, gifts, log, attention } = data;
   const paid = cart.status === "paid";
   return (
@@ -61,6 +72,37 @@ async function Detail({ id }: { id: string }) {
         {paid ? `paid ${formatCents(cart.paid_cents ?? 0)} on ${when(cart.paid_at)} CT` : `not paid (${cart.status})`}
         {paid && cart.livemode === false ? " · TEST payment" : ""}
       </p>
+
+      {(data.cart.kind === "single" || data.cart.save_card) && (
+        <p className={s.small}>
+          {data.cart.kind === "single" ? "A single piñata sent to Stripe by the share setting. " : ""}
+          {data.cart.save_card
+            ? data.cart.stripe_payment_method
+              ? "Card saved for changes the buyer asks for."
+              : "Card to be saved for changes (not confirmed by Stripe yet)."
+            : ""}
+        </p>
+      )}
+      {changes.length > 0 && (
+        <div className={s.card}>
+          <strong>Changes charged from Paper</strong>
+          <ul className={s.list}>
+            {changes.map((c) => (
+              <li key={c.id}>
+                {when(c.created_at)} CT · {formatCents(c.amount_cents)} · {c.reason} ·{" "}
+                {c.status === "charged"
+                  ? `charged (${c.payment_intent})`
+                  : c.status === "needs_customer_action"
+                    ? "waiting for the buyer to pay the link"
+                    : c.status === "charging"
+                      ? "under way"
+                      : "failed — see Stripe"}
+                {c.requested_by ? ` · asked by ${c.requested_by}` : ""}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {attention && (
         <div className={`${s.card} ${s.warn}`}>

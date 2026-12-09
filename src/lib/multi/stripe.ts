@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { stripeSecretKey } from "./config";
+import { SAVE_CARD_CONSENT, stripeSecretKey } from "./config";
 
 /**
  * The handful of Stripe calls the several-recipient cart makes, over plain
@@ -28,6 +28,10 @@ export class StripeError extends Error {
     readonly status: number,
     readonly code: string | null,
     readonly type: string | null,
+    /** A declined or authentication-needing payment: the PaymentIntent
+     *  Stripe made, and the bank's reason. */
+    readonly paymentIntentId: string | null = null,
+    readonly declineCode: string | null = null,
   ) {
     super(message);
     this.name = "StripeError";
@@ -86,7 +90,9 @@ async function call<T>(
     );
   }
   const json = (await res.json().catch(() => null)) as
-    | (T & { error?: { message?: string; code?: string; type?: string } })
+    | (T & {
+        error?: { message?: string; code?: string; type?: string; decline_code?: string; payment_intent?: { id?: string } | null };
+      })
     | null;
   if (!res.ok || !json || json.error) {
     const err = json?.error;
@@ -95,6 +101,8 @@ async function call<T>(
       res.status,
       err?.code ?? null,
       err?.type ?? null,
+      typeof err?.payment_intent?.id === "string" ? err.payment_intent.id : null,
+      err?.decline_code ?? null,
     );
   }
   return json;
@@ -170,10 +178,46 @@ export type SessionInput = {
   email: string;
   /** A single cart from the regular checkout (absent = a group cart). */
   kind?: "group" | "single";
+  /** Save the card for later changes (SAVE_CARD_FOR_CHANGES, phase 3). */
+  saveCard?: boolean;
   successUrl: string;
   cancelUrl: string;
   expiresAt: number; // unix seconds
   items: { name: string; description?: string; cents: number }[];
+};
+
+export type StripePaymentIntent = {
+  id: string;
+  status: string;
+  amount: number;
+  customer: string | null;
+  payment_method: string | null;
+  setup_future_usage: string | null;
+};
+
+/** Charge a saved card off-session (phase 3, unit.charge_requested). */
+export type ChargeInput = {
+  customer: string;
+  paymentMethod: string;
+  cents: number;
+  key: string;
+  description: string;
+  meta: Record<string, string>;
+};
+
+/** A hosted page to pay for a change, when the saved card can't be used. */
+export type ChargeSessionInput = {
+  chargeId: string;
+  customer: string | null;
+  email: string;
+  name: string;
+  cents: number;
+  description: string;
+  successUrl: string;
+  cancelUrl: string;
+  expiresAt: number;
+  key: string;
+  meta: Record<string, string>;
 };
 
 /** What the cart needs from Stripe. The real one is below; tests hand in a
@@ -188,7 +232,49 @@ export type StripePort = {
   refund(input: { paymentIntent: string; cents: number; key: string; meta: Record<string, string> }): Promise<StripeRefund>;
   /** Every refund already made on a payment (newest first, up to 100). */
   listRefunds(paymentIntent: string): Promise<StripeRefund[]>;
+  paymentIntent(id: string): Promise<StripePaymentIntent>;
+  /** Throws StripeError on a decline (402: code card_declined or
+   *  authentication_required, with the PaymentIntent's id). */
+  chargeSaved(input: ChargeInput): Promise<StripePaymentIntent>;
+  createChargeSession(input: ChargeSessionInput): Promise<StripeSession>;
 };
+
+export function chargeParams(input: ChargeInput): Params {
+  return {
+    amount: input.cents,
+    currency: "usd",
+    customer: input.customer,
+    payment_method: input.paymentMethod,
+    // the buyer isn't here: Stripe says at once if the bank wants them
+    off_session: true,
+    confirm: true,
+    description: input.description,
+    metadata: input.meta,
+  };
+}
+
+export function chargeSessionParams(input: ChargeSessionInput): Params {
+  return {
+    mode: "payment",
+    client_reference_id: input.chargeId,
+    ...(input.customer ? { customer: input.customer } : { customer_email: input.email }),
+    success_url: input.successUrl,
+    cancel_url: input.cancelUrl,
+    expires_at: input.expiresAt,
+    allow_promotion_codes: false,
+    line_items: [
+      {
+        quantity: 1,
+        price_data: { currency: "usd", unit_amount: input.cents, product_data: { name: input.name, description: input.description } },
+      },
+    ],
+    metadata: { ...input.meta, charge_id: input.chargeId, source: "builder-multi-charge" },
+    payment_intent_data: {
+      description: input.description,
+      metadata: { ...input.meta, charge_id: input.chargeId, source: "builder-multi-charge" },
+    },
+  };
+}
 
 /* --- requests -------------------------------------------------------------- */
 
@@ -252,8 +338,20 @@ export function sessionParams(input: SessionInput): Params {
     metadata: { cart_id: input.cartId, cart_ref: input.ref, source: "builder-multi" },
     // A single cart came from the regular checkout, where gift cards, Shop
     // Pay and PayPal work: say how to get back there.
-    ...(input.kind === "single" ? { custom_text: { submit: { message: SINGLE_SUBMIT_TEXT } } } : {}),
+    // Save the card for changes the buyer asks for later (phase 3): a
+    // customer to keep it on, off-session use, and the consent line under
+    // the button (Stripe's own wording about reusing the card stays).
+    ...(input.kind === "single" || input.saveCard
+      ? {
+          custom_text: {
+            ...(input.kind === "single" ? { submit: { message: SINGLE_SUBMIT_TEXT } } : {}),
+            ...(input.saveCard ? { after_submit: { message: SAVE_CARD_CONSENT } } : {}),
+          },
+        }
+      : {}),
+    ...(input.saveCard ? { customer_creation: "always" } : {}),
     payment_intent_data: {
+      ...(input.saveCard ? { setup_future_usage: "off_session" } : {}),
       description: input.kind === "single" ? `Piñatagrams order ${input.ref}` : `Piñatagrams group order ${input.ref}`,
       metadata: { cart_id: input.cartId, cart_ref: input.ref, source: "builder-multi" },
     },
@@ -290,6 +388,10 @@ export const realStripe: StripePort = {
       { payment_intent: paymentIntent, amount: cents, reason: "requested_by_customer", metadata: meta },
       key,
     ),
+  paymentIntent: (id) => call<StripePaymentIntent>("GET", `/v1/payment_intents/${encodeURIComponent(id)}`),
+  chargeSaved: (input) => call<StripePaymentIntent>("POST", "/v1/payment_intents", chargeParams(input), input.key),
+  createChargeSession: (input) =>
+    call<StripeSession>("POST", "/v1/checkout/sessions", chargeSessionParams(input), input.key),
   listRefunds: async (paymentIntent) =>
     (
       await call<{ data: StripeRefund[] }>("GET", "/v1/refunds", {

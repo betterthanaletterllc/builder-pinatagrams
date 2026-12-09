@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { handleChargeRequested } from "./charge";
 import { alertStaff, staffUrl } from "./alert";
 import { KEY_MEMORY_MS } from "./settle";
 import type { Db } from "./db";
@@ -338,6 +339,8 @@ async function syncGift(
 
 export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeResult> {
   if (n.event === "unit.refund_requested") return handleRefundRequested(db, n);
+  // phase 3: charge the saved card for a change (lib/multi/charge)
+  if (n.event === "unit.charge_requested") return handleChargeRequested(db, n);
   if (n.event === "unit.carrier_changed" && n.unitRef && n.reference) return handleCarrierChanged(db, n);
   if (n.event !== "unit.shipped" || !n.unitRef || !n.reference) return { status: 200, outcome: "ignored" };
   const found = await db.query<GiftRow>(

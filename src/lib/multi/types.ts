@@ -133,6 +133,10 @@ export type CartRow = {
   kind: "group" | "single";
   /** The visitor's draw (0–9999) that put a single cart here. */
   pay_draw: number | null;
+  /** Stripe's page saved the card for later changes (decided at Pay). */
+  save_card: boolean;
+  stripe_customer: string | null;
+  stripe_payment_method: string | null;
   paid_event: "none" | "sending" | "sent";
   paid_event_at: Date | string | null;
   shipping_checked_at: Date | string | null;

@@ -159,6 +159,32 @@ export function refundEmail(cart: CartRow, gift: GiftRow, cents: number): Receip
   };
 }
 
+/** Phase 3: a change Paper asked to be paid for, charged to the saved card. */
+export function chargeReceiptEmail(cart: CartRow, gift: GiftRow, cents: number, reason: string): ReceiptEmail {
+  const subject = `Receipt for a change to your Piñatagrams order ${cart.ref}`;
+  const line = `We've charged ${usd(cents)} to your card for the change you asked us to make to the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}).`;
+  const what = reason ? `The change: ${oneLine(reason)}` : "";
+  return {
+    subject,
+    text: `${line}\n${what ? `${what}\n` : ""}\nOrder reference: ${cart.ref} (${gift.ref})`,
+    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><p>${esc(line)}</p>${what ? `<p>${esc(what)}</p>` : ""}<p style="color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+  };
+}
+
+/** Phase 3: the saved card couldn't be charged (or there is none): a link
+ *  to pay for the change on Stripe's page. */
+export function chargeLinkEmail(cart: CartRow, gift: GiftRow, cents: number, reason: string, url: string): ReceiptEmail {
+  const subject = `Payment needed for a change to your Piñatagrams order ${cart.ref}`;
+  const line = `The change you asked us to make to the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}) costs ${usd(cents)}, and we couldn't charge your saved card for it.`;
+  const what = reason ? `The change: ${oneLine(reason)}` : "";
+  const ask = "Please pay on Stripe's secure page within 23 hours:";
+  return {
+    subject,
+    text: `${line}\n${what ? `${what}\n` : ""}\n${ask}\n${url}\n\nOrder reference: ${cart.ref} (${gift.ref})`,
+    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><p>${esc(line)}</p>${what ? `<p>${esc(what)}</p>` : ""}<p>${esc(ask)}</p><p><a href="${esc(url)}" style="color:#3b4cca;font-weight:bold">Pay ${usd(cents)}</a></p><p style="color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+  };
+}
+
 export type MailPort = {
   /** Resolves with Resend's message id; throws when it wasn't accepted. */
   send(to: string, mail: ReceiptEmail, idempotencyKey: string): Promise<string>;

@@ -11,7 +11,7 @@ import {
 } from "../order-core";
 import { splitRecipientName } from "../shopify";
 import { artHash } from "./art-hash";
-import { paperSendsOptIn, refPrefix, type Fulfillment } from "./config";
+import { paperSendsOptIn, refPrefix, saveCardForChanges, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
 import { carrierLabel } from "./carrier-label";
@@ -414,6 +414,7 @@ async function openSession(db: Db, cart: CartRow, origin: string): Promise<Start
       ref: cart.ref,
       email: cart.buyer_email,
       kind: cart.kind,
+      saveCard: cart.save_card,
       successUrl: `${origin}/send/thanks?c=${cart.token}`,
       // A single cart came from the regular checkout: going back closes
       // this page and takes the buyer to their cart, whose next checkout is
@@ -803,12 +804,12 @@ export async function startMultiCheckout(
         `insert into builder_multi_carts
            (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
             merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
-            analytics, created_at, updated_at, buyer_phone, marketing_opt_in, send_opt_in, kind, pay_draw)
-         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18, $19, $20, $21)`,
+            analytics, created_at, updated_at, buyer_phone, marketing_opt_in, send_opt_in, kind, pay_draw, save_card)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18, $19, $20, $21, $22)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
           quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn, paperSendsOptIn(),
-          single ? "single" : "group", single ? single.draw : null],
+          single ? "single" : "group", single ? single.draw : null, saveCardForChanges()],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];

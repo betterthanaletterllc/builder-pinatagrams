@@ -49,6 +49,23 @@ export const hubDiscountToken = () => env("HUB_DISCOUNT_TOKEN");
  * and saved either way. Flip it only while no paid cart is waiting to go to
  * Paper (every retry of a cart must send the same body).
  */
+export const saveCardForChanges = () => /^(on|true|1)$/i.test(env("SAVE_CARD_FOR_CHANGES"));
+
+/**
+ * Phase 3: Stripe's page saves the buyer's card for later changes to the
+ * order (off-session use, with the consent line below), so a change Paper
+ * asks to be paid for (unit.charge_requested) can be charged without the
+ * buyer coming back. SAVE_CARD_FOR_CHANGES=on; decided for each cart at Pay.
+ */
+export const SAVE_CARD_CONSENT = "We may charge this card for changes you ask us to make to this order.";
+
+/**
+ * Phase 3: charge the saved card when Paper asks (unit.charge_requested).
+ * Off unless PAPER_CHARGES=on: Paper's request is then refused (422) with
+ * a sentence its staff can read.
+ */
+export const paperChargesOn = () => /^(on|true|1)$/i.test(env("PAPER_CHARGES"));
+
 export const paperSendsOptIn = () => /^(on|true|1)$/i.test(env("PAPER_MARKETING_OPT_IN"));
 
 /**

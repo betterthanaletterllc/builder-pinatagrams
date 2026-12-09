@@ -18,6 +18,9 @@ import {
   type SessionInput,
   type StripePort,
   type StripeRefund,
+  type StripePaymentIntent,
+  type ChargeInput,
+  type ChargeSessionInput,
   type StripeSession,
   type StripeTaxCalculation,
   type TaxCalculationInput,
@@ -55,7 +58,7 @@ export async function freshDb(): Promise<{ db: Db; pg: PGlite }> {
 
 export async function wipe(pg: PGlite): Promise<void> {
   await pg.exec(
-    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_events, builder_multi_log, builder_multi_tax_cache, builder_multi_redemptions, builder_pay_checkouts, builder_settings;
+    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_events, builder_multi_log, builder_multi_tax_cache, builder_multi_redemptions, builder_pay_checkouts, builder_settings, builder_multi_charges;
      alter sequence builder_multi_ref_seq restart with 1001;`,
   );
 }
@@ -79,6 +82,12 @@ export class FakeStripe implements StripePort {
   down = false;
   failTaxTxn = false;
   failRefund = false;
+  /** Phase 3: the payments behind sessions, and saved-card charges. */
+  intents = new Map<string, StripePaymentIntent>();
+  charges: ChargeInput[] = [];
+  chargeKeys = new Map<string, StripePaymentIntent | StripeError>();
+  /** What the bank does with the next off-session charge. */
+  chargeMode: "ok" | "decline" | "auth" | "down" | "processing" = "ok";
   private n = 0;
 
   private check() {
@@ -165,6 +174,16 @@ export class FakeStripe implements StripePort {
       url: null,
       ...over,
     });
+    const pi = String(s.payment_intent);
+    const saved = (s.input as SessionInput).saveCard === true;
+    this.intents.set(pi, {
+      id: pi,
+      status: "succeeded",
+      amount: s.amount_total ?? 0,
+      customer: saved ? `cus_test_${sessionId.slice(8)}` : null,
+      payment_method: `pm_test_${sessionId.slice(8)}`,
+      setup_future_usage: saved ? "off_session" : null,
+    });
     return s;
   }
 
@@ -224,6 +243,68 @@ export class FakeStripe implements StripePort {
   async listRefunds(paymentIntent: string) {
     this.check();
     return this.refunds.filter((r) => (r as StripeRefund & { payment_intent: string }).payment_intent === paymentIntent);
+  }
+
+  async paymentIntent(id: string): Promise<StripePaymentIntent> {
+    this.check();
+    const pi = this.intents.get(id);
+    if (!pi) throw new StripeError("No such payment_intent", 404, "resource_missing", "invalid_request_error");
+    return pi;
+  }
+
+  async chargeSaved(input: ChargeInput): Promise<StripePaymentIntent> {
+    // Stripe's idempotency key: the same key gets the first answer
+    const again = this.chargeKeys.get(input.key);
+    if (again instanceof StripeError) throw again;
+    if (again) return again;
+    if (this.chargeMode === "down") throw new StripeError("Stripe unreachable", 0, "unreachable", null);
+    this.check();
+    this.charges.push(input);
+    const id = `pi_charge_${++this.n}`;
+    if (this.chargeMode === "decline" || this.chargeMode === "auth") {
+      const e =
+        this.chargeMode === "decline"
+          ? new StripeError("Your card was declined.", 402, "card_declined", "card_error", id, "insufficient_funds")
+          : new StripeError("Authentication required", 402, "authentication_required", "card_error", id, "authentication_required");
+      this.chargeKeys.set(input.key, e);
+      throw e;
+    }
+    const pi: StripePaymentIntent = {
+      id,
+      status: this.chargeMode === "processing" ? "processing" : "succeeded",
+      amount: input.cents,
+      customer: input.customer,
+      payment_method: input.paymentMethod,
+      setup_future_usage: null,
+    };
+    this.chargeKeys.set(input.key, pi);
+    return pi;
+  }
+
+  chargeSessionInputs: ChargeSessionInput[] = [];
+  async createChargeSession(input: ChargeSessionInput): Promise<StripeSession> {
+    this.check();
+    const existing = [...this.sessions.values()].find((s) => (s.input as unknown as { key?: string }).key === input.key);
+    if (existing) return existing;
+    this.chargeSessionInputs.push(input);
+    const id = `cs_test_${++this.n}`;
+    const s = {
+      id,
+      url: `https://checkout.stripe.test/${id}`,
+      status: "open" as const,
+      payment_status: "unpaid" as const,
+      payment_intent: null,
+      amount_total: input.cents,
+      currency: "usd",
+      client_reference_id: input.chargeId,
+      livemode: false,
+      expires_at: input.expiresAt,
+      customer_details: null,
+      metadata: { charge_id: input.chargeId },
+      input: input as unknown as SessionInput,
+    };
+    this.sessions.set(id, s);
+    return s;
   }
 }
 

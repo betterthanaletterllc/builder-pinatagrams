@@ -1,4 +1,5 @@
 import { sendConversions } from "./conversions";
+import { recordSavedCard } from "./saved-card";
 import { createHash } from "node:crypto";
 import { POSTHOG_HOST, POSTHOG_KEY } from "../analytics-config";
 import type { Db } from "./db";
@@ -433,6 +434,9 @@ export async function settleCart(
   // The receipt first: it is the buyer's proof of payment, and it must not
   // wait on anything else.
   if (cart.receipt_status !== "sent") await sendReceipt(db, cart, gifts, force);
+
+  // (phase 3) the card saved for later changes, when it was
+  await recordSavedCard(db, cart);
 
   const created = await deliverPaidCart(db, cart, { force, deadline });
 

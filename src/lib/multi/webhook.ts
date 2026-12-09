@@ -1,4 +1,5 @@
 import type { Db } from "./db";
+import { chargeLinkPaid } from "./charge";
 import { recordPayment, settleCart } from "./settle";
 import { cartById, cartByPaymentIntent, flagForReview, logEvent, nowIso, releaseCodes } from "./store";
 import { stripe, type StripeEvent, type StripeSession } from "./stripe";
@@ -39,6 +40,11 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
     case "checkout.session.completed":
     case "checkout.session.async_payment_succeeded": {
       const cartId = typeof obj.client_reference_id === "string" ? obj.client_reference_id : null;
+      // (phase 3) a payment page for a change Paper asked to be paid for
+      if (cartId?.startsWith("mch_")) {
+        const r = await chargeLinkPaid(db, await stripe().retrieveSession(String(obj.id)));
+        return done(null, `change payment: ${r}`);
+      }
       const known = cartId ? await cartById(db, cartId) : null;
       if (!known) return done(null, "not ours");
       // Read the session from Stripe itself: the amount and the paid flag

@@ -233,3 +233,31 @@ create table if not exists builder_settings (
   updated_at timestamptz not null,
   updated_by text not null
 );
+
+-- Phase 3: the card saved for later changes (SAVE_CARD_FOR_CHANGES), decided
+-- at Pay; the Stripe customer and card are filled in after payment.
+alter table builder_multi_carts add column if not exists save_card boolean not null default false;
+alter table builder_multi_carts add column if not exists stripe_customer text;
+alter table builder_multi_carts add column if not exists stripe_payment_method text;
+
+-- Phase 3: charges Paper asks for (unit.charge_requested), one per eventId.
+create table if not exists builder_multi_charges (
+  id               text primary key,
+  event_id         text not null unique,
+  cart_id          text not null references builder_multi_carts (id) on delete cascade,
+  gift_id          text not null references builder_multi_gifts (id) on delete cascade,
+  amount_cents     integer not null check (amount_cents > 0),
+  reason           text not null,
+  requested_by     text,
+  status           text not null check (status in ('charging', 'charged', 'needs_customer_action', 'failed')),
+  payment_intent   text,
+  link_session_id  text,
+  payment_url      text,
+  link_expires_at  timestamptz,
+  receipt_status   text not null default 'none' check (receipt_status in ('none', 'sent', 'failed')),
+  error            text,
+  claimed_at       timestamptz not null,
+  created_at       timestamptz not null,
+  updated_at       timestamptz not null
+);
+create index if not exists builder_multi_charges_cart_idx on builder_multi_charges (cart_id);
