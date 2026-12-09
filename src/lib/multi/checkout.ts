@@ -124,6 +124,9 @@ export type StartResult =
   | { ok: false; status: number; code: string; error: string; quote?: CartQuote; token?: string; giftId?: string };
 
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** Stands in for a single cart's email in the checks before payment, when
+ *  the buyer gives it on Stripe's page (never sent in a real order). */
+export const PENDING_EMAIL = "email-at-payment@pinatagrams.com";
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 
 /** What makes two carts "the same cart" for a retry of the same key. */
@@ -410,8 +413,12 @@ async function openSession(db: Db, cart: CartRow, origin: string): Promise<Start
       cartId: cart.id,
       ref: cart.ref,
       email: cart.buyer_email,
+      kind: cart.kind,
       successUrl: `${origin}/send/thanks?c=${cart.token}`,
-      cancelUrl: `${origin}/send?back=1`,
+      // A single cart came from the regular checkout: going back closes
+      // this page and takes the buyer to their cart, whose next checkout is
+      // Shopify's (lib/multi/single-share: gift cards, Shop Pay, PayPal).
+      cancelUrl: cart.kind === "single" ? `${origin}/api/multi/single-back?c=${cart.token}` : `${origin}/send?back=1`,
       expiresAt,
       items: sessionItems(cart, gifts),
     });
@@ -533,11 +540,20 @@ async function retire(db: Db, token: string): Promise<StartResult | null> {
 export async function startMultiCheckout(
   db: Db,
   input: StartInput,
-  opts: { fulfillment?: Fulfillment } = {},
+  opts: {
+    fulfillment?: Fulfillment;
+    /** A one-piñata cart sent here by the share setting (lib/multi/
+     *  single-share) from the regular checkout: the email may be left for
+     *  Stripe's page to ask, and there is no total on the buyer's screen to
+     *  compare (the regular checkout shows none either: Stripe's page shows
+     *  the total, tax included, before anything is paid). */
+    single?: { draw: number };
+  } = {},
 ): Promise<StartResult> {
   const fulfillment: Fulfillment = opts.fulfillment ?? "paper";
+  const single = opts.single ?? null;
   const email = typeof input.email === "string" ? input.email.trim().slice(0, 120) : "";
-  if (!email || !EMAIL_RE.test(email)) {
+  if (single ? email !== "" && !EMAIL_RE.test(email) : !email || !EMAIL_RE.test(email)) {
     return fail(400, "email", "Enter your email — your receipt and shipping updates go there.");
   }
   if (!CLIENT_KEY_RE.test(String(input.clientKey ?? ""))) {
@@ -546,7 +562,7 @@ export async function startMultiCheckout(
   const bad = giftsProblem(input.gifts);
   if (bad) return fail(400, "bad_request", bad);
 
-  if (!Number.isInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0) {
+  if (!single && (!Number.isInteger(input.expectedTotalCents) || input.expectedTotalCents <= 0)) {
     return fail(400, "bad_request", "We couldn't read your total — refresh the page and try again.");
   }
   const codes = cleanCodes(input.discountCodes);
@@ -584,7 +600,7 @@ export async function startMultiCheckout(
   if (!quote.ready || quote.totalCents === null || quote.taxCents === null) {
     return fail(400, "not_ready", "Some piñatas need a look before you can pay.", { quote });
   }
-  if (quote.totalCents !== input.expectedTotalCents) {
+  if (!single && quote.totalCents !== input.expectedTotalCents) {
     // The cart page showed a remembered tax answer that no longer holds:
     // forget it, so the page shows today's from now on.
     await forgetQuotedTax(
@@ -595,6 +611,11 @@ export async function startMultiCheckout(
   }
   if (quote.totalCents < MIN_TOTAL_CENTS) {
     return fail(400, "not_ready", "This order is too small to pay for online — remove the discount code to continue.", { quote });
+  }
+  // A single cart's code that this path doesn't take goes to the regular
+  // checkout instead (Shopify may take it), never silently dropped.
+  if (single && quote.codes.some((c) => c.cents <= 0)) {
+    return fail(400, "code_not_taken", "A discount code doesn't apply here.", { quote });
   }
   const priced = result.priced as PricedGift[];
   const taxes = result.taxes as GiftTax[];
@@ -711,7 +732,13 @@ export async function startMultiCheckout(
       channel: "builder-multi",
       reference: cartRef,
       placedAt: new Date().toISOString(),
-      buyer: { name: email.slice(0, 120), email, ...(paperSendsOptIn() ? { marketingOptIn: optIn } : {}) },
+      // (a single cart's email may only arrive with the payment: a stand-in
+      // of the right shape for this check)
+      buyer: {
+        name: (email || PENDING_EMAIL).slice(0, 120),
+        email: email || PENDING_EMAIL,
+        ...(paperSendsOptIn() ? { marketingOptIn: optIn } : {}),
+      },
       payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
       discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
       units,
@@ -767,6 +794,7 @@ export async function startMultiCheckout(
     ...(ids._fbc ? { fbc: ids._fbc } : {}),
     ...clickId(input.analytics),
     ...(keepClientInfo() ? clientInfo(input.clientIp, input.clientUa) : {}),
+    ...(single ? { payPath: "stripe" as const, payDraw: single.draw } : {}),
   };
   const discountLabel = usedCodes.length ? `Discount (${usedCodes.map((c) => c.code).join(", ")})` : "";
   try {
@@ -775,11 +803,12 @@ export async function startMultiCheckout(
         `insert into builder_multi_carts
            (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
             merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
-            analytics, created_at, updated_at, buyer_phone, marketing_opt_in, send_opt_in)
-         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18, $19)`,
+            analytics, created_at, updated_at, buyer_phone, marketing_opt_in, send_opt_in, kind, pay_draw)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18, $19, $20, $21)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
-          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn, paperSendsOptIn()],
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn, paperSendsOptIn(),
+          single ? "single" : "group", single ? single.draw : null],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];

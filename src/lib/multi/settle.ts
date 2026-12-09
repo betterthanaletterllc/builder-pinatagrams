@@ -77,6 +77,10 @@ export async function recordPayment(
   // the daily sweep) was made inside the hour and is not held up.
   const slowMethod = source === "checkout.session.async_payment_succeeded";
   const ageMs = slowMethod ? Date.now() - new Date(cart.created_at).getTime() : 0;
+  // A single cart may leave the email for Stripe's page to ask
+  // (lib/multi/single-share): it arrives with the payment.
+  const stripeEmail = (session.customer_details?.email ?? "").trim().slice(0, 120);
+  const emailNow = cart.buyer_email || (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(stripeEmail) ? stripeEmail : "");
   const problem =
     session.amount_total !== cart.total_cents
       ? `Stripe took ${session.amount_total} cents but the cart total is ${cart.total_cents}`
@@ -86,7 +90,9 @@ export async function recordPayment(
           ? "Stripe sent no payment reference"
           : ageMs > LATE_PAYMENT_MS
             ? `the payment arrived ${Math.round(ageMs / 3_600_000)} hours after checkout (a slow payment method) — check the delivery dates are still possible, then clear this flag`
-            : null;
+            : !emailNow
+              ? "Stripe sent no email for the buyer, so no receipt can go: find the buyer's email in Stripe, then clear this flag"
+              : null;
 
   const updated = await db.query<CartRow>(
     `update builder_multi_carts
@@ -98,6 +104,7 @@ export async function recordPayment(
             livemode = $6,
             buyer_name = $7,
             needs_review = coalesce(needs_review, $8),
+            buyer_email = $9,
             updated_at = $5
       where id = $1 and status <> 'paid'
       returning *`,
@@ -110,6 +117,7 @@ export async function recordPayment(
       session.livemode === true,
       (session.customer_details?.name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120) || null,
       problem,
+      emailNow,
     ],
   );
   const paid = updated.rows[0];
@@ -324,6 +332,9 @@ export function paidEvent(cart: CartRow, gifts: GiftRow[]): Record<string, unkno
       // what sets these apart from Shopify-paid orders in every report
       channel: "builder-multi",
       recipients: gifts.length,
+      // phase 3: a single piñata sent to Stripe by the share setting (the
+      // Shopify side's order_paid carries pay_path "shopify" while it is on)
+      ...(cart.kind === "single" ? { pay_path: "stripe", pay_draw: cart.pay_draw ?? undefined } : {}),
       joined_to_session: Boolean(a.phDistinctId),
       ...(a.phSessionId ? { $session_id: a.phSessionId } : {}),
       $process_person_profile: Boolean(a.phDistinctId),

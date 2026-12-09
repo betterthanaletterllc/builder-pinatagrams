@@ -166,7 +166,10 @@ export type TaxCalculationInput = {
 export type SessionInput = {
   cartId: string;
   ref: string;
+  /** "" = Stripe's page asks for it (a single cart, lib/multi/single-share). */
   email: string;
+  /** A single cart from the regular checkout (absent = a group cart). */
+  kind?: "group" | "single";
   successUrl: string;
   cancelUrl: string;
   expiresAt: number; // unix seconds
@@ -220,11 +223,14 @@ export function taxCalculationParams(input: TaxCalculationInput): Params {
   };
 }
 
+export const SINGLE_SUBMIT_TEXT =
+  "Paying with a gift card, Shop Pay or PayPal? Use the back arrow at the top of this page: your cart is kept, and your next checkout opens our usual payment page.";
+
 export function sessionParams(input: SessionInput): Params {
   return {
     mode: "payment",
     client_reference_id: input.cartId,
-    customer_email: input.email,
+    ...(input.email ? { customer_email: input.email } : {}),
     success_url: input.successUrl,
     cancel_url: input.cancelUrl,
     expires_at: input.expiresAt,
@@ -244,8 +250,11 @@ export function sessionParams(input: SessionInput): Params {
       },
     })),
     metadata: { cart_id: input.cartId, cart_ref: input.ref, source: "builder-multi" },
+    // A single cart came from the regular checkout, where gift cards, Shop
+    // Pay and PayPal work: say how to get back there.
+    ...(input.kind === "single" ? { custom_text: { submit: { message: SINGLE_SUBMIT_TEXT } } } : {}),
     payment_intent_data: {
-      description: `Piñatagrams group order ${input.ref}`,
+      description: input.kind === "single" ? `Piñatagrams order ${input.ref}` : `Piñatagrams group order ${input.ref}`,
       metadata: { cart_id: input.cartId, cart_ref: input.ref, source: "builder-multi" },
     },
   };

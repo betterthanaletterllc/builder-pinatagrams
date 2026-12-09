@@ -128,6 +128,11 @@ export type CartRow = {
   livemode: boolean | null;
   paper_order_id: string | null;
   analytics: CartAnalytics;
+  /** 'single': a one-piñata cart sent to this path by the share setting
+   *  (lib/multi/single-share); 'group': a cart from /send. */
+  kind: "group" | "single";
+  /** The visitor's draw (0–9999) that put a single cart here. */
+  pay_draw: number | null;
   paid_event: "none" | "sending" | "sent";
   paid_event_at: Date | string | null;
   shipping_checked_at: Date | string | null;
@@ -159,6 +164,10 @@ export type CartAnalytics = {
   gclid?: string;
   clientIp?: string;
   clientUa?: string;
+  /** Single piñatas (phase 3): the path this cart took and the visitor's
+   *  draw, so analytics can compare the two paths. */
+  payPath?: "stripe";
+  payDraw?: number;
 };
 
 /** What the buyer saw for a gift — kept for the receipt and the pages. */

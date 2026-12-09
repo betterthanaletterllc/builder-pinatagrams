@@ -88,7 +88,9 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
         </>
       ) : paid ? (
         <>
-          <h1>{allShipped ? "Thank you! Your piñatas are on their way." : "Thank you! We\u2019ve got your order."}</h1>
+          <h1>{allShipped
+              ? `Thank you! Your piñata${cart.gifts.length === 1 ? " is" : "s are"} on ${cart.gifts.length === 1 ? "its" : "their"} way.`
+              : "Thank you! We\u2019ve got your order."}</h1>
           <p className={s.lead}>
             We received your payment of <strong>{formatCents(cart.totalCents)}</strong>. Your receipt is going to{" "}
             <span className="ph-sensitive" data-ph-mask>

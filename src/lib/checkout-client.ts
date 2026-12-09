@@ -307,6 +307,8 @@ async function runCheckout(opts: {
       currency: "USD",
       supersedes: !!supersedes,
       recorded,
+      // a single piñata sent to Stripe by the share setting (phase 3)
+      ...(data.payPath === "stripe" ? { pay_path: "stripe" } : {}),
     });
     return {
       ok: true,

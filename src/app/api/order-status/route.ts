@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { rateLimit, clientIp } from "@/lib/rate-limit";
 import { shopifyAdmin } from "@/lib/shopify";
+import { multiBackendReady } from "@/lib/multi/config";
+import { getDb } from "@/lib/multi/db";
+import { tokenFromPendingId } from "@/lib/multi/single-share";
+import { cartByToken } from "@/lib/multi/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,6 +50,10 @@ export async function POST(req: Request) {
   } catch {
     /* fall through to invalid */
   }
+  // A single piñata that went to Stripe (lib/multi/single-share): its
+  // pending id is "stripe:<the cart's private token>".
+  const token = tokenFromPendingId(draftOrderId);
+  if (token) return reply(await stripeCartStatus(token));
   if (!DRAFT_GID_RE.test(draftOrderId)) return reply("unknown");
 
   try {
@@ -71,5 +79,19 @@ export async function POST(req: Request) {
   } catch {
     // Any failure (timeout included): leave the cart exactly as it is.
     return reply("unknown");
+  }
+}
+
+async function stripeCartStatus(token: string): Promise<OrderStatus> {
+  if (!multiBackendReady()) return "unknown";
+  try {
+    const cart = await cartByToken(await getDb(), token);
+    // Unpaid carts are deleted after a week: no cart = never bought.
+    if (!cart) return "gone";
+    if (cart.status === "paid") return "paid";
+    if (cart.status === "expired") return "gone";
+    return "open";
+  } catch {
+    return "unknown";
   }
 }

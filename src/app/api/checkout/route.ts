@@ -31,6 +31,7 @@ import {
 } from "@/lib/order-core";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { ensureOrdersPaidWebhookOnce } from "@/lib/webhooks";
+import { routeSingle } from "@/lib/multi/single-checkout";
 import {
   NONCE_ATTR,
   shopifyCreds,
@@ -380,6 +381,21 @@ export async function POST(req: Request) {
     return bad("We couldn't read your cart — refresh the page and try again.");
   }
 
+  // Phase 3 (lib/multi/single-share, off unless SINGLE_STRIPE_SHARE is set):
+  // a share of one-piñata carts pays on Stripe instead. Off, this returns
+  // nothing at all and the checkout below is exactly what it always was.
+  const single = await routeSingle(req, (body ?? {}) as Record<string, unknown>);
+  if (single.handled) return single.handled;
+  const res = await shopifyCheckout(req, body, single.attributes);
+  for (const c of single.cookies) res.headers.append("Set-Cookie", c);
+  return res;
+}
+
+async function shopifyCheckout(
+  req: Request,
+  body: CheckoutBody,
+  payAttrs: AttributeInput[],
+): Promise<Response> {
   // Email is OPTIONAL: consumers go straight to Shopify's payment page,
   // which collects contact info itself. When present it goes on the draft so
   // Shopify pre-fills the contact field. The invoice EMAIL is a separate,
@@ -603,6 +619,9 @@ export async function POST(req: Request) {
           }),
           { key: NONCE_ATTR, value: nonce },
           ...analyticsAttrs,
+          // which payment path this single piñata took (only while the
+          // share setting is on; empty otherwise)
+          ...payAttrs,
         ],
         shippingAddress: {
           // One-word names ride as lastName only ("Grandma", not

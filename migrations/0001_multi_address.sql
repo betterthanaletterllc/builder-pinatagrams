@@ -190,3 +190,46 @@ alter table builder_multi_carts add constraint builder_multi_carts_meta_capi_che
 alter table builder_multi_carts drop constraint if exists builder_multi_carts_google_ads_check;
 alter table builder_multi_carts add constraint builder_multi_carts_google_ads_check
   check (google_ads in ('none', 'sending', 'sent', 'skipped', 'failed'));
+
+-- Phase 3 (single piñatas on the Stripe path, switched off by default).
+-- 'group' = a cart from /send; 'single' = a one-piñata cart sent here by the
+-- share setting (SINGLE_STRIPE_SHARE) instead of the Shopify checkout.
+alter table builder_multi_carts add column if not exists kind text not null default 'group';
+alter table builder_multi_carts drop constraint if exists builder_multi_carts_kind_check;
+alter table builder_multi_carts add constraint builder_multi_carts_kind_check
+  check (kind in ('group', 'single'));
+-- The visitor's draw (0–9999) that put a single cart on this path.
+alter table builder_multi_carts add column if not exists pay_draw integer;
+
+-- One row per single-piñata checkout while the share setting is on: which
+-- path the visitor was assigned, which path the cart really took (and why,
+-- when they differ), and whether it was paid — so the two paths can be
+-- compared (lib/multi/single-share, the staff page's comparison).
+create table if not exists builder_pay_checkouts (
+  id               text primary key,
+  at               timestamptz not null,
+  draw             integer not null check (draw between 0 and 9999),
+  share_bp         integer not null check (share_bp between 0 and 10000),
+  assigned         text not null check (assigned in ('stripe', 'shopify')),
+  path             text not null check (path in ('stripe', 'shopify')),
+  reason           text,
+  cart_id          text references builder_multi_carts (id) on delete set null,
+  draft_order_id   text,
+  shopify_order_id text,
+  paid_at          timestamptz,
+  paid_cents       integer,
+  host             text not null,
+  flow             text not null
+);
+create index if not exists builder_pay_checkouts_at_idx on builder_pay_checkouts (at);
+create index if not exists builder_pay_checkouts_cart_idx on builder_pay_checkouts (cart_id);
+
+-- Switches staff flip from the staff page, read on every checkout (no
+-- redeploy): 'single_stripe_kill' = 'on' sends every single piñata to
+-- Shopify at once.
+create table if not exists builder_settings (
+  key        text primary key,
+  value      text not null,
+  updated_at timestamptz not null,
+  updated_by text not null
+);

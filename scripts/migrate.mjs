@@ -24,9 +24,11 @@ try {
   // "create table if not exists" leaves a table made by an earlier draft as
   // it was. Make sure the tables have every column the code reads.
   const need = {
-    builder_multi_carts: ["buyer_phone", "marketing_opt_in", "send_opt_in", "meta_capi", "google_ads", "fulfillment", "discount_cents", "swept_at", "shipping_checked_at", "paid_event_at"],
+    builder_multi_carts: ["buyer_phone", "marketing_opt_in", "send_opt_in", "meta_capi", "google_ads", "fulfillment", "discount_cents", "swept_at", "shipping_checked_at", "paid_event_at", "kind", "pay_draw"],
     builder_multi_gifts: ["refund_event_id", "paper_status", "paper_cancel", "shipped_mails", "mailed_tracking", "shipped_mail_hold", "carrier_mail", "refund_claimed_at", "tax_txn_claimed_at"],
     builder_multi_redemptions: ["code"],
+    builder_pay_checkouts: ["assigned", "path", "reason", "paid_cents"],
+    builder_settings: ["key", "value"],
   };
   const missing = [];
   for (const [table, cols] of Object.entries(need)) {

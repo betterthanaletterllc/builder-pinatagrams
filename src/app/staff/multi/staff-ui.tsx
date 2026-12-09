@@ -244,3 +244,39 @@ export function ResendShippedButton({ cartId, giftId }: { cartId: string; giftId
     </div>
   );
 }
+
+/** The share setting's kill switch (lib/multi/single-share). */
+export function SingleKill({ killed }: { killed: boolean }) {
+  const router = useRouter();
+  const [name, setName] = useStaffName();
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState("");
+  const flip = async (on: boolean) => {
+    setBusy(true);
+    const r = await post("/api/staff/multi/single-kill", { on, actor: name });
+    setBusy(false);
+    setMsg(r.text);
+    if (r.ok) router.refresh();
+  };
+  return (
+    <div className={s.row}>
+      <input
+        className={s.input}
+        placeholder="Your name"
+        aria-label="Your name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      {killed ? (
+        <button className={s.btn} disabled={busy || !name.trim()} onClick={() => flip(false)}>
+          Let the share setting work again
+        </button>
+      ) : (
+        <button className={`${s.btn} ${s.btnDanger}`} disabled={busy || !name.trim()} onClick={() => flip(true)}>
+          Send every single piñata to Shopify now
+        </button>
+      )}
+      {msg && <p className={s.msg} role="status">{msg}</p>}
+    </div>
+  );
+}

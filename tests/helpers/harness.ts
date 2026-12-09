@@ -153,8 +153,8 @@ let ipCounter = 0;
 export async function runCheckout(
   world: World,
   body: unknown,
-  opts: { creds?: boolean; host?: string } = {},
-): Promise<{ status: number; json: unknown; draftInputs: unknown[] }> {
+  opts: { creds?: boolean; host?: string; headers?: Record<string, string> } = {},
+): Promise<{ status: number; json: unknown; draftInputs: unknown[]; setCookies?: string[] }> {
   vi.stubGlobal("fetch", fakeFetch(world));
   vi.stubEnv("NEXT_PUBLIC_HUB_URL", HUB);
   if (opts.creds === false) {
@@ -180,6 +180,7 @@ export async function runCheckout(
         host: opts.host ?? "builder.pinatagrams.com",
         "x-forwarded-for": `10.0.0.${++ipCounter % 250}`,
         "x-pg-flow": "v2",
+        ...(opts.headers ?? {}),
       },
       body: JSON.stringify(body),
     }),
@@ -188,7 +189,13 @@ export async function runCheckout(
     .slice(before)
     .filter((c) => c.query.includes("draftOrderCreate"))
     .map((c) => c.variables?.input);
-  return { status: res.status, json: scrub(await res.json()), draftInputs: scrub(draftInputs) as unknown[] };
+  return {
+    status: res.status,
+    json: scrub(await res.json()),
+    draftInputs: scrub(draftInputs) as unknown[],
+    // only when there are any: the golden snapshots pin today's answer
+    ...(res.headers.getSetCookie().length ? { setCookies: res.headers.getSetCookie() } : {}),
+  };
 }
 
 /** Replace the per-draft random nonce so answers compare across runs. */

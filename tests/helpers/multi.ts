@@ -55,7 +55,7 @@ export async function freshDb(): Promise<{ db: Db; pg: PGlite }> {
 
 export async function wipe(pg: PGlite): Promise<void> {
   await pg.exec(
-    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_events, builder_multi_log, builder_multi_tax_cache, builder_multi_redemptions;
+    `truncate builder_multi_gifts, builder_multi_carts, builder_multi_events, builder_multi_log, builder_multi_tax_cache, builder_multi_redemptions, builder_pay_checkouts, builder_settings;
      alter sequence builder_multi_ref_seq restart with 1001;`,
   );
 }

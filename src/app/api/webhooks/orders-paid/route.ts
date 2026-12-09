@@ -3,6 +3,8 @@ import { after, NextResponse } from "next/server";
 import { POSTHOG_HOST, POSTHOG_KEY } from "@/lib/analytics-config";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
 import { ensureOrdersPaidWebhookOnce, ordersPaidWebhookStatus } from "@/lib/webhooks";
+import { databaseUrl } from "@/lib/multi/config";
+import { getDb } from "@/lib/multi/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -165,9 +167,29 @@ export async function POST(req: Request) {
     flow_version: attr(notes, "_builderFlow") ?? (host === "builder2.pinatagrams.com" ? "v2" : "v1"),
     variant: tags.find((t) => t.startsWith("variant-"))?.slice("variant-".length),
     joined_to_session: Boolean(attr(notes, "_phDistinctId")),
+    // phase 3 (lib/multi/single-share): only while the share setting is on
+    ...(attr(notes, "_payPath") ? { pay_path: attr(notes, "_payPath"), pay_assigned: attr(notes, "_payAssigned") } : {}),
     ...(sessionId ? { $session_id: sessionId } : {}),
     $process_person_profile: Boolean(attr(notes, "_phDistinctId")),
   };
+
+  // The share setting's comparison (lib/multi/single-share): this checkout
+  // was paid. Once per order (Shopify retries); never holds up the answer.
+  const payCheckout = attr(notes, "_payCheckout");
+  if (payCheckout && /^pc_[A-Za-z0-9_-]{8,40}$/.test(payCheckout) && databaseUrl()) {
+    after(async () => {
+      try {
+        const cents = Math.round((money(order.current_total_price) ?? 0) * 100);
+        await (await getDb()).query(
+          `update builder_pay_checkouts set paid_at = $2, paid_cents = $3, shopify_order_id = $4
+            where id = $1 and paid_at is null`,
+          [payCheckout, order.processed_at ?? order.created_at ?? new Date().toISOString(), cents, String(order.id)],
+        );
+      } catch (e) {
+        console.error("orders-paid: couldn't record a paid single checkout", e);
+      }
+    });
+  }
 
   // Answer Shopify at once (it retries on slow replies); tell PostHog after.
   after(async () => {
