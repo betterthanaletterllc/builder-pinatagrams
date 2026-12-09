@@ -1647,9 +1647,11 @@ Production, followed by a redeploy.
 
 **Marketing opt-in to Paper (14.1)**
 
-- R1. Ask the Paper side whether its intake takes `buyer.marketingOptIn`. Only when it does:
-  set `PAPER_MARKETING_OPT_IN` = `on`, at a moment when the staff page shows no paid order
-  still waiting to go to Paper. Redeploy.
+- R1. Paper takes `buyer.marketingOptIn` from paper-next commit `f2a679c` on, which needs
+  Paper's migration `0036` applied. **Only once Paper is deployed with both** (an older
+  Paper refuses the field with a 400): set `PAPER_MARKETING_OPT_IN` = `on` and redeploy.
+  Carts paid before that never carry the field (the choice is saved at Pay), so the moment
+  you switch doesn't matter.
 - Smoke test: place a group order with the box ticked; in Paper, its order shows the buyer
   opted in. Rollback: remove the setting and redeploy. Paper then gets no opt-in field; the
   box is still asked and saved.
