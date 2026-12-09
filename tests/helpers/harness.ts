@@ -36,6 +36,8 @@ export type World = {
   bodyStyles?: unknown[];
   /** The Authorization header each discount look-up carried (null = none). */
   discountAuth?: (string | null)[];
+  /** The group checkout's POSTed look-ups, as sent. */
+  discountPosts?: { url: string; body: { code?: string; email?: string } }[];
 };
 
 export function newWorld(over: Partial<World> = {}): World {
@@ -71,16 +73,28 @@ export function fakeFetch(world: World): typeof fetch {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith(HUB)) {
-      world.hubRequests.push(url.replace(/fresh=\d+/, "fresh=<now>"));
-      if (world.hubDown) return json({ error: "down" }, 503);
       const u = new URL(url);
+      // The group checkout POSTs its discount look-ups (the email in the
+      // body, never the address): recorded in the old query form, so tests
+      // read what was asked either way; the real request is kept too.
+      const posted =
+        init?.method === "POST" && u.pathname === "/api/public/discount"
+          ? (JSON.parse(String(init.body ?? "{}")) as { code?: string; email?: string })
+          : null;
+      if (posted) (world.discountPosts ??= []).push({ url, body: posted });
+      world.hubRequests.push(
+        posted
+          ? `${url}?code=${encodeURIComponent(posted.code ?? "")}${posted.email ? `&email=${encodeURIComponent(posted.email)}` : ""}`
+          : url.replace(/fresh=\d+/, "fresh=<now>"),
+      );
+      if (world.hubDown) return json({ error: "down" }, 503);
       if (u.pathname === "/api/public/catalog") {
         return json(world.bodyStyles ? { ...catalog(world.variant), bodyStyles: world.bodyStyles } : catalog(world.variant));
       }
       if (u.pathname === "/api/public/price") return json(PRICE);
       if (u.pathname === "/api/public/discount") {
         (world.discountAuth ??= []).push(new Headers(init?.headers).get("authorization"));
-        const code = u.searchParams.get("code") ?? "";
+        const code = posted ? (posted.code ?? "") : (u.searchParams.get("code") ?? "");
         return json({ discount: world.discounts[code] ?? null });
       }
       return json({ error: "not found" }, 404);

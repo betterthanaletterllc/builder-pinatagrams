@@ -171,21 +171,26 @@ export async function describeCodes(
 ): Promise<Described> {
   const out: Described = { rules: [], unknown: [], unchecked: [], refused: [], limits: {} };
   const nowMs = opts.nowMs ?? Date.now();
-  const email = (opts.email ?? "").trim().toLowerCase();
+  // Only a plain address goes to the hub (letters, digits and . _ % + -
+  // before the @): anything else can't be looked up, so a once-per-customer
+  // code is refused for it (the hub answers "can't tell" the same way).
+  const typed = (opts.email ?? "").trim().toLowerCase();
+  const email = typed && PLAIN_EMAIL_RE.test(typed) ? typed : "";
+  const unlookable = !!typed && !email;
   await Promise.all(
     codes.map(async (code) => {
       try {
-        // The buyer's email goes to the hub (our own system) only at Pay, so
-        // it can say whether this buyer used a once-per-customer code at
-        // Shopify. The cart page never sends it, so nothing it shows can
-        // reveal anything about anyone's email.
-        const q = `code=${encodeURIComponent(code)}${email ? `&email=${encodeURIComponent(email)}` : ""}`;
-        // The token lets the hub add each code's limits (GROUP_FIELDS); it
-        // is this server's alone — the cart page never calls the hub itself.
+        // The buyer's email goes to the hub (our own system) only at Pay, once
+        // the total matches, so it can say whether this buyer used a
+        // once-per-customer code at Shopify — in a POST body, never in an
+        // address (addresses land in request logs). The token lets the hub
+        // add each code's limits (GROUP_FIELDS); it is this server's alone.
         const token = hubDiscountToken();
-        const r = await fetch(`${HUB_URL}/api/public/discount?${q}`, {
+        const r = await fetch(`${HUB_URL}/api/public/discount`, {
+          method: "POST",
           cache: "no-store",
-          ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ code, ...(email ? { email } : {}) }),
           signal: AbortSignal.timeout(HUB_TIMEOUT_MS),
         });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -193,6 +198,7 @@ export async function describeCodes(
         if (!found) return void out.unknown.push(code);
         if (!found.ok) return void out.refused.push({ code, note: found.note });
         const { limits } = found;
+        if (limits.oncePerCustomer && unlookable) return void out.refused.push({ code, note: REFUSE_UNKNOWN });
         if (limits.oncePerCustomer && email && found.customerHasUsed === null) {
           // the hub didn't answer for this buyer: can't know, so no
           return void out.refused.push({ code, note: REFUSE_UNKNOWN });
@@ -222,6 +228,9 @@ export async function describeCodes(
   out.rules.sort((a, b) => codes.indexOf(a.code) - codes.indexOf(b.code));
   return out;
 }
+
+/** What may go to the hub as an email: the hub looks up only these. */
+export const PLAIN_EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/;
 
 /** A payment page lives 60 minutes; a use it holds counts for 70. */
 export const HOLD_MS = 70 * 60_000;

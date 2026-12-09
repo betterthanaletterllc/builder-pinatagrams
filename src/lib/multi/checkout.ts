@@ -44,7 +44,7 @@ import { oneLine } from "./receipt";
 import { MULTI_TAG, shopifyOrders, type VariantInfo } from "./shopify-orders";
 import { cartByClientKey, cartByToken, giftsOf, logEvent, newId, newToken, nowIso, releaseCodes } from "./store";
 import { stripe, type SessionInput } from "./stripe";
-import { forgetQuotedTax, freshGiftTax } from "./tax";
+import { forgetQuotedTax, freshGiftTax, freshTaxAllowed, quotedGiftTax } from "./tax";
 import type {
   CartAnalytics,
   CartQuote,
@@ -124,6 +124,9 @@ export type StartResult =
   | { ok: false; status: number; code: string; error: string; quote?: CartQuote; token?: string; giftId?: string };
 
 const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
+/** The one answer when a code can't be used by this buyer (used up, or
+ *  "once per customer"): it never says which, or why. */
+export const CODE_REFUSED = "One of your codes can't be used on this order — nothing was charged. Remove it and try again.";
 /** Stands in for a single cart's email in the checks before payment, when
  *  the buyer gives it on Stripe's page (never sent in a real order). */
 export const PENDING_EMAIL = "email-at-payment@pinatagrams.com";
@@ -584,18 +587,45 @@ export async function startMultiCheckout(
     input.replacesToken && TOKEN_RE.test(input.replacesToken) ? await cartByToken(db, input.replacesToken) : null;
   const exceptCartId = replaced && replaced.status !== "paid" ? replaced.id : null;
 
-  // The codes, asked from the hub NOW — never the cart page's preview.
-  const described = await describeCodes(codes, { db, email, exceptCartId });
+  // The codes, asked from the hub NOW — never the cart page's preview —
+  // WITHOUT the buyer's email: nothing answered before the total matches
+  // may depend on whose email was typed (it would tell anyone whether an
+  // address has used a code). "Once per customer" is checked further down.
+  const described = await describeCodes(codes, { db, exceptCartId });
+  const taxDown = () =>
+    fail(503, "tax_unavailable", "We couldn't work out sales tax just now — nothing was charged. Please try again in a minute.");
+  // (no address = an internal caller: the site-wide ceiling only, as on the page)
+  const visitor = (input.clientIp ?? "").trim() || null;
+
+  // First the price the cart page showed: remembered tax answers (held to
+  // the same per-visitor and site-wide limits as the page). A total that
+  // doesn't match stops here, before any paid Stripe Tax call.
+  let shown: Awaited<ReturnType<typeof quoteCart>>;
+  try {
+    shown = await quoteCart(input.gifts, world, (r) => quotedGiftTax(db, r, Date.now(), visitor ? { visitor } : {}), { sent: codes, described });
+  } catch (e) {
+    if (!(e instanceof TaxUnavailable)) throw e;
+    console.error(`multi: tax unavailable at checkout: ${e.message}`);
+    return taxDown();
+  }
+  if (!shown.quote.ready || shown.quote.totalCents === null || shown.quote.taxCents === null) {
+    return fail(400, "not_ready", "Some piñatas need a look before you can pay.", { quote: shown.quote });
+  }
+  if (!single && shown.quote.totalCents !== input.expectedTotalCents) {
+    return fail(409, "total_changed", "The total changed since you last looked — check the new total, then pay.", { quote: shown.quote });
+  }
 
   let result: Awaited<ReturnType<typeof quoteCart>>;
   try {
-    // Tax asked afresh, one calculation per piñata (each is recorded once,
-    // after payment), on the prices after the discount.
+    // Then tax asked afresh, one calculation per piñata (each is recorded
+    // once, after payment), on the prices after the discount — counted
+    // against the same limits as new answers on the cart page.
+    await freshTaxAllowed(db, visitor, input.gifts.length);
     result = await quoteCart(input.gifts, world, freshGiftTax, { sent: codes, described });
   } catch (e) {
     if (!(e instanceof TaxUnavailable)) throw e;
     console.error(`multi: tax unavailable at checkout: ${e.message}`);
-    return fail(503, "tax_unavailable", "We couldn't work out sales tax just now — nothing was charged. Please try again in a minute.");
+    return taxDown();
   }
   const { quote } = result;
   if (!quote.ready || quote.totalCents === null || quote.taxCents === null) {
@@ -609,6 +639,15 @@ export async function startMultiCheckout(
       (result.priced as PricedGift[]).map((g, i) => taxRequest(g, result.discounts[i])),
     );
     return fail(409, "total_changed", "The total changed since you last looked — check the new total, then pay.", { quote });
+  }
+  // Now, with the total agreed: may THIS buyer use each code ("once per
+  // customer")? One sentence whatever the reason, and no per-code notes.
+  if (email && quote.codes.some((c) => c.cents > 0)) {
+    const mine = await describeCodes(codes, { db, email, exceptCartId });
+    const ok = new Set(mine.rules.map((r) => r.code));
+    if (quote.codes.some((c) => c.cents > 0 && !ok.has(c.code))) {
+      return fail(409, "code_refused", CODE_REFUSED);
+    }
   }
   if (quote.totalCents < MIN_TOTAL_CENTS) {
     return fail(400, "not_ready", "This order is too small to pay for online — remove the discount code to continue.", { quote });
@@ -888,7 +927,7 @@ export async function startMultiCheckout(
     if (e instanceof CodeTaken) {
       // No half-made quote: pressing Pay again re-prices the cart with the
       // code's real answer (and the new total).
-      return fail(409, "code_taken", `The code ${e.code} can't be used on this order any more — nothing was charged. Press Pay again to see the new total, or remove the code.`);
+      return fail(409, "code_taken", CODE_REFUSED);
     }
     // Two requests with the same key raced: the other one made the cart.
     const other = await cartByClientKey(db, input.clientKey);

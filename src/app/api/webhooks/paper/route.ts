@@ -22,7 +22,8 @@ export const maxDuration = 30;
  */
 export async function POST(req: Request) {
   const secret = paperNotifySecret();
-  if (!secret || !multiBackendReady()) {
+  // (Paper refuses a secret under 32 characters; so does the builder)
+  if (secret.length < 32 || !multiBackendReady()) {
     return NextResponse.json({ error: "Not configured." }, { status: 503 });
   }
   const raw = await req.text();

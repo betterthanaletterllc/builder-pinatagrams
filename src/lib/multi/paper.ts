@@ -106,8 +106,14 @@ async function call(method: "GET" | "POST", path: string, body?: unknown, key?: 
   const base = paperUrl();
   const secret = paperSecret();
   if (!base || !secret) throw new Error("PAPER_INTAKE_URL / PAPER_INTAKE_SECRET are not set");
+  // The token never travels in the clear, and never to an address Paper
+  // redirects to: https only (plain http only to this machine, for tests).
+  if (!/^https:\/\//.test(base) && !/^http:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(base)) {
+    throw new Error("PAPER_INTAKE_URL must start with https://");
+  }
   return fetch(`${base}${path}`, {
     method,
+    redirect: "error",
     headers: {
       Authorization: `Bearer ${secret}`,
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),

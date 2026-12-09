@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { contentHash, startMultiCheckout, type StartInput } from "@/lib/multi/checkout";
+import { CODE_REFUSED, contentHash, startMultiCheckout, type StartInput } from "@/lib/multi/checkout";
 import type { Db } from "@/lib/multi/db";
 import { giftsOf } from "@/lib/multi/store";
 import type { CartRow, GiftInput, GiftRow, PaperUnit } from "@/lib/multi/types";
@@ -505,7 +505,8 @@ describe("discount codes at Pay", () => {
     expect(session.input.items.map((i) => i.cents)).toEqual([4329, 3979, 358]);
     expect(session.input.items[0].description).toContain("Discount (SAVE10) applied");
     expect(JSON.stringify(session.input)).not.toMatch(/coupon|promotion/i);
-    expect(f.hub.hubRequests.filter((u) => u.includes("/api/public/discount?code=SAVE10"))).toHaveLength(1);
+    // asked twice: for the price (no email), then — the total agreed — for this buyer
+    expect(f.hub.hubRequests.filter((u) => u.includes("/api/public/discount?code=SAVE10"))).toHaveLength(2);
     // our own ledger: held while the page is open
     expect(await ledger()).toEqual([{ code: "SAVE10", buyer_email: "buyer@example.com", cents: 740, status: "held" }]);
   });
@@ -570,10 +571,8 @@ describe("discount codes at Pay", () => {
     expect(await ledger()).toEqual([{ code: "ONCE", buyer_email: "buyer@example.com", cents: 740, status: "used" }]);
 
     const again = await start({ discountCodes: ["ONCE"], email: "Buyer@Example.com", expectedTotalCents: SAVE10_TOTAL });
-    expect(again).toMatchObject({ ok: false, code: "total_changed" });
-    if (again.ok) throw new Error();
-    // the same sentence whatever the reason, so it reveals nothing about where it was used
-    expect(again.quote?.codes[0].note).toBe("That code can't be used on this order.");
+    // one neutral sentence and no quote, so it reveals nothing about where it was used
+    expect(again).toEqual({ ok: false, status: 409, code: "code_refused", error: CODE_REFUSED });
     // someone else may still use it
     const other = await start({ discountCodes: ["ONCE"], email: "someone.else@example.com", expectedTotalCents: SAVE10_TOTAL });
     expect(other.ok).toBe(true);
@@ -588,24 +587,35 @@ describe("discount codes at Pay", () => {
     expect(r.quote?.totalCents).toBe(TWO_TOTAL);
   });
 
-  it("the buyer's email goes to the hub only at Pay (for once-per-customer), never from the cart page", async () => {
+  it("the buyer's email goes to the hub only once the total matches (for once-per-customer), never before", async () => {
     f = await install({ variant: "version-b", discounts: { SAVE10 } });
+    const asked = () => f.hub.hubRequests.filter((u) => u.includes("/api/public/discount"));
+    // a wrong total: refused before the email is ever sent
+    expect(await start({ discountCodes: ["SAVE10"], expectedTotalCents: 1 })).toMatchObject({ ok: false, code: "total_changed" });
+    expect(asked().some((u) => u.includes("email="))).toBe(false);
     await start({ discountCodes: ["SAVE10"], expectedTotalCents: SAVE10_TOTAL });
-    expect(f.hub.hubRequests.filter((u) => u.includes("/api/public/discount")).every((u) => u.includes("email=buyer%40example.com"))).toBe(true);
+    expect(asked().filter((u) => u.includes("email=buyer%40example.com"))).toHaveLength(1);
+  });
+
+  it("SECURITY: the answer to a wrong total never depends on the email typed (no telling who used a code)", async () => {
+    f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: true } } });
+    const a = await start({ discountCodes: ["ONCE"], email: "someone@example.com", expectedTotalCents: 1 });
+    const b = await start({ discountCodes: ["ONCE"], email: "other@example.com", expectedTotalCents: 1 });
+    expect(a).toEqual(b);
+    if (a.ok) throw new Error();
+    expect(a.quote?.codes).toEqual([{ code: "ONCE", cents: 740, note: "" }]);
   });
 
   it("a once-per-customer code the hub can't answer for this buyer is refused", async () => {
     f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true } } });
     const r = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
-    if (r.ok) throw new Error("should have been refused");
-    expect(r.quote?.codes[0].note).toBe("This code can't be used on a group order — use it when sending to one person.");
+    expect(r).toEqual({ ok: false, status: 409, code: "code_refused", error: CODE_REFUSED });
   });
 
   it("a once-per-customer code already used at SHOPIFY by this buyer (the hub says so) is refused", async () => {
     f = await install({ variant: "version-b", discounts: { ONCE: { ...SAVE10, code: "ONCE", oncePerCustomer: true, customerHasUsed: true } } });
     const r = await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL });
-    if (r.ok) throw new Error("should have been refused");
-    expect(r.quote?.codes[0].note).toBe("That code can't be used on this order.");
+    expect(r).toEqual({ ok: false, status: 409, code: "code_refused", error: CODE_REFUSED });
   });
 
   it("a single-use code already used at Shopify (the hub's count) is used up here too", async () => {
@@ -635,7 +645,6 @@ describe("discount codes at Pay", () => {
     expect((await start({ discountCodes: ["ONCE"], expectedTotalCents: SAVE10_TOTAL })).ok).toBe(true);
     // a second, separate cart from the same buyer, while the first page is still open
     const again = await start({ discountCodes: ["ONCE"], gifts: [TWO[1], TWO[0]], expectedTotalCents: SAVE10_TOTAL });
-    if (again.ok) throw new Error("should have been refused");
-    expect(again.quote?.codes[0].note).toBe("That code can't be used on this order.");
+    expect(again).toEqual({ ok: false, status: 409, code: "code_refused", error: CODE_REFUSED });
   });
 });

@@ -1,6 +1,6 @@
 import { rateLimit } from "../rate-limit";
 import { alertStaff } from "./alert";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DeliveryAddress } from "../flow";
 import { taxCodeProduct, taxCodeShipping } from "./config";
 import type { Db } from "./db";
@@ -240,6 +240,49 @@ export async function quotedGiftTax(
     console.error(`multi: tax cache write failed: ${e instanceof Error ? e.message : e}`);
   }
   return answer;
+}
+
+/**
+ * Paying asks Stripe Tax afresh (one paid call per piñata). Only after the
+ * total matched the cart page's, but still held to the page's limits, so
+ * repeated Pay presses can't run up the bill: at most PER_VISITOR fresh
+ * answers a visitor an hour (shared with the page's), and past the
+ * site-wide ceiling only a light visitor goes on. Each fresh answer is
+ * counted in the same table (rows "chk:…", removed by the sweep with the
+ * other answers). Throws TaxUnavailable when refused.
+ */
+export async function freshTaxAllowed(db: Db, visitor: string | null, n: number, nowMs = Date.now()): Promise<void> {
+  for (let i = 0; visitor && i < n; i++) {
+    if (!rateLimit(`multi-taxnew:${visitor}`, PER_VISITOR, 60 * 60_000)) {
+      throw new TaxUnavailable("this visitor has asked for a lot of tax look-ups this hour");
+    }
+  }
+  const light = visitor ? rateLimit(`multi-taxlight:${visitor}`, LIGHT_VISITOR, 60 * 60_000) : false;
+  let recent = 0;
+  try {
+    const r = await db.query<{ n: string | number }>(
+      `select count(*) as n from builder_multi_tax_cache where created_at > $1 and key not like 'art:%'`,
+      [new Date(nowMs - 60 * 60_000).toISOString()],
+    );
+    recent = Number(r.rows[0]?.n ?? 0);
+  } catch {
+    /* can't count: let this one through */
+  }
+  if (recent >= previewCap() && !light) {
+    console.error(`multi: tax ceiling reached (${recent} in the last hour) — a heavy visitor's payment was refused`);
+    throw new TaxUnavailable("too many tax look-ups this hour");
+  }
+  try {
+    const at = new Date(nowMs).toISOString();
+    for (let i = 0; i < n; i++) {
+      await db.query(`insert into builder_multi_tax_cache (key, result, created_at) values ($1, '{}'::jsonb, $2)`, [
+        `chk:${randomBytes(12).toString("hex")}`,
+        at,
+      ]);
+    }
+  } catch (e) {
+    console.error(`multi: couldn't count a checkout's tax look-ups: ${e instanceof Error ? e.message : e}`);
+  }
 }
 
 /** Drop remembered answers (the charge found one of them out of date). */

@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { multiBackendReady } from "@/lib/multi/config";
 import { getDb } from "@/lib/multi/db";
@@ -25,7 +26,9 @@ export async function GET(req: Request) {
       { status: 503 },
     );
   }
-  if (req.headers.get("authorization") !== `Bearer ${secret}`) {
+  // compared in constant time (hashed first, so the lengths match)
+  const h = (s: string) => createHash("sha256").update(s).digest();
+  if (!timingSafeEqual(h(req.headers.get("authorization") ?? ""), h(`Bearer ${secret}`))) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
   if (!multiBackendReady()) return NextResponse.json({ skipped: "not set up" });
