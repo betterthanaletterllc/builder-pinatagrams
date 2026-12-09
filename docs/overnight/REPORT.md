@@ -2028,18 +2028,26 @@ followed by a redeploy.
   the ad platforms undercount the Stripe side and the test looks worse than it is.
 - P4. Recommended: `ASK_EMAIL_BEFORE_CHECKOUT` = `on` (14.2, D13), so carts with a code
   aren't sent to Shopify for lack of an email.
-- P5. **Preview, Stripe test mode:** set `SINGLE_STRIPE_SHARE` = `100`,
-  `SAVE_CARD_FOR_CHANGES` = `on`, `PAPER_CHARGES` = `on` on Preview, redeploy, and run smoke
-  test D below.
+- P5. **Preview, Stripe test mode:** set `SINGLE_STRIPE_SHARE` = `100` and
+  `SAVE_CARD_FOR_CHANGES` = `on` on Preview, redeploy, and run smoke test D **steps 1, 2, 4
+  and 5 only**, then refund the test piñata from the staff page and check Paper shows it
+  cancelled. **Don't test charges on the preview.** Paper keeps one notify address per
+  channel, and by now group orders are live: pointing `builder-multi`'s address at the preview
+  would send real buyers' shipped and carrier-changed notices there (answered 200 "not ours",
+  so Paper counts them delivered and the emails are lost) and refuse real refunds from Paper
+  (422). Paper's notices keep going to production throughout.
 - P6. In Paper, switch on its charge button for the `builder-multi` channel (Paper's own
   setting, once Paper ships it).
 - P7. **Production:** set `SAVE_CARD_FOR_CHANGES` = `on` and `PAPER_CHARGES` = `on` (D17),
   then `SINGLE_STRIPE_SHARE` = the starting share (D15), and redeploy. The staff page must
-  say "On: 5% of visitors …".
+  say "On: 5% of visitors …". Then run smoke test D **step 3 in production**, on the owner's
+  own real order paid on Stripe (a group order, or a single piñata if the owner's browser is
+  drawn for Stripe), and step 6 if the owner has such an order without a saved card.
 - P8. Check the staff page's comparison daily for the first week. Raise the share in steps
   (D15), each a redeploy.
 
-**Smoke test D (preview, Stripe test mode, after P5)**
+**Smoke test D** (steps 1, 2, 4, 5: preview, Stripe test mode, at P5; steps 3 and 6:
+production, real money, at P7)
 
 1. In a fresh browser window, design one piñata to the last step and press Checkout. Stripe's
    page must open (not Shopify's), with the gift-card sentence above the button and the
@@ -2047,28 +2055,38 @@ followed by a redeploy.
 2. Pay with `4242 4242 4242 4242`. The confirmation page and the receipt arrive; the staff
    page lists the order with "single piñata (share setting)" and "Card saved for changes";
    Paper shows an `MT-` order with one piñata.
-3. In Paper, ask to charge $1 for a change on it. Paper must show **charged** with the tax it
-   added; Stripe (test) shows a payment of $1 plus that tax; the buyer gets "Receipt for a
-   change …" with Paper's description. Ask again: **already charged**, and no second payment
-   in Stripe. (This is also the first real check that Stripe accepts the off-session charge
-   as sent: cards only, no redirect.)
+3. *(Production, at P7.)* On the owner's own real order paid on Stripe with the card saved,
+   ask Paper for a $1 shipping upgrade. Paper must show **charged** with the tax it added;
+   Stripe shows a payment of $1 plus that tax; the owner gets "Receipt for a change …" with
+   Paper's description. Ask again: **already charged**, and no second payment in Stripe. (The
+   first real check that Stripe accepts the off-session charge as sent: cards only, no
+   redirect.) **Then give the money back in this order:** (a) if the piñata itself is to be
+   refunded, ask Paper to refund it first: Paper's refund covers the piñata only, never the
+   change (D22); (b) refund the $1 change in Stripe's dashboard (Payments, the payment
+   described "Piñatagrams order MA-…: …", Refund); this flags the order for a person, which
+   would make Paper's refund requests answer 422, which is why (a) comes first; (c) on the
+   staff page, clear the flag with a note ("test charge refunded").
 4. Design another piñata, press Checkout, and on Stripe's page use the back arrow. You land on
    the cart; press Checkout again: Shopify's page must open. (Delete that Shopify draft in
    Shopify admin, or leave it to expire.)
 5. On the staff page press **Send every single piñata to Shopify now**; Checkout must open
    Shopify's page. Press **Let the share setting work again**.
-6. For the payment-page path, place an order with Stripe's test card that always needs the
-   buyer, `4000 0027 6000 3184`, then ask Paper to charge it: Paper must show **needs the
-   customer** (with when the link closes, and no link), and the buyer gets "Payment needed
-   for a change …" with the link. Pay it; Paper's next ask must show **already charged**.
+6. *(Production, at P7, optional.)* The payment-page path, on an owner's real order with no
+   saved card (one paid before `SAVE_CARD_FOR_CHANGES` was on): ask Paper for $1. Paper must
+   show **needs the customer** (with when the link closes, and no link), and the owner gets
+   "Payment needed for a change …" with the link. Pay it; Paper's next ask must show
+   **already charged**. Give the money back as in step 3. Without such an order, this path
+   rests on the rehearsal (15.5) and the tests; Stripe's test card that always needs the
+   buyer can't be used with live keys.
 
 **Rollback, in order of strength**
 
 - The staff page button: every single piñata goes to Shopify from the next checkout; orders
   already paid on Stripe are still finished, shipped, refunded and charged as usual.
 - Remove `SINGLE_STRIPE_SHARE` and redeploy: the same, permanently.
-- Remove `PAPER_CHARGES`: Paper's charge requests are refused (422) with a sentence its staff
-  see; nothing is charged.
+- Remove `PAPER_CHARGES`: Paper's new charge requests are refused (422) with a sentence its
+  staff see; nothing new is charged. Requests already made still answer their state (a
+  charge that went through stays `already_charged`; an open payment page can still be paid).
 - Remove `SAVE_CARD_FOR_CHANGES`: new carts don't save the card. Cards already saved stay in
   Stripe (detach them there if the decision is to stop entirely).
 
