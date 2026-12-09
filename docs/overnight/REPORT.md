@@ -753,7 +753,8 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `RESEND_API_KEY` | required | Resend key, for the buyer's emails |
 | `MULTI_RECEIPT_FROM` | required | The "from" address, on a domain verified in Resend |
 | `MULTI_STAFF_KEY` | required for the staff page | Shared passphrase, 12 characters or more |
-| `MULTI_RECEIPT_REPLY_TO` | optional | Where a buyer's reply goes |
+| `MULTI_RECEIPT_REPLY_TO` | required | Where a buyer's reply goes (the receipt says "reply to fix a mistake") |
+| `MULTI_BUSINESS_ADDRESS` | required | The business's postal address, for every email's footer |
 | `MULTI_ALERT_EMAIL` | optional, recommended | Gets one email a day listing paid orders that need a person |
 | `HUB_DISCOUNT_TOKEN` | optional, needed for discount codes | Equal to the hub's `HUB_DISCOUNT_TOKEN`. Lets the hub state each code's limits to this server. Without it, every code is refused on group orders |
 | `PAPER_MARKETING_OPT_IN` | switch (round 2) | `on`: send the buyer's marketing opt-in to Paper as `buyer.marketingOptIn`. Only once Paper's intake takes the field (14.1) |
@@ -814,7 +815,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 389 of 389 in 31 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 467 of 467 in 36 files (`vitest`). 0 failures. (Round 2 ended at 389 in 31; phase 3 and the night's reviews added the rest, 16.) |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1491,7 +1492,8 @@ Set at `https://vercel.com/better-than-a-letter/<project>/settings/environment-v
 | `PAPER_NOTIFY_SECRET` | yes | yes | Make a second one the same way. The same value goes in Paper's `PAPER_NOTIFY_SECRET_BUILDER_MULTI` | **Secret** |
 | `RESEND_API_KEY` | yes | yes | 13.2 step 9 | **Secret** |
 | `MULTI_RECEIPT_FROM` | yes | yes | An address on the verified domain, e.g. "Piñatagrams <orders@…>" | no |
-| `MULTI_RECEIPT_REPLY_TO` | optional | optional | Where buyers' replies should go | no |
+| `MULTI_RECEIPT_REPLY_TO` | yes | yes | Where buyers' replies go: a mailbox a person reads (the receipt says "reply to fix a mistake") | no |
+| `MULTI_BUSINESS_ADDRESS` | yes | yes | The business's postal address, as it should appear under "Better Than A Letter LLC" in every email's footer | no |
 | `MULTI_STAFF_KEY` | yes | yes | A passphrase of 12+ characters for the staff page; make a different one per environment | **Secret** |
 | `MULTI_ALERT_EMAIL` | yes | yes | D8 | no |
 | `HUB_DISCOUNT_TOKEN` | yes | yes | The same value as the **hub's** `HUB_DISCOUNT_TOKEN` (made at 13.5, step 4c) | **Secret** |
@@ -1535,7 +1537,9 @@ Paper: its own migration `drizzle/0030_intake_orders.sql` (the copy of Paper's c
 
 **Stage 1: the hub and Paper first (the builder is untouched)**
 
-1. Deploy the hub branch that adds `sku` and `inventory` to the catalog (`d876f0e`).
+1. Deploy the hub branch that adds `sku` and `inventory` to the catalog (`d876f0e`), **and the
+   discount look-up by POST (`f7c7375`)**. The builder now asks the hub about codes by POST;
+   before the hub has it, every group-order code is refused (fails closed).
 2. Open `<hub address>/api/public/catalog` (the hub's address is the builder's
    `NEXT_PUBLIC_HUB_URL` setting) and check every `bodyStyles` entry has a `sku` starting
    `CUSTOM-`.
@@ -1922,26 +1926,39 @@ Stripe's own sentence about reusing the card stays too. Applies to every cart pa
 Stripe (group and single); decided when the buyer presses Pay, so flipping the switch never
 changes a page already open. The staff order page says "Card saved for changes".
 
-**Charges Paper asks for** (`PAPER_CHARGES`): the mirror of the refund receiver (14.4).
-Paper sends `unit.charge_requested` (signed like its other notices, to the same address,
-`/api/webhooks/paper`). Built to the refund contract's shape; Paper's final body had not
-arrived when this was written (15.7). The builder:
+**Charges Paper asks for** (`PAPER_CHARGES`): the mirror of the refund receiver (14.4), to
+Paper's final contract (paper-next `docs/channel-charges.md`, `a82d795`). Paper sends
+`unit.charge_requested` (signed like its other notices, to the same address,
+`/api/webhooks/paper`) with `amountCents` **before tax**, a `kind` (`shipping_upgrade`, or
+anything else, read as `other`), a `description` meant for the buyer and a `reason` meant for
+staff. The builder:
 
-1. refuses (422, one sentence ≤300 characters for Paper's staff): switched off, no such paid
-   piñata, an amount that isn't a whole number of cents above zero, more than $500, a
-   refunded piñata, a disputed payment, an eventId already used for another piñata or amount;
-2. otherwise charges the saved card off-session for the amount (one Stripe key per request,
-   so it can't charge twice) and answers `charged` with the PaymentIntent id; the buyer gets
-   a receipt ("Receipt for a change to your Piñatagrams order …");
-3. with no saved card, a decline, or a bank that wants the buyer: makes a Stripe payment page
-   for the amount (open 23 hours), emails it to the buyer ("Payment needed for a change …"),
-   and answers `needs_customer_action` with the page's address. When it is paid, Stripe's
-   webhook marks it charged and a receipt goes;
-4. the same eventId again: the same answer (`already_charged` once charged), never a second
-   charge;
-5. Stripe not answering: 503 ("not known yet, ask again"); the retry uses the same Stripe key.
-   A charge whose outcome is still unknown after 23 hours (Stripe forgets keys after 24)
-   stops for a person, with a staff alert.
+1. refuses (422, one sentence ≤300 characters for Paper's staff): switched off, no eventId of
+   its own (or one over 200 characters), no such paid piñata, an amount that isn't a whole
+   number of cents above zero, a refunded piñata, a disputed payment (on the order, or on an
+   earlier change's payment), an eventId already used for another piñata or amount. **No
+   refusal for size**: Paper applies its $500 two-person rule before it asks;
+2. adds sales tax as at checkout (Stripe Tax at the piñata's delivery address; a shipping
+   upgrade is taxed as shipping, anything else as the piñata), charges the saved card
+   off-session for amount + tax (cards only, no redirect; one Stripe key per request, so it
+   can't charge twice), records the tax once in Stripe Tax, and answers
+   `{ result: "charged", chargeId, amountCents, taxCents }`; the buyer gets a receipt with
+   Paper's description ("Receipt for a change to your Piñatagrams order …"). Staff's reason
+   never reaches the buyer;
+3. with no saved card, a card decline, or a bank that wants the buyer: makes ONE Stripe
+   payment page for the request (open until 23 hours after the request), emails it to the
+   buyer ("Payment needed for a change …"), and answers
+   `{ result: "needs_customer_action", amountCents, expiresAt }`. **The link never goes to
+   Paper.** Paid → Stripe's webhook marks it charged and a receipt goes; closed unpaid → the
+   request ends (422);
+4. the same eventId again answers the charge's **current** state (Paper re-asks a waiting
+   charge about hourly): `already_charged` with the same ids and amounts, the same
+   `needs_customer_action`, or the 422 it ended with. Never a second charge;
+5. "not known" is 503: Stripe silent, the same eventId under way, a charge still processing
+   (read back on the next ask, never made again), or any Stripe error that isn't a card
+   decline. A charge whose outcome is still unknown after 23 hours (Stripe forgets keys after
+   24) stops for a person, with a staff alert; the daily sweep also reports charges stuck for
+   hours.
 
 The staff order page lists every change charged, with its status.
 
@@ -1964,12 +1981,12 @@ safe to repeat and keeps every existing order (rehearsed, 15.5).
 On the staff page (`https://builder.pinatagrams.com/staff/multi`), section **Single piñatas on
 Stripe**, the last 30 days:
 
-| Row | Checkouts | Paid | Conversion | Average order | Refunded | Needs a person |
-|---|---|---|---|---|---|---|
-| Drawn for Stripe | every single-piñata checkout by a visitor drawn for Stripe, wherever it went | | paid ÷ checkouts | paid total ÷ paid, tax and delivery included | Stripe carts only | Stripe carts only |
-| Drawn for Shopify | the same for the rest | | | | not known here | not known here |
-| Paid on Stripe's page | what Stripe's path did with the carts it got | | | | | |
-| Paid on Shopify's page | what Shopify's did | | | | | |
+| Row | Visitors | Checkouts | Paid | Conversion | Average order | Refunded | Needs a person |
+|---|---|---|---|---|---|---|---|
+| Drawn for Stripe | different visitors (one random id per browser, kept with the draw), with the share of them who paid | every single-piñata checkout by a visitor drawn for Stripe, wherever it went | | paid ÷ checkouts | paid total ÷ paid, tax and delivery included | Stripe carts only | Stripe carts only |
+| Drawn for Shopify | the same for the rest | | | | | not known here | not known here |
+| Paid on Stripe's page | what Stripe's path did with the carts it got | | | | | | |
+| Paid on Shopify's page | what Shopify's did | | | | | | |
 
 Under it: how many carts drawn for Stripe went to Shopify, and why.
 
@@ -1977,9 +1994,12 @@ How to read it:
 - **"Drawn for …" is the fair test.** A cart that fell back to Shopify stays on the Stripe
   side, so the Stripe side isn't flattered by sending its hard cases away. "Paid on …" says
   how each page did with what it got.
-- **Checkouts, not buyers.** A buyer who presses Checkout twice counts twice (on both sides
-  alike). A buyer who backs out of Stripe's page and pays on Shopify counts as one unpaid
-  and one paid checkout on the Stripe side.
+- **Read the visitors' column first.** "Paid" under Visitors is the share of different
+  visitors who paid, so a buyer who presses Checkout three times counts once. Checkout
+  conversion is there too, but a buyer who presses Checkout twice counts twice (on both
+  sides alike), and one who backs out of Stripe's page and pays on Shopify counts as one
+  unpaid and one paid checkout on the Stripe side. A Shopify checkout is counted once its
+  draft exists (a checkout that failed before Shopify isn't).
 - **Shopify-paid** comes from Shopify's `orders/paid` webhook (which the builder already
   receives). **Shopify refunds and problems are not in this table**: in Shopify admin, filter
   orders by the additional detail `_payPath: shopify`.
@@ -2022,9 +2042,11 @@ followed by a redeploy.
 2. Pay with `4242 4242 4242 4242`. The confirmation page and the receipt arrive; the staff
    page lists the order with "single piñata (share setting)" and "Card saved for changes";
    Paper shows an `MT-` order with one piñata.
-3. In Paper, ask to charge $1 for a change on it. Paper must show **charged**; Stripe (test)
-   shows a $1 payment; the buyer gets "Receipt for a change …". Ask again: **already
-   charged**, and no second payment in Stripe.
+3. In Paper, ask to charge $1 for a change on it. Paper must show **charged** with the tax it
+   added; Stripe (test) shows a payment of $1 plus that tax; the buyer gets "Receipt for a
+   change …" with Paper's description. Ask again: **already charged**, and no second payment
+   in Stripe. (This is also the first real check that Stripe accepts the off-session charge
+   as sent: cards only, no redirect.)
 4. Design another piñata, press Checkout, and on Stripe's page use the back arrow. You land on
    the cart; press Checkout again: Shopify's page must open. (Delete that Shopify draft in
    Shopify admin, or leave it to expire.)
@@ -2032,7 +2054,8 @@ followed by a redeploy.
    Shopify's page. Press **Let the share setting work again**.
 6. For the payment-page path, place an order with Stripe's test card that always needs the
    buyer, `4000 0027 6000 3184`, then ask Paper to charge it: Paper must show **needs the
-   customer**, and the buyer gets "Payment needed for a change …" with a link.
+   customer** (with when the link closes, and no link), and the buyer gets "Payment needed
+   for a change …" with the link. Pay it; Paper's next ask must show **already charged**.
 
 **Rollback, in order of strength**
 
@@ -2071,6 +2094,14 @@ every other address (none was asked for).
   site's 404 unless it names a real single cart, so nothing new shows with the feature off.
 - The staff page's refund message said "Refunded 44.92" without the dollar sign.
 
+**Run again on the final code (`852a7fc`)**, after the night's fixes (section 16) and the
+final charge contract: Smoke test A, Smoke test B (still byte for byte with main) and Smoke
+test D all pass. Smoke test D now checks the tax added to a charge, that Paper's
+`needs_customer_action` answer carries no link (the script takes the link from the buyer's
+email, as a buyer would), and the visitors column. Two script fixes on the way, not product
+bugs: the hub stand-in now answers discount look-ups by POST, as the hub does from
+`f7c7375`; runs are spaced a minute apart for the checkout rate limit (6 a minute).
+
 **Seen, not a bug:** a test database reset to 1001 while the Paper stand-in still held
 `MT-1001`: the dry run refused the reused reference and nothing was charged. That is the
 protection 13.3's `MULTI_REF_PREFIX` warning relies on.
@@ -2086,16 +2117,127 @@ tests A, C and D on a preview with Stripe test mode remain necessary.
 | D15 | The starting share, and the steps up. | **5%** for two weeks, then 10%, 25%, 50%, each after a week whose comparison shows no new problem (refunds, "needs a person", fall-back reasons). | Off until set |
 | D16 | Single piñatas lose what 4 lists (Shop Pay, Shopify gift cards except by backing out, Shopify's abandoned-checkout and order emails, automatic discounts, Shopify's order page). Acceptable for the share in the test? | **Yes for the test**; the comparison will show whether it costs sales. | As described |
 | D17 | Save every Stripe buyer's card for later changes, with the consent line as written? | **Yes, together with `PAPER_CHARGES`**, after a lawyer reads the consent sentence and the refund/terms pages mention it. Saving a card nobody can charge serves no one. | Off until set; one sentence, under the Pay button |
-| D18 | The most Paper may charge in one request. | **$150** (a new date or a reprint costs less; anything bigger is a conversation). | **$500** (`MAX_CHARGE_CENTS` in `src/lib/multi/charge.ts`) |
-| D19 | Sales tax on a change Paper charges. | **Paper sends the amount including tax**, worked out by Paper (it knows what the change is); later, the builder could ask Stripe Tax. | Charged as sent; **no Stripe Tax record is made** for the change |
+| D18 | The most Paper may charge in one request. | **Settled by Paper's contract**: Paper's $500 rule (a second owner or admin approves) applies before it asks; the builder refuses nothing for size. | No limit in the builder |
+| D19 | Sales tax on a change Paper charges. | **Settled by Paper's contract**: the amount is before tax; the builder adds tax as at checkout. Confirm with the accountant that a shipping upgrade is taxed as shipping (`MULTI_TAX_CODE_SHIPPING`). | Tax added, recorded once in Stripe Tax, answered as `taxCents` |
 | D20 | A buyer who backs out of Stripe's page: Shopify's page next time (for a day). | **Keep**: it is the only way to a gift card or Shop Pay, and it is counted on the Stripe side of the comparison. | As described |
 | D21 | Carts with a discount code and no email go to Shopify. | **Keep**, and switch on `ASK_EMAIL_BEFORE_CHECKOUT` (P4) so few carts are affected. | As described |
 | D22 | Refunds of a change charge. | **Staff refund it in Stripe by hand** for now (the PaymentIntent id is on the staff page); the refund receiver refunds piñatas, not changes. | Not built |
 
 ### 15.7 Paper's charge contract
 
-The Paper session was asked for `unit.charge_requested`'s final body and told the answers
-above (`result`, as in contract C). Until it arrives the builder reads: `event`, `eventId`,
-`reference`, `unitRef`, `amountCents`, `reason`, `requestedBy` (and accepts
-`paperOrderNumber`, `paperUnitNumber`, `requestedAt`). Paper hears nothing when a payment
-page is paid later; its "Ask again" (same eventId) then answers `already_charged`.
+Final: paper-next `docs/channel-charges.md` (`a82d795`), matched in `852a7fc`. Request keys,
+in order: `event`, `eventId`, `reference`, `unitRef`, `paperOrderNumber`, `paperUnitNumber`,
+`amountCents` (before tax), `kind`, `description` (≤200, for the buyer), `reason` (≤500,
+staff's words), `requestedBy`, `requestedAt`. Answers as in 15.1. Two notes for Paper's side:
+the builder never answers `409 {retry:true}` (its "not known" is always 503), and it refuses
+a request whose eventId is missing (Paper's other notices get a stand-in id; a charge never
+does).
+
+### 15.8 The phase-3 review
+
+Two fresh reviewers read the phase-3 diff (`cfc694d..2ab6ac6`): one the share and its
+routing, one the saved card and the charge receiver. Both confirmed the core holds: with the
+share off the checkout is unchanged (no cookie, no database read), and no path charges the
+same eventId twice. Their findings, all fixed in `852a7fc` unless marked:
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 108 | **Flipping the kill switch (or setting the share to 0) while a buyer had a Stripe page open, then checking out again, opened a Shopify draft and left the Stripe page payable**: two pages could take money for one piñata. | A Stripe page a checkout replaces is closed first, whatever the switches say now; if it can't be closed for sure, no Shopify draft either. |
+| 109 | A Stripe page paid in another tab locked that browser out of every later checkout with a 409 (for up to 30 days). | The paid order stands and the new checkout goes on, as on Shopify's path. |
+| 110 | With the share on, a hung database held every checkout until the platform killed it. | The pool has connect and query time limits; the kill switch is read with a 3-second limit (slow counts as killed: Shopify). |
+| 111 | Falling back to Shopify could take longer than the browser waits (Paper or Stripe Tax slow). | The Stripe attempt gets 20 seconds; past that the cart goes to Shopify, and a page the attempt opens late is closed. |
+| 112 | The comparison counted checkouts, not visitors, and counted Shopify checkouts that made no draft. | A random visitor id is kept with the draw; the page shows visitors and the share of visitors who paid first. Shopify checkouts are counted once their draft exists. |
+| 113 | A Stripe cart saved before a later failure stayed "awaiting payment" with its codes held. | Closed when the attempt fails. |
+| 114 | **The off-session charge would probably be refused by real Stripe every time** (no return address, no "no redirects"), sending every buyer a payment page. | Cards only, with `automatic_payment_methods.allow_redirects = never`. **Not provable here**: smoke test D step 3 is the first real check. |
+| 115 | A lost answer from Stripe left a request stuck for 23 hours (the payment page's key was reused with a different closing time). | One page per request: the same key and the same closing time on every try. |
+| 116 | Two simultaneous asks after a link closed could email two pages; paying the "wrong" one went unrecorded. | No second page at all (a closed page ends the request); any paid page for the request counts, with a staff alert if it isn't the expected one and a flag if the change was paid twice. |
+| 117 | Disputes and dashboard refunds on a change's payment were ignored. | They flag the order; a dispute also stops later charges and Paper refunds. |
+| 118 | A charge that came back "processing" was replayed for 24 hours and never recorded. | The payment is remembered and read back on the next ask. |
+| 119 | Every Stripe error that wasn't a 5xx was treated as a decline (a rate limit or a key in use would email the buyer a page). | Only a card decline does; anything else is 503. |
+| 120 | A request with no eventId got a stand-in id (`unit:` + nothing), so two different changes could collide. | Refused (422). |
+| 121 | Refund and dispute checks ran only on a new eventId. | Also on repeats: a waiting page is closed and the request ends. |
+| 122 | The link email said "we couldn't charge your saved card" when no card was saved; long eventIds broke Stripe's metadata; stuck charges had no alarm. | Wording follows whether a card was saved; eventIds over 200 characters are refused; the sweep reports charges stuck for hours. |
+| 123 | A failed bank payment on a change's page would leave it stuck. | Moot: every page is cards only (16.4). |
+| 124 | **Not fixed:** the ordering connector (branch `feat/ordering-mcp`, not merged, not touched) calls `POST /api/checkout` in-process with no cookies. If it merges with the share on, its one-piñata orders would be drawn afresh each time and could get `stripe:` ids its own tools don't know. | Before merging that branch, have it send a header the routing treats as "Shopify only" (a one-line check in `single-checkout.ts`), or keep the share at 0. |
+
+## 16. The night's reviews of rounds 1–2 (2026-12-09)
+
+The parent session ran three more reviewers over the whole branch (money, security, a
+cross-app contract check) and a design review of `/send` and the emails, and sent their
+findings. All fixed and pushed; each change has tests.
+
+### 16.1 Money (`9452225`)
+
+1. **The same piñata could be refunded twice** when money had already gone back in Stripe's
+   dashboard. Now every refund first adds up the refunds Stripe shows on the payment; money
+   not accounted for by a piñata's refund (or a flag about an outside or failed refund) stops
+   it: the staff page says "check Stripe", Paper hears 422. One judgment call: other flags
+   (for example "a date passed: refund that piñata") don't block a staff refund, because the
+   refund is their fix; Paper's requests are blocked by any flag.
+2. **Big refunds need a second person**: once an order's refunds, the new one counted, pass
+   $500, the staff page needs a second name under "Approved by" (not the same person). Paper's
+   requests are exempt (Paper applies the same rule before asking).
+3. **Staff-page refunds reach the hub**: when Paper asks for the whole of a piñata already
+   refunded in full on the staff page, the answer is `already_refunded` with that refund, so
+   Paper records it and tells the hub. Written into `docs/overnight/round-2.md`; the Paper
+   session was told.
+4. **A refund still pending at Stripe isn't "refunded"**: Paper hears 503 until Stripe says
+   succeeded. A refund Stripe later reports as failed puts the piñata back to "not refunded"
+   (and flags the order); the next try uses a new Stripe key.
+
+### 16.2 Security (`ed5c5e7`)
+
+- **No telling who used a code**: at Pay, codes are priced without the buyer's email; only
+  once the total matches is "once per customer" checked, and any refusal is one neutral
+  sentence with no per-code notes. (Someone who gets the total right from the cart page can
+  still learn, by whether a payment page opens, if an address has used a "once per customer"
+  code; Shopify's own checkout tells them the same. The rate limit stands.)
+- **A refused checkout doesn't pay for Stripe Tax**: Pay prices first with the cart page's
+  remembered answers (under the page's limits), compares the total, and only then asks
+  Stripe Tax afresh, counted against the same limits.
+- Discount look-ups are POSTed to the hub (email in the body, not the address); only a plain
+  email goes to the hub; Paper's notices need a secret of 32+ characters; the cron secret is
+  compared in constant time; Paper's token goes only over https and never follows a redirect.
+- **Order of deploys**: the hub's POST door is hub commit `f7c7375`. Deploy the hub before
+  this builder; until then the builder's look-ups fail and every group-order code is refused
+  (fail closed), nothing worse.
+
+### 16.3 Carrier changes (`948ce76`)
+
+Paper's `service` on `unit.carrier_changed` (and in its intake answer) now names the label,
+the summary row, the notice and the email: "USPS First Class Mail" when staff switch a piñata;
+plain "USPS" if no service is named; "USPS Priority Mail" for PO boxes and military addresses,
+as before.
+
+### 16.4 Cards only (`948ce76`)
+
+Every Stripe page the builder opens, and the off-session charge, takes cards only
+(`allowed_payment_method_types: ["card"]`, the pinned API version's name; Apple Pay and Google
+Pay are cards). A bank payment can no longer settle after a code's 70-minute hold.
+**No account-wide Stripe change is needed**: the Portal's ACH and bank transfer stay on.
+
+### 16.5 Design (`67e52e1`)
+
+Before/after screenshots at 390px: `docs/overnight/design-shots/`.
+- **Military addresses** (the blocker): the group cart offers AA, AE and AP and accepts them,
+  in the browser and on the server; such a FedEx piñata ships by Priority after the pop-up.
+  The one-person journey's list is unchanged. (To check in Stripe test mode: that Stripe Tax
+  accepts AE/AP addresses; if it refuses, those piñatas show "check the address".)
+- The Priority pop-up says what happens to the price and what to expect; Priority piñatas say
+  "Aiming for … (not guaranteed)" everywhere.
+- The receipt: "Order confirmed: MA-1001 (2 piñatas)", each card's message, "Spotted a
+  mistake … reply to this email before <date>", and a footer with the business name and postal
+  address. **Two settings become required**: `MULTI_RECEIPT_REPLY_TO` and the new
+  `MULTI_BUSINESS_ADDRESS` (13.3). The "before" date is estimated, because the receipt goes
+  before Paper has given ship days: the earliest delivery date less 4 days (FedEx, Priority)
+  or 7 days (USPS First Class); "reply right away" once that has passed.
+- The refund email says whether the piñata was cancelled or will still arrive.
+- `/send`: unfinished piñatas get a nudge, not red; totals show "—" until every piñata is
+  priced; no email field for a lone piñata; a sticky total and "Review & pay" on phones;
+  pasted PO-box and military rows are marked and confirmed together.
+
+### 16.6 Checks
+
+Typecheck 0 errors; 58 of 58 source checks and 467 of 467 tests in 36 files pass; the
+production build passes. Against the stand-ins: Smoke test A, Smoke test B (main vs branch,
+byte for byte) and the phase-3 rehearsal pass on the final code (`852a7fc`).
