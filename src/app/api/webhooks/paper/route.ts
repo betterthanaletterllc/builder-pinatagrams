@@ -35,6 +35,8 @@ export async function POST(req: Request) {
   }
   try {
     const r = await handlePaperNotice(await getDb(), notice);
+    // A refund request gets the answer Paper's contract asks for.
+    if (r.body) return NextResponse.json(r.body, { status: r.status });
     return NextResponse.json({ received: true, outcome: r.outcome }, { status: r.status });
   } catch (e) {
     console.error(`paper notice ${notice.eventId} failed: ${e instanceof Error ? e.stack ?? e.message : e}`);

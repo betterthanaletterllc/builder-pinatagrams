@@ -79,7 +79,7 @@ async function stop(db: Db, gift: GiftRow, error: string): Promise<RefundResult>
 export async function refundGift(
   db: Db,
   giftId: string,
-  opts: { actor: string; reason: string; evenIfShipped?: boolean },
+  opts: RefundOpts,
 ): Promise<RefundResult> {
   try {
     return await refundGiftInner(db, giftId, opts);
@@ -89,10 +89,20 @@ export async function refundGift(
   }
 }
 
+export type RefundOpts = {
+  actor: string;
+  reason: string;
+  evenIfShipped?: boolean;
+  /** Paper asked for this refund (round 2, contract C): Paper cancels the
+   *  piñata itself when its staff chose to, so nothing is cancelled at Paper
+   *  from here, and a shipped piñata is refunded (Paper's staff decided). */
+  fromPaper?: boolean;
+};
+
 async function refundGiftInner(
   db: Db,
   giftId: string,
-  opts: { actor: string; reason: string; evenIfShipped?: boolean },
+  opts: RefundOpts,
 ): Promise<RefundResult> {
   const actor = opts.actor.trim().slice(0, 80);
   const reason = opts.reason.trim().slice(0, 300);
@@ -180,7 +190,16 @@ async function refundGiftInner(
 
   // 1. Fulfillment: stop the piñata being made or shipped.
   if (!past(gift, "canceled")) {
-    if (!viaShopify) {
+    if (opts.fromPaper) {
+      // Paper's own decision, made in Paper: it cancels the piñata itself if
+      // its staff chose to, so the sweep must never cancel it from here.
+      await db.query(
+        `update builder_multi_gifts set paper_cancel = 'paper_decides', updated_at = $2 where id = $1 and paper_cancel is null`,
+        [gift.id, nowIso()],
+      );
+      gift = { ...gift, paper_cancel: gift.paper_cancel ?? "paper_decides" };
+      await logEvent(db, { cartId: cart.id, giftId: gift.id, actor, action: "refund_requested_by_paper" });
+    } else if (!viaShopify) {
       if (gift.order_status === "created") {
         const c = await paper()
           .cancelUnit(cart.ref, gift.ref)

@@ -211,6 +211,8 @@ async function Detail({ id }: { id: string }) {
                     : "Never sent to Paper — it will not be made."
                   : g.paper_cancel === "too_late"
                     ? "NOT cancelled in Paper: it was already labelled or shipped, so it will still arrive."
+                    : g.paper_cancel === "paper_decides"
+                      ? "Refunded at Paper's request — Paper cancels it there if its staff chose to."
                     : g.order_status === "created"
                       ? "Still in Paper — it has not been cancelled there yet."
                       : "Not at Paper yet; it will be cancelled there when the order arrives."}

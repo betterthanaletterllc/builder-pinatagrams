@@ -300,6 +300,10 @@ export type PaperNotice = {
    *  or another code — and Paper's one sentence about it. */
   reason?: string;
   reasonText?: string;
+  /** unit.refund_requested (round 2, contract C) */
+  amountCents?: number | null;
+  includesShipping?: boolean | null;
+  requestedBy?: string;
 };
 /** @deprecated the old name */
 export type PaperShipped = PaperNotice;
@@ -335,6 +339,9 @@ export function verifyPaperNotice(rawBody: string, header: string | null, secret
     shippedAt: text("shippedAt"),
     reason: text("reason"),
     reasonText: text("reasonText"),
+    amountCents: Number.isInteger(j.amountCents) ? (j.amountCents as number) : null,
+    includesShipping: typeof j.includesShipping === "boolean" ? j.includesShipping : null,
+    requestedBy: text("requestedBy"),
   };
 }
 

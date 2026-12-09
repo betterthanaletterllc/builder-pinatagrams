@@ -199,7 +199,7 @@ export type GiftRow = {
   shipped_mail_hold: string | null;
   shipped_mail_resends: number;
   /** What Paper said when asked to cancel this unit (null = never asked). */
-  paper_cancel: "cancelled" | "too_late" | null;
+  paper_cancel: "cancelled" | "too_late" | "paper_decides" | null;
   /** What Paper last said about this unit (its GET status). */
   paper_status: string | null;
   refund_claimed_at: Date | string | null;

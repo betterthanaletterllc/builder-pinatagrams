@@ -81,7 +81,7 @@ create table if not exists builder_multi_gifts (
   order_name          text,                        -- the Shopify order number (Shopify route only)
   ship_day            text,                        -- the day Paper plans to ship it
   paper_status        text,                        -- what Paper last said about it: held, scheduled, in_production, labelled, shipped, cancelled
-  paper_cancel        text check (paper_cancel in ('cancelled', 'too_late')),  -- what Paper said when asked to cancel it
+  paper_cancel        text check (paper_cancel in ('cancelled', 'too_late', 'paper_decides')),  -- what Paper said when asked to cancel it; paper_decides = refunded at Paper's request, Paper cancels it itself
   tracking_carrier    text,
   tracking_number     text,
   tracking_url        text,
@@ -169,3 +169,6 @@ create table if not exists builder_multi_tax_cache (
 -- Added after the first version of this file (round 2): safe on a database
 -- made from an earlier copy.
 alter table builder_multi_carts add column if not exists marketing_opt_in boolean;
+alter table builder_multi_gifts drop constraint if exists builder_multi_gifts_paper_cancel_check;
+alter table builder_multi_gifts add constraint builder_multi_gifts_paper_cancel_check
+  check (paper_cancel in ('cancelled', 'too_late', 'paper_decides'));

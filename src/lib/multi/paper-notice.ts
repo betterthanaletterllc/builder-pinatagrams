@@ -6,6 +6,7 @@ import { PRIORITY_LABEL, priorityNotice } from "./carrier-label";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { fedexCannotDeliver } from "./paper-contract";
 import { carrierChangedEmail, mail, shippedEmail } from "./receipt";
+import { refundGift } from "./refund";
 import { cartById, giftsOf, logEvent, nowIso } from "./store";
 import type { CartRow, GiftRow } from "./types";
 
@@ -27,7 +28,12 @@ import type { CartRow, GiftRow } from "./types";
  * notices in a durable outbox and retries).
  */
 
-export type NoticeResult = { status: 200 | 500; outcome: string };
+export type NoticeResult = {
+  status: 200 | 422 | 500 | 503;
+  outcome: string;
+  /** When set, the exact answer Paper's contract asks for (refund requests). */
+  body?: Record<string, unknown>;
+};
 
 const https = (u: string | null) => (u && /^https:\/\/[^\s"'<>]+$/.test(u) ? u : "");
 /** Paper's word for "it has gone" (docs/overnight/intake-orders.md). A unit
@@ -331,6 +337,7 @@ async function syncGift(
 }
 
 export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeResult> {
+  if (n.event === "unit.refund_requested") return handleRefundRequested(db, n);
   if (n.event === "unit.carrier_changed" && n.unitRef && n.reference) return handleCarrierChanged(db, n);
   if (n.event !== "unit.shipped" || !n.unitRef || !n.reference) return { status: 200, outcome: "ignored" };
   const found = await db.query<GiftRow>(
@@ -370,6 +377,91 @@ export async function handlePaperNotice(db: Db, n: PaperNotice): Promise<NoticeR
   // The shipment is saved either way; an email that didn't go is retried
   // by the daily sweep, so Paper needn't keep re-sending.
   return { status: 200, outcome: state === "shipped" ? "shipped" : "shipped, email pending" };
+}
+
+/* --- Refunds started in Paper (round 2, contract C) ------------------------- */
+
+/** A payment older than this can't be refunded through Stripe reliably. */
+export const REFUND_MAX_AGE_DAYS = 180;
+
+/**
+ * "unit.refund_requested": staff refunded a piñata from Paper's order page.
+ * Refunded here through Stripe with the same code as the staff page
+ * (lib/multi/refund), and the buyer gets the usual refund email. Answers:
+ *   200 { result: "refunded", refundId, amountCents }        — done now (the
+ *       same answer again for the same eventId);
+ *   200 { result: "already_refunded", refundId, amountCents } — refunded before;
+ *   422 { error } — no such piñata, more than was paid, a part of it (only a
+ *       whole piñata, for now), a disputed payment, or too old;
+ *   503 { error } — not now (someone else is refunding it, Stripe didn't
+ *       answer): ask again.
+ * Paper cancels the piñata itself if its staff chose "cancel and refund";
+ * nothing is cancelled at Paper from here.
+ */
+async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResult> {
+  const refuse = (error: string): NoticeResult => ({ status: 422, outcome: "refund refused", body: { error } });
+  if (!n.unitRef || !n.reference) return refuse("The request names no piñata.");
+  const found = await db.query<GiftRow>(
+    `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
+      where g.ref = $1 and c.ref = $2 and c.fulfillment = 'paper' and c.status = 'paid'`,
+    [n.unitRef, n.reference],
+  );
+  let gift = found.rows[0];
+  if (!gift) return refuse("No paid group-order piñata has that reference.");
+  const cart = (await cartById(db, gift.cart_id))!;
+  const id = `paper:${n.eventId}`.slice(0, 200);
+  const done = (result: "refunded" | "already_refunded", refundId: string, cents: number): NoticeResult => ({
+    status: 200,
+    outcome: result,
+    body: { result, refundId, amountCents: cents },
+  });
+
+  // The same request again (Paper retries until it hears): the same answer.
+  const seen = await db.query<{ outcome: string }>(`select outcome from builder_multi_events where id = $1`, [id]);
+  const before = /^refunded:([^:]+):(\d+)$/.exec(seen.rows[0]?.outcome ?? "");
+  if (before) return done("refunded", before[1], Number(before[2]));
+  if (gift.refund_status === "refunded" && gift.stripe_refund_id) {
+    return done("already_refunded", gift.stripe_refund_id, gift.refund_cents ?? gift.total_cents);
+  }
+
+  const cents = n.amountCents;
+  if (!Number.isInteger(cents) || (cents as number) <= 0) return refuse("The amount to refund must be a whole number of cents above zero.");
+  const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
+  if ((cents as number) > gift.total_cents) {
+    return refuse(`That is more than was paid for this piñata (${usd(gift.total_cents)}).`);
+  }
+  if ((cents as number) < gift.total_cents) {
+    return refuse(`Only a whole piñata can be refunded from Paper for now: ${usd(gift.total_cents)}. For part of it, use Stripe and the builder's staff page.`);
+  }
+  const disputed = await db.query(`select 1 from builder_multi_log where cart_id = $1 and action = 'dispute' limit 1`, [cart.id]);
+  if (disputed.rows[0]) return refuse("The buyer's bank has opened a dispute on this payment. Answer it in Stripe; it can't be refunded here.");
+  const paidMs = new Date(cart.paid_at ?? cart.created_at).getTime();
+  if (Date.now() - paidMs > REFUND_MAX_AGE_DAYS * 86_400_000) {
+    return refuse(`This payment is more than ${REFUND_MAX_AGE_DAYS} days old; refund it in Stripe by hand.`);
+  }
+
+  await db.query(
+    `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ($1, $2, $3, $4, 'received')
+     on conflict (id) do nothing`,
+    [id, n.event, cart.id, nowIso()],
+  );
+  const by = (n.requestedBy ?? "").replace(/[^\w.@+-]/g, "").slice(0, 60);
+  const r = await refundGift(db, gift.id, {
+    actor: `Paper${by ? ` (${by})` : ""}`,
+    reason: (n.reason ?? "").trim() || "Refund requested in Paper",
+    fromPaper: true,
+    evenIfShipped: true,
+  });
+  gift = (await giftsOf(db, cart.id)).find((g) => g.id === gift.id) ?? gift;
+  // The money went back (later steps, like the tax record, finish on the
+  // staff page if they stopped): that is Paper's answer.
+  if (gift.stripe_refund_id) {
+    const c = gift.refund_cents ?? gift.total_cents;
+    await db.query(`update builder_multi_events set outcome = $2 where id = $1`, [id, `refunded:${gift.stripe_refund_id}:${c}`]);
+    return done("refunded", gift.stripe_refund_id, c);
+  }
+  console.error(`multi: Paper's refund request for ${gift.ref} didn't finish: ${r.ok ? r.message : r.error}`);
+  return { status: 503, outcome: "refund not finished", body: { error: r.ok ? r.message : r.error } };
 }
 
 /** "unit.carrier_changed": Paper moved a FedEx piñata to USPS Priority. */
