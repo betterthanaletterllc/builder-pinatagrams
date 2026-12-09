@@ -1,6 +1,7 @@
 import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
+import { paperSendsOptIn } from "./config";
 import { paperCatalog } from "./paper-catalog";
 import { noteCarrierChange } from "./paper-notice";
 import { intakeProblem } from "./paper-contract";
@@ -64,6 +65,8 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
       name: (cart.buyer_name || cart.buyer_email).slice(0, 120),
       email: cart.buyer_email,
       ...(cart.buyer_phone ? { phone: cart.buyer_phone } : {}),
+      // (round 2) only once Paper takes the field: see config paperSendsOptIn
+      ...(paperSendsOptIn() ? { marketingOptIn: cart.marketing_opt_in ?? null } : {}),
     },
     payment: {
       provider: "stripe",

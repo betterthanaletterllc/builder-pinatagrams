@@ -39,7 +39,7 @@ export const PAPER_ART_MAX_BYTES = 12_000_000;
 export const STORE_CDN_PATH = "/s/files/1/1116/8788/";
 
 const TOP = ["channel", "reference", "placedAt", "buyer", "payment", "discount", "units"];
-const BUYER = ["name", "email", "phone"];
+const BUYER = ["name", "email", "phone", "marketingOptIn"];
 const PAYMENT = ["provider", "paymentIntentId", "paidCents", "currency"];
 const DISCOUNT = ["code", "cents"];
 const UNIT = [
@@ -292,6 +292,9 @@ export function intakeProblem(
     return bad("buyer.email");
   }
   if (body.buyer.phone !== undefined && !phoneShape(body.buyer.phone, 0)) return bad("buyer.phone");
+  // optional (round 2): true, false or null
+  const optIn = (body.buyer as Record<string, unknown>).marketingOptIn;
+  if (optIn !== undefined && optIn !== null && typeof optIn !== "boolean") return bad("buyer.marketingOptIn", "must be true, false or null", 400);
   if (!isObj(body.payment)) return bad("payment", "missing", 400);
   if (body.payment.provider !== "stripe") return bad("payment.provider");
   if (typeof body.payment.paymentIntentId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(body.payment.paymentIntentId)) {

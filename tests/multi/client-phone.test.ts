@@ -107,11 +107,10 @@ describe("the phone in the browser's cart", () => {
     expect(parseMultiCart(JSON.stringify({ v: 1, gifts, phone: "5".repeat(40) })).phone).toHaveLength(PHONE_MAX);
   });
 
-  it("a changed phone changes the signature (so Pay gets a new key); spaces around it don't", () => {
-    const sig = cartSignature(gifts, "buyer@example.com", [], "512-555-0100");
-    expect(cartSignature(gifts, "buyer@example.com", [], " 512-555-0100 ")).toBe(sig);
-    expect(cartSignature(gifts, "buyer@example.com", [], "512-555-0199")).not.toBe(sig);
-    expect(cartSignature(gifts, "buyer@example.com", [])).not.toBe(sig);
-    expect(cartSignature(gifts, "buyer@example.com")).toBe(cartSignature(gifts, "buyer@example.com", [], ""));
+  it("the phone is no longer part of the signature (nobody is asked for one); the opt-in is", () => {
+    const sig = cartSignature(gifts, "buyer@example.com", []);
+    expect(cartSignature(gifts, "buyer@example.com")).toBe(sig);
+    expect(cartSignature(gifts, "buyer@example.com", [], false)).toBe(sig);
+    expect(cartSignature(gifts, "buyer@example.com", [], true)).not.toBe(sig);
   });
 });

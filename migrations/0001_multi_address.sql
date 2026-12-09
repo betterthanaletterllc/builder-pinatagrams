@@ -23,6 +23,7 @@ create table if not exists builder_multi_carts (
   buyer_email         text not null,
   buyer_name          text,
   buyer_phone         text,                        -- for the carrier (FedEx needs one on every label)
+  marketing_opt_in    boolean,                     -- the buyer ticked "send me news and offers" (null: carts from before it was asked)
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
   discount_cents      integer not null default 0 check (discount_cents >= 0),
@@ -164,3 +165,7 @@ create table if not exists builder_multi_tax_cache (
   result     jsonb not null,
   created_at timestamptz not null
 );
+
+-- Added after the first version of this file (round 2): safe on a database
+-- made from an earlier copy.
+alter table builder_multi_carts add column if not exists marketing_opt_in boolean;

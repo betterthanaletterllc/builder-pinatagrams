@@ -23,7 +23,7 @@ export type PaperIntakeBody = {
   channel: "builder-multi";
   reference: string;
   placedAt: string;
-  buyer: { name: string; email: string; phone?: string };
+  buyer: { name: string; email: string; phone?: string; marketingOptIn?: boolean | null };
   payment: { provider: "stripe"; paymentIntentId: string; paidCents: number; currency: "usd" };
   discount: { code: string; cents: number } | null;
   units: PaperUnit[];

@@ -53,6 +53,7 @@ export async function POST(req: Request) {
       replacesToken: typeof body?.replacesToken === "string" ? body.replacesToken : null,
       discountCodes: body?.discountCodes,
       priorityConfirmed: body?.priorityConfirmed,
+      marketingOptIn: body?.marketingOptIn,
       analytics: body?.analytics,
       ...requestInfo(req, body?.previewVariant),
     });

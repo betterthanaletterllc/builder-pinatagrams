@@ -11,7 +11,7 @@ import {
 } from "../order-core";
 import { splitRecipientName } from "../shopify";
 import { artHash } from "./art-hash";
-import { refPrefix, type Fulfillment } from "./config";
+import { paperSendsOptIn, refPrefix, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
 import { carrierLabel } from "./carrier-label";
@@ -101,6 +101,8 @@ export type StartInput = {
    *  address by FedEx) whose switch the buyer confirmed with "OK, ship by
    *  USPS Priority". One not confirmed is refused before payment. */
   priorityConfirmed?: unknown;
+  /** The buyer ticked "send me news and offers" (unticked by default). */
+  marketingOptIn?: unknown;
   /** Ignored: nobody is asked for a phone (the owner's rule, 2026-12-08).
    *  Accepted so an older page that still sends one isn't refused. */
   phone?: unknown;
@@ -120,7 +122,7 @@ const CLIENT_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,64}$/;
 
 /** What makes two carts "the same cart" for a retry of the same key. */
-export function contentHash(gifts: GiftInput[], email: string, codes: string[] = [], phone = ""): string {
+export function contentHash(gifts: GiftInput[], email: string, codes: string[] = [], optIn = false): string {
   const g = (x: GiftInput) => [
     x.id,
     x.styleId,
@@ -137,7 +139,7 @@ export function contentHash(gifts: GiftInput[], email: string, codes: string[] =
     [x.address?.name, x.address?.address1, x.address?.address2, x.address?.city, x.address?.province, x.address?.zip],
   ];
   return createHash("sha256")
-    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g), codes, ...(phone ? [phone] : [])]))
+    .update(JSON.stringify([email.trim().toLowerCase(), gifts.map(g), codes, ...(optIn ? ["marketing-opt-in"] : [])]))
     .digest("hex");
 }
 
@@ -533,7 +535,8 @@ export async function startMultiCheckout(
   const codes = cleanCodes(input.discountCodes);
   // Nobody is asked for a phone (the owner's rule): FedEx labels carry the
   // company number Paper holds. A number a client still sends is ignored.
-  const hash = contentHash(input.gifts, email, codes);
+  const optIn = input.marketingOptIn === true;
+  const hash = contentHash(input.gifts, email, codes, optIn);
   const seen = await cartByClientKey(db, input.clientKey);
   if (seen) return resume(db, seen, hash, input.origin, input.expectedTotalCents);
 
@@ -691,7 +694,7 @@ export async function startMultiCheckout(
       channel: "builder-multi",
       reference: cartRef,
       placedAt: new Date().toISOString(),
-      buyer: { name: email.slice(0, 120), email },
+      buyer: { name: email.slice(0, 120), email, ...(paperSendsOptIn() ? { marketingOptIn: optIn } : {}) },
       payment: { provider: "stripe", paymentIntentId: "pi_pending", paidCents: quote.totalCents, currency: "usd" },
       discount: quote.discountCents > 0 ? { code: usedNow.map((c) => c.code).join(",").slice(0, 80), cents: quote.discountCents } : null,
       units,
@@ -751,11 +754,11 @@ export async function startMultiCheckout(
         `insert into builder_multi_carts
            (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
             merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
-            analytics, created_at, updated_at, buyer_phone)
-         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17)`,
+            analytics, created_at, updated_at, buyer_phone, marketing_opt_in)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
-          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null],
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];

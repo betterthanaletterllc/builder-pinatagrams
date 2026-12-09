@@ -104,6 +104,8 @@ export type CartRow = {
   buyer_email: string;
   buyer_name: string | null;
   buyer_phone: string | null;
+  /** The buyer ticked the marketing opt-in on /send (null: not asked). */
+  marketing_opt_in: boolean | null;
   merch_cents: number;
   shipping_cents: number;
   discount_cents: number;

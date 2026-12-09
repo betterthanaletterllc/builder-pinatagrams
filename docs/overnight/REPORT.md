@@ -1502,7 +1502,7 @@ Run it by hand, once per database (the `preview` branch, then the main branch). 
   npm run db:migrate`. This also checks the columns afterwards and must end with
   "schema check … ok".
 
-Paper: its own migration `drizzle/0032_intake_orders.sql`, applied by the Paper side
+Paper: its own migration `drizzle/0030_intake_orders.sql` (the copy of Paper's contract in this repository still says `0032`; Paper's branch has `0030`), applied by the Paper side
 (`docs/overnight/intake-orders.md`, "Setting it up"). The hub: whatever its branch says.
 
 ### 13.5 Order of operations

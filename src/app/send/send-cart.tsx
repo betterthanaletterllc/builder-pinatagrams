@@ -538,7 +538,7 @@ export default function SendCart(p: Props) {
         setPayError(SINGLE_TEXT);
         return;
       }
-      const sig = cartSignature(current.gifts, current.email, current.codes);
+      const sig = cartSignature(current.gifts, current.email, current.codes, current.marketingOptIn);
       // The same cart re-sends the same key (one payment page, however many
       // taps); a changed cart gets a new key.
       let key = current.clientKey;
@@ -561,6 +561,7 @@ export default function SendCart(p: Props) {
             gifts: wireGifts(current.gifts),
             email: current.email.trim(),
             priorityConfirmed: priorityConfirmed(current.gifts),
+            marketingOptIn: current.marketingOptIn === true,
             clientKey: key,
             expectedTotalCents: total,
             ...(current.codes.length ? { discountCodes: current.codes } : {}),
@@ -1175,6 +1176,16 @@ export default function SendCart(p: Props) {
               onBlur={() => setEmailTouched(true)}
               onChange={(e) => commit({ ...cartRef.current, email: e.target.value })}
             />
+            {/* unticked unless the buyer ticks it (round 2, contract D) */}
+            <label className={s.check}>
+              <input
+                type="checkbox"
+                checked={cart.marketingOptIn}
+                disabled={busy}
+                onChange={(e) => commit({ ...cartRef.current, marketingOptIn: e.target.checked })}
+              />
+              <span>Email me Piñatagrams news and offers. (You can unsubscribe at any time.)</span>
+            </label>
             {payError && (
               <div id="send-pay-error" tabIndex={-1}>
                 <Callout tone="error" role="alert">

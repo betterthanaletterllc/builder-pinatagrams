@@ -44,6 +44,8 @@ export type MultiCart = {
   phone: string;
   /** Discount codes typed on the cart page (at most two are used). */
   codes: string[];
+  /** "Send me Piñatagrams news and offers" — unticked unless the buyer ticks it. */
+  marketingOptIn: boolean;
   /** The key sent with "Pay", and what the cart looked like when it was
    *  made: the same cart re-sends the same key (one payment page); a
    *  changed cart gets a new one. */
@@ -67,6 +69,7 @@ export const EMPTY_MULTI: MultiCart = {
   email: "",
   phone: "",
   codes: [],
+  marketingOptIn: false,
   clientKey: null,
   keyFor: null,
   lastToken: null,
@@ -128,6 +131,7 @@ export function parseMultiCart(raw: string | null): MultiCart {
       gifts,
       email: str(o.email),
       phone: str(o.phone).trim().slice(0, PHONE_MAX),
+      marketingOptIn: o.marketingOptIn === true,
       codes: Array.isArray(o.codes)
         ? o.codes.filter((x): x is string => typeof x === "string" && !!x.trim()).slice(0, 2)
         : [],
@@ -405,8 +409,8 @@ export function priorityConfirmed(gifts: MultiGift[]): string[] {
 }
 
 /** Changes whenever anything that would be charged or sent changes. */
-export function cartSignature(gifts: MultiGift[], email: string, codes: string[] = [], phone = ""): string {
-  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts), codes, phone.trim()]);
+export function cartSignature(gifts: MultiGift[], email: string, codes: string[] = [], optIn = false): string {
+  return JSON.stringify([email.trim().toLowerCase(), wireGifts(gifts), codes, optIn]);
 }
 
 export function newClientKey(): string {

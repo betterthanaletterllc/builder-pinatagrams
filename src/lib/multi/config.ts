@@ -43,6 +43,15 @@ export const alertEmail = () => env("MULTI_ALERT_EMAIL");
 export const hubDiscountToken = () => env("HUB_DISCOUNT_TOKEN");
 
 /**
+ * Send the buyer's marketing opt-in to Paper (buyer.marketingOptIn). Paper
+ * refuses a field it doesn't know, so this stays OFF until Paper's intake
+ * takes the field; then set PAPER_MARKETING_OPT_IN=on. The opt-in is asked
+ * and saved either way. Flip it only while no paid cart is waiting to go to
+ * Paper (every retry of a cart must send the same body).
+ */
+export const paperSendsOptIn = () => /^(on|true|1)$/i.test(env("PAPER_MARKETING_OPT_IN"));
+
+/**
  * Stripe product tax codes. What a candy-filled piñata IS for sales tax
  * differs by state and is the accountant's call; these defaults are
  * Stripe's "general tangible goods" and "shipping".
