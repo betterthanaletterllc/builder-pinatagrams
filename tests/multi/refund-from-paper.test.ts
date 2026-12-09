@@ -112,6 +112,34 @@ describe("a refund started in Paper", () => {
     expect(f.stripe.refunds).toHaveLength(1);
   });
 
+  it("two requests at once: the one that lost the claim is never told 'refunded' — not even on Ask again", async () => {
+    const cart = await paidCart();
+    const [a] = await giftsOf(db, cart.id);
+    // B arrived, wrote its row, and lost the claim to A
+    await db.query(
+      `insert into builder_multi_events (id, type, cart_id, received_at, outcome) values ('paper:refund-evt-B', 'unit.refund_requested', $1, now(), 'received')`,
+      [cart.id],
+    );
+    expect(await handlePaperNotice(db, request({ eventId: "refund-evt-A" }))).toMatchObject({ status: 200, body: { result: "refunded" } });
+    expect((await giftsOf(db, cart.id))[0].refund_event_id).toBe("refund-evt-A");
+    expect((await handlePaperNotice(db, request({ eventId: "refund-evt-B" }))).status).toBe(422);
+    expect((await handlePaperNotice(db, request({ eventId: "refund-evt-B" }))).status).toBe(422);
+    expect(f.stripe.refunds).toHaveLength(1);
+    expect(a.id).toBeTruthy();
+  });
+
+  it("a staff-page refund under way: Paper's request is refused, and Ask again too", async () => {
+    const cart = await paidCart();
+    const [a] = await giftsOf(db, cart.id);
+    await db.query(
+      `update builder_multi_gifts set refund_status = 'started', refund_step = 'claimed', refund_claimed_at = now(), refund_by = 'Staff' where id = $1`,
+      [a.id],
+    );
+    expect((await handlePaperNotice(db, request())).status).toBe(422);
+    expect((await handlePaperNotice(db, request())).status).toBe(422);
+    expect(f.stripe.refunds).toHaveLength(0);
+  });
+
   it("a piñata already refunded from the builder's staff page: Paper's request is refused, nothing refunded twice", async () => {
     const cart = await paidCart();
     const { refundGift } = await import("@/lib/multi/refund");

@@ -277,6 +277,7 @@ const StepDeliver = forwardRef<
             id="v2-email"
             label="Your email"
             optional
+            maxLength={120}
             type="email"
             inputMode="email"
             autoComplete="email"

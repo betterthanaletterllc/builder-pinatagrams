@@ -204,6 +204,11 @@ async function sendGoogle(s: ReturnType<typeof googleAdsSettings>, cart: CartRow
   );
   const j = (await res.json().catch(() => null)) as { partialFailureError?: { message?: unknown } } | null;
   if (!res.ok) throw new Error(`Google Ads answered HTTP ${res.status}`);
-  if (j?.partialFailureError) throw new Error(`Google Ads refused the conversion: ${String(j.partialFailureError.message ?? "").slice(0, 200)}`);
+  if (j?.partialFailureError) {
+    const why = String(j.partialFailureError.message ?? "");
+    // Already counted under this order id (an earlier try whose answer was lost).
+    if (/already exists|duplicate/i.test(why)) return "sent";
+    throw new Error(`Google Ads refused the conversion: ${why.slice(0, 200)}`);
+  }
   return "sent";
 }

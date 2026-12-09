@@ -184,6 +184,23 @@ describe("sending", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("the daily sweep tries a failed one again (within Meta's week); Google's 'already counted' answer is sent", async () => {
+    stubEnv({ ...META_ON, ...GOOGLE_ON, VERCEL_ENV: "production" });
+    const { cart, gifts } = await paidCart();
+    recordFetch((url) =>
+      url.includes("graph.facebook.com")
+        ? new Response("{}", { status: 500 })
+        : new Response(JSON.stringify({ partialFailureError: { message: "Conversion already exists for this order id" } }), { status: 200 }),
+    );
+    await sendConversions(db, cart, gifts);
+    expect(await cartById(db, cart.id)).toMatchObject({ meta_capi: "failed", google_ads: "sent" });
+    const { sweep } = await import("@/lib/multi/sweep");
+    const calls = recordFetch();
+    await sweep(db);
+    expect(calls.filter((c) => c.url.includes("graph.facebook.com"))).toHaveLength(1);
+    expect(await cartById(db, cart.id)).toMatchObject({ meta_capi: "sent" });
+  });
+
   it("a platform that says no is marked failed and tried again later; Google with nothing to match is skipped", async () => {
     stubEnv({ ...META_ON, ...GOOGLE_ON, VERCEL_ENV: "production" });
     const { cart, gifts } = await paidCart({ analytics: {} });

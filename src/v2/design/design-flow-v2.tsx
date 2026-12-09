@@ -1143,15 +1143,15 @@ export default function DesignFlowV2(data: FlowData) {
     setCheckoutError(null);
     setLineErrors({});
     setDryRun(null);
-    const res = await startCheckout({
-      lines,
-      discountCodes: discounts.map((d) => d.code),
-      // No email field (2026-11-10) unless ASK_EMAIL_BEFORE_CHECKOUT asks
-      // for one again (round 2): then it is sent when it is an email; empty
-      // or mistyped, it is left out and checkout goes on.
-      email: checkoutEmail(!!data.askEmail, prefs.email, emailProblem),
-      valueCents: order.total,
-    });
+    // No email field (2026-11-10) unless ASK_EMAIL_BEFORE_CHECKOUT asks for
+    // one again (round 2): then it is sent when it is an email; empty or
+    // mistyped, it is left out — and if checkout still won't take it, the
+    // same checkout is tried once without it. It never stops a checkout.
+    const email = checkoutEmail(!!data.askEmail, prefs.email, emailProblem);
+    const go = (e: string | null) =>
+      startCheckout({ lines, discountCodes: discounts.map((d) => d.code), email: e, valueCents: order.total });
+    let res = await go(email);
+    if (!res.ok && email && /email/i.test(res.error)) res = await go(null);
     if (res.ok && res.kind === "redirect") {
       confettiBurst(btn);
       window.location.assign(res.invoiceUrl);

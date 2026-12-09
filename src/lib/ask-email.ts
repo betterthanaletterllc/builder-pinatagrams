@@ -14,5 +14,6 @@ export const askEmailBeforeCheckout = () => /^(on|true|1)$/i.test((process.env.A
 export function checkoutEmail(asked: boolean, typed: string, problem: (e: string) => string | null): string | null {
   if (!asked) return null;
   const t = typed.trim();
-  return t && !problem(t) ? t : null;
+  // checkout keeps 120 characters; and two dots in a row is never an address
+  return t && t.length <= 120 && !t.includes("..") && !problem(t) ? t : null;
 }

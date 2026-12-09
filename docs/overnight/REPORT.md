@@ -807,7 +807,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 385 of 385 in 31 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 389 of 389 in 31 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1821,12 +1821,36 @@ piñata itself after the answer.
 | # | Question | Recommended | If not answered |
 |---|---|---|---|
 | D10 | Send each buyer's **hashed** email with purchase conversions, or only for buyers who ticked the opt-in? (all / opted-in only) | **Opted-in only** until your privacy policy says purchases are shared with ad platforms; then "all" improves matching | Opted-in only |
-| D11 | Partial refunds from Paper (part of a piñata)? (later / now) | **Later**: whole piñatas cover damaged or lost gifts; a part needs the tax record split, which isn't built | Paper's request for part of a piñata is refused with a plain message; staff refund in Stripe by hand |
+| D11 | Partial refunds from Paper (part of a piñata)? (later / now) | **Later** (the Paper session agrees; nothing changes on Paper's side if they are added): whole piñatas cover damaged or lost gifts; a part needs the tax record split, which isn't built | Paper's request for part of a piñata is refused with a plain message; staff refund in Stripe by hand |
 | D12 | The opt-in wording: "Email me Piñatagrams news and offers. (You can unsubscribe at any time.)" (keep / give other words) | **Keep** | Kept |
 | D13 | The email on the one-person journey: optional (as built) or required? | **Optional**: Shopify asks again at payment | Optional; and the field stays off until `ASK_EMAIL_BEFORE_CHECKOUT` is set |
 | D14 | Refunds Paper asks for on payments older than 180 days: refuse (as built), or try anyway? | **Refuse**; staff refund old payments in Stripe by hand | Refused with a plain message |
 
 ### 14.6 Round 2 check results and review
 
-Checks: see section 7 (updated). The independent review of round 2 and its fixes are below
-(14.7).
+Checks, after the fixes below: typecheck 0 errors; 58 of 58 source checks and 389 of 389
+tests in 31 files pass; the production build passes. Nothing was called live: Meta,
+Google, Stripe, Paper and the hub are stand-ins in the tests.
+
+### 14.7 The round-2 review
+
+A fresh reviewer read the round-2 diff against the contracts. It confirmed six findings.
+Five are fixed; one is agreed with Paper as it is.
+
+| # | What was wrong | What was done |
+|---|---|---|
+| 102 | **Two Paper refund requests for the same piñata at once could both be answered "refunded" for one Stripe refund.** The one that lost the claim kept its record and, on Ask again, counted as the owner (Paper would then report the refund to the hub twice). | The request that claims a refund is recorded on the piñata in the same database update as the claim (`refund_event_id`); only that request is ever told "refunded" / "already_refunded". Any other gets 422. |
+| 103 | Paper's partial refunds (`includesShipping: false`, or any amount below the piñata's total) are always refused, which contract C's list of refusals doesn't name. | **Agreed with the Paper session as it is** ("whole piñatas only is fine for now"; its staff see the 422 sentence). Owner decision D11. |
+| 104 | Switching `PAPER_MARKETING_OPT_IN` while a cart was waiting to go to Paper would change the bytes of its next try, and Paper would refuse the order. | Decided at Pay and saved on the cart (`send_opt_in`); every try sends the same bytes whatever the switch says later. |
+| 105 | On a database made from an older copy of the migration, the two new conversion columns had no check rule; a comment sat on the wrong line. | The rules are added by the migration either way (tested on a fresh database; the rest of the migration is safe to run twice). |
+| 106 | **The optional email could still stop the one-person checkout**: an address over 120 characters, or one with two dots in a row, would be refused by checkout. | Never sent: the field takes 120 characters at most, such an address is left out, and if checkout still won't take the email, the same checkout is tried once without it. |
+| 107 | A purchase conversion that failed, or a send cut off part-way, was never tried again once the cart was otherwise finished; and Google answering "already counted" on a retry would have been marked failed. | The daily sweep tries failed or cut-off conversions again, within the week Meta still takes an event; Google's "already exists" counts as sent. |
+
+Checked and found fine by the reviewer:
+- **Signature:** checked before anything else; a repeated request is answered the same way.
+- **No double refund:** a refund can't be paid twice (the claim and lease, Stripe's own key per piñata, the look-up of existing refunds).
+- **Paper's cancelling:** `paper_decides` keeps the builder from ever cancelling at Paper.
+- **Conversions:** only for live payments, once each; the email only hashed, and only with the opt-in.
+- **Where the data goes:** the IP and browser go only to Meta, and only while its switch is on.
+- **Existing carts:** the opt-in leaves old carts resumable.
+- **The email switch off:** the journey is unchanged.

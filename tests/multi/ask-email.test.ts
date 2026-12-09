@@ -30,6 +30,9 @@ describe("what goes to checkout", () => {
     expect(checkoutEmail(true, "", emailProblem)).toBeNull();
     expect(checkoutEmail(true, "buyer@", emailProblem)).toBeNull();
     expect(checkoutEmail(true, "  buyer@example.com ", emailProblem)).toBe("buyer@example.com");
+    // what checkout itself would refuse is never sent: over 120 characters, two dots in a row
+    expect(checkoutEmail(true, `${"a".repeat(110)}@example.com`, emailProblem)).toBeNull();
+    expect(checkoutEmail(true, "jane@gmail..com", emailProblem)).toBeNull();
   });
 });
 
@@ -41,7 +44,9 @@ describe("off, the journey is exactly as it was", () => {
     expect(page).toContain("...(askEmailBeforeCheckout() ? { askEmail: true as const } : {}),");
   });
   it("the field is only drawn, and the email only sent, when asked", () => {
-    expect(flow).toContain("email: checkoutEmail(!!data.askEmail, prefs.email, emailProblem),");
+    expect(flow).toContain("const email = checkoutEmail(!!data.askEmail, prefs.email, emailProblem);");
+    // checkout refusing the email: tried once more without it
+    expect(flow).toContain("if (!res.ok && email && /email/i.test(res.error)) res = await go(null);");
     expect(flow).toMatch(/email=\{\s*data\.askEmail\s*\?/);
     expect(step).toContain("{p.email && (");
   });

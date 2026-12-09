@@ -93,6 +93,17 @@ describe("the marketing opt-in", () => {
     expect(intakeProblem(body, { fedexNeedsPhone: false })).toBeNull();
   });
 
+  it("decided at Pay and kept: flipping the switch later never changes what a cart's order sends", async () => {
+    const before = await start({ marketingOptIn: true });
+    if (!before.ok) throw new Error(before.error);
+    vi.stubEnv("PAPER_MARKETING_OPT_IN", "on");
+    expect((await payAndSend(before.token)).buyer).not.toHaveProperty("marketingOptIn"); // paid before the switch
+    const after = await start({ marketingOptIn: false, gifts: [gift({ id: "c" }), gift({ id: "d", address: ADDRESS_B })] });
+    if (!after.ok) throw new Error(after.error);
+    vi.stubEnv("PAPER_MARKETING_OPT_IN", "");
+    expect((await payAndSend(after.token)).buyer).toMatchObject({ marketingOptIn: false }); // paid while it was on
+  });
+
   it("an order from before the opt-in was asked leaves the field out (Paper's 'did not say')", async () => {
     vi.stubEnv("PAPER_MARKETING_OPT_IN", "on");
     const r = await start();

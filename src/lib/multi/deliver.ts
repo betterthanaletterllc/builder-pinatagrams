@@ -1,7 +1,6 @@
 import { alertStaff, staffUrl } from "./alert";
 import type { Db } from "./db";
 import { paper, type PaperIntakeBody } from "./paper";
-import { paperSendsOptIn } from "./config";
 import { paperCatalog } from "./paper-catalog";
 import { noteCarrierChange } from "./paper-notice";
 import { intakeProblem } from "./paper-contract";
@@ -65,10 +64,10 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
       name: (cart.buyer_name || cart.buyer_email).slice(0, 120),
       email: cart.buyer_email,
       ...(cart.buyer_phone ? { phone: cart.buyer_phone } : {}),
-      // (round 2) only once Paper takes the field: see config paperSendsOptIn.
-      // A boolean only; an order from before it was asked leaves it out
-      // (Paper's "did not say").
-      ...(paperSendsOptIn() && typeof cart.marketing_opt_in === "boolean" ? { marketingOptIn: cart.marketing_opt_in } : {}),
+      // (round 2) decided at Pay (config paperSendsOptIn), saved on the cart,
+      // so every try sends the same bytes whatever the switch says later. A
+      // boolean only; an order from before it was asked leaves it out.
+      ...(cart.send_opt_in && typeof cart.marketing_opt_in === "boolean" ? { marketingOptIn: cart.marketing_opt_in } : {}),
     },
     payment: {
       provider: "stripe",

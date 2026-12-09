@@ -422,9 +422,10 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
   const seen = await db.query<{ outcome: string }>(`select outcome from builder_multi_events where id = $1`, [id]);
   const before = /^refunded:([^:]+):(\d+)$/.exec(seen.rows[0]?.outcome ?? "");
   if (before) return done("already_refunded", before[1], Number(before[2]));
-  // This very request was taken before and its refund didn't finish (Paper
-  // heard 503): carry the same refund on.
-  const ours = !!seen.rows[0];
+  // This very request claimed the refund before and it didn't finish (Paper
+  // heard 503): carry the same refund on. (Recorded with the claim itself:
+  // a request that lost the claim to another one is not "ours".)
+  const ours = gift.refund_event_id === n.eventId && !!n.eventId;
   if (ours && gift.refund_status === "refunded" && gift.stripe_refund_id) {
     await db.query(`update builder_multi_events set outcome = $2 where id = $1`, [
       id,
@@ -470,8 +471,14 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
     reason: (n.reason ?? "").trim() || "Refund requested in Paper",
     fromPaper: true,
     evenIfShipped: true,
+    paperEventId: n.eventId,
   });
   gift = (await giftsOf(db, cart.id)).find((g) => g.id === gift.id) ?? gift;
+  // Someone else's refund (another request, or the staff page) holds this
+  // piñata: not this request's money.
+  if (gift.refund_event_id !== n.eventId) {
+    return { status: 503, outcome: "refund held by another", body: { error: (r.ok ? r.message : r.error).slice(0, 300) } };
+  }
   // The money went back (later steps, like the tax record, finish on the
   // staff page if they stopped): that is Paper's answer.
   if (gift.stripe_refund_id) {

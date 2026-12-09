@@ -1,3 +1,4 @@
+import { sendConversions } from "./conversions";
 import { createHash } from "node:crypto";
 import { ART_REMEMBER_MS } from "./art-hash";
 import { alertEmail } from "./config";
@@ -6,7 +7,7 @@ import { reconcileShipping } from "./paper-notice";
 import { mail } from "./receipt";
 import { staffCarts } from "./staff-view";
 import { checkPayment, settleCart } from "./settle";
-import { logEvent, nowIso } from "./store";
+import { giftsOf, logEvent, nowIso } from "./store";
 import type { CartRow } from "./types";
 
 /**
@@ -132,6 +133,22 @@ export async function sweep(db: Db, opts: { budgetMs?: number } = {}): Promise<S
       console.error(`multi sweep: ${ref} failed: ${e instanceof Error ? e.message : e}`);
     }
     await stamp(id);
+  }
+
+  // Purchase conversions that failed or were cut off (lib/multi/conversions),
+  // within the week Meta still takes an event.
+  const conv = await db.query<CartRow>(
+    `select * from builder_multi_carts
+      where status = 'paid' and needs_review is null and paid_at > $1::timestamptz
+        and (meta_capi = 'failed' or google_ads = 'failed'
+             or (meta_capi = 'sending' and meta_capi_at < $2::timestamptz)
+             or (google_ads = 'sending' and google_ads_at < $2::timestamptz))
+      order by paid_at limit 50`,
+    [ago(7 * 86_400_000), ago(10 * 60_000)],
+  );
+  for (const cart of conv.rows) {
+    if (Date.now() > deadline) break;
+    await sendConversions(db, cart, await giftsOf(db, cart.id));
   }
 
   // Shipping news Paper's notices didn't deliver, and shipped emails owed.

@@ -106,6 +106,8 @@ export type CartRow = {
   buyer_phone: string | null;
   /** The buyer ticked the marketing opt-in on /send (null: not asked). */
   marketing_opt_in: boolean | null;
+  /** Decided at Pay: this cart's Paper order carries buyer.marketingOptIn. */
+  send_opt_in: boolean;
   /** Server-side purchase conversions (lib/multi/conversions). */
   meta_capi: "none" | "sending" | "sent" | "skipped" | "failed";
   meta_capi_at: Date | string | null;
@@ -229,6 +231,8 @@ export type GiftRow = {
   refund_by: string | null;
   refund_started_at: Date | null;
   refund_cents: number | null;
+  /** The Paper refund request (eventId) that claimed this refund, if any. */
+  refund_event_id: string | null;
   stripe_refund_id: string | null;
   refund_error: string | null;
   created_at: Date;

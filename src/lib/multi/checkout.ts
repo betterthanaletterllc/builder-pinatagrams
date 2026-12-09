@@ -775,11 +775,11 @@ export async function startMultiCheckout(
         `insert into builder_multi_carts
            (id, ref, token, client_key, content_hash, fulfillment, status, host, buyer_email,
             merch_cents, shipping_cents, discount_cents, discount_codes, tax_cents, total_cents,
-            analytics, created_at, updated_at, buyer_phone, marketing_opt_in)
-         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18)`,
+            analytics, created_at, updated_at, buyer_phone, marketing_opt_in, send_opt_in)
+         values ($1, $2, $3, $4, $5, $6, 'awaiting_payment', $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16, $16, $17, $18, $19)`,
         [cartId, cartRef, token, input.clientKey, hash, fulfillment, input.reqHost || "unknown-host", email,
           quote.merchCents, quote.shippingCents, quote.discountCents, usedCodes.map((c) => c.code).join(","),
-          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn],
+          quote.taxCents, quote.totalCents, JSON.stringify(analytics), now, null, optIn, paperSendsOptIn()],
       );
       for (let i = 0; i < priced.length; i++) {
         const gift = priced[i];

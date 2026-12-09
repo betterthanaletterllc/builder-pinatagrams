@@ -97,6 +97,9 @@ export type RefundOpts = {
    *  piñata itself when its staff chose to, so nothing is cancelled at Paper
    *  from here, and a shipped piñata is refunded (Paper's staff decided). */
   fromPaper?: boolean;
+  /** Paper's eventId for that request: recorded with the claim itself, so
+   *  only the request that claimed the refund can later be told it's done. */
+  paperEventId?: string;
 };
 
 async function refundGiftInner(
@@ -154,13 +157,14 @@ async function refundGiftInner(
       `update builder_multi_gifts
           set refund_status = 'started', refund_step = 'claimed', refund_reason = $2, refund_by = $3,
               refund_started_at = $4, refund_claimed_at = $4, refund_cents = total_cents, refund_error = null,
-              updated_at = $4
+              refund_event_id = $6, updated_at = $4
         where id = $1 and refund_status = 'none'
           and (order_status in ('pending', 'failed', 'created', 'canceled')
                or (order_status in ('creating', 'unknown') and order_claimed_at < $5::timestamptz))
         returning *`,
       [gift.id, reason, actor, nowIso(),
-        new Date(Date.now() - (viaShopify ? UNKNOWN_WAIT_MS : 2 * 60_000)).toISOString()],
+        new Date(Date.now() - (viaShopify ? UNKNOWN_WAIT_MS : 2 * 60_000)).toISOString(),
+        opts.paperEventId ?? null],
     );
     if (!claim.rows[0]) {
       return { ok: false, code: "busy", error: "This piñata is being worked on — try again in a moment." };

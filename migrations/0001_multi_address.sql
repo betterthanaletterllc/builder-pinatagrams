@@ -23,11 +23,12 @@ create table if not exists builder_multi_carts (
   buyer_email         text not null,
   buyer_name          text,
   buyer_phone         text,                        -- for the carrier (FedEx needs one on every label)
-  marketing_opt_in    boolean,
+  marketing_opt_in    boolean,                     -- the buyer ticked "send me news and offers" (null: carts from before it was asked)
+  send_opt_in         boolean not null default false, -- decided at Pay: this cart's Paper order carries buyer.marketingOptIn (the same on every try)
   meta_capi           text not null default 'none' check (meta_capi in ('none', 'sending', 'sent', 'skipped', 'failed')),
   meta_capi_at        timestamptz,
   google_ads          text not null default 'none' check (google_ads in ('none', 'sending', 'sent', 'skipped', 'failed')),
-  google_ads_at       timestamptz,                     -- the buyer ticked "send me news and offers" (null: carts from before it was asked)
+  google_ads_at       timestamptz,
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
   discount_cents      integer not null default 0 check (discount_cents >= 0),
@@ -85,6 +86,7 @@ create table if not exists builder_multi_gifts (
   order_name          text,                        -- the Shopify order number (Shopify route only)
   ship_day            text,                        -- the day Paper plans to ship it
   paper_status        text,                        -- what Paper last said about it: held, scheduled, in_production, labelled, shipped, cancelled
+  refund_event_id     text,                        -- the Paper refund request (eventId) that claimed this refund, if Paper asked
   paper_cancel        text check (paper_cancel in ('cancelled', 'too_late', 'paper_decides')),  -- what Paper said when asked to cancel it; paper_decides = refunded at Paper's request, Paper cancels it itself
   tracking_carrier    text,
   tracking_number     text,
@@ -180,3 +182,11 @@ alter table builder_multi_carts add column if not exists meta_capi text not null
 alter table builder_multi_carts add column if not exists meta_capi_at timestamptz;
 alter table builder_multi_carts add column if not exists google_ads text not null default 'none';
 alter table builder_multi_carts add column if not exists google_ads_at timestamptz;
+alter table builder_multi_carts add column if not exists send_opt_in boolean not null default false;
+alter table builder_multi_gifts add column if not exists refund_event_id text;
+alter table builder_multi_carts drop constraint if exists builder_multi_carts_meta_capi_check;
+alter table builder_multi_carts add constraint builder_multi_carts_meta_capi_check
+  check (meta_capi in ('none', 'sending', 'sent', 'skipped', 'failed'));
+alter table builder_multi_carts drop constraint if exists builder_multi_carts_google_ads_check;
+alter table builder_multi_carts add constraint builder_multi_carts_google_ads_check
+  check (google_ads in ('none', 'sending', 'sent', 'skipped', 'failed'));
