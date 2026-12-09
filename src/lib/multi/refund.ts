@@ -447,7 +447,8 @@ async function refundGiftInner(
     await logEvent(db, { cartId: cart.id, giftId: gift.id, actor, action: "refunded", detail: { cents } });
     // 5. Tell the buyer. Best effort: a missed email never undoes a refund.
     try {
-      await mail().send(cart.buyer_email, refundEmail(cart, gift, cents), `ma-refund-mail-${gift.id}`);
+      const ships = !viaShopify && gift.paper_cancel === "too_late";
+      await mail().send(cart.buyer_email, refundEmail(cart, gift, cents, ships), `ma-refund-mail-${gift.id}`);
     } catch (e) {
       console.error(`multi: refund email for ${gift.ref} failed: ${errText(e)}`);
     }

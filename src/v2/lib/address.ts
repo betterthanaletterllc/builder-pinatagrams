@@ -9,6 +9,15 @@ export { US_STATES };
  *  2-letter code, or "" when it isn't a US state. */
 export const toStateCode = stateCode;
 
+/** US military mail (APO/FPO/DPO). Taken only on the group cart, where a
+ *  FedEx piñata to one of these ships by USPS Priority Mail instead (Paper
+ *  accepts them); the one-person journey's list is unchanged. */
+export const MILITARY_STATES: readonly (readonly [code: string, name: string])[] = [
+  ["AA", "Armed Forces Americas"],
+  ["AE", "Armed Forces Europe"],
+  ["AP", "Armed Forces Pacific"],
+];
+
 const ZIP_RE = /^\d{5}(-?\d{4})?$/;
 // "PO Box 12", "P.O. Box", "Post Office Box", "POB 12", "Box 12" at the start.
 const PO_BOX_RE =
@@ -29,6 +38,7 @@ export function validateAddress(
   a: DeliveryAddress,
   carrier: Carrier | null,
   uspsOffered: boolean,
+  opts: { military?: boolean } = {},
 ): AddressErrors {
   const e: AddressErrors = {};
   if (!a.name.trim()) e.name = "Enter the recipient's name.";
@@ -43,7 +53,9 @@ export function validateAddress(
       : "FedEx can't deliver to PO boxes — use a street address.";
   if (!a.city.trim()) e.city = "Enter the city.";
   if (!a.province.trim()) e.province = "Choose the state.";
-  else if (stateCode(a.province) !== a.province) e.province = "Choose a US state.";
+  else if (stateCode(a.province) !== a.province && !(opts.military && MILITARY_STATES.some(([c]) => c === a.province))) {
+    e.province = "Choose a US state.";
+  }
   if (!a.zip.trim()) e.zip = "Enter the ZIP code.";
   else if (!ZIP_RE.test(a.zip.trim())) e.zip = "Enter a 5-digit ZIP code.";
   // No phone field (removed 2026-11-10 to shorten checkout): a phone saved

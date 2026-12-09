@@ -176,7 +176,7 @@ describe("(unwired Shopify route) payment → one Shopify order per piñata", ()
     for (const name of ["Sam Rivera", "Grandma", "Pat Lee"]) expect(text).toContain(name);
     expect(text).toContain("Total paid: $248.49");
     expect(text).toContain("Sales tax: $12.05");
-    expect(f.mail.sent[0].mail.subject).toBe("Your Piñatagrams order MA-1001 — 5 piñatas on the way");
+    expect(f.mail.sent[0].mail.subject).toBe("Order confirmed: MA-1001 (5 piñatas)");
 
     // tax recorded once per piñata, by its own reference, zero-tax ones included
     expect(f.stripe.taxTxns.map((t) => t.reference)).toEqual(["MA-1001-1", "MA-1001-2", "MA-1001-3", "MA-1001-4", "MA-1001-5"]);

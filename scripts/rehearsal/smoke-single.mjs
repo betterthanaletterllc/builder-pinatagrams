@@ -78,7 +78,7 @@ try {
   await page.waitForFunction(() => /Thank you/.test(document.body.innerText), null, { timeout: 30_000 });
   check("the confirmation page thanks the buyer", true);
   const mails = await control("/mails");
-  const receipt = mails.find((m) => /— 1 piñata on the way$/.test(m.subject));
+  const receipt = mails.find((m) => /^Order confirmed: MT-\d+ \(1 piñata\)$/.test(m.subject));
   check("the receipt went to the email typed on Stripe's page", receipt?.to?.[0] === "single-buyer@example.com", receipt?.subject);
   const ref = /MT-\d+/.exec(receipt?.subject ?? "")?.[0];
   const paperOrder = (await control("/paper/orders")).find((o) => o.body.reference === ref);

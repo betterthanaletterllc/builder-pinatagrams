@@ -204,6 +204,8 @@ describe("over the wire", () => {
       PAPER_NOTIFY_SECRET: SECRET,
       RESEND_API_KEY: "re_fake",
       MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
+    MULTI_RECEIPT_REPLY_TO: "help@example.com",
+    MULTI_BUSINESS_ADDRESS: "100 Example Rd, Austin, TX 78701",
     })) vi.stubEnv(k, v);
     const { setDbForTests } = await import("@/lib/multi/db");
     setDbForTests(db);

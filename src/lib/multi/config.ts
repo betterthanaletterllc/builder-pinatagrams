@@ -29,6 +29,9 @@ export const resendApiKey = () => env("RESEND_API_KEY");
 /** "Piñatagrams <orders@example.com>" — the receipt's From line. */
 export const receiptFrom = () => env("MULTI_RECEIPT_FROM");
 export const receiptReplyTo = () => env("MULTI_RECEIPT_REPLY_TO");
+/** The business's postal address, for the footer of every email
+ *  ("Better Than A Letter LLC · <this>"). */
+export const businessAddress = () => env("MULTI_BUSINESS_ADDRESS");
 export const staffKey = () => env("MULTI_STAFF_KEY");
 /** Optional: who is emailed (once a day) when a paid cart needs a person. */
 export const alertEmail = () => env("MULTI_ALERT_EMAIL");
@@ -118,6 +121,9 @@ export function multiMissing(): string[] {
   if (paperNotifySecret().length < 32) missing.push("PAPER_NOTIFY_SECRET");
   if (!resendApiKey()) missing.push("RESEND_API_KEY");
   if (!receiptFrom()) missing.push("MULTI_RECEIPT_FROM");
+  // Buyers are told to reply to fix a mistake: the reply must reach a person.
+  if (!receiptReplyTo()) missing.push("MULTI_RECEIPT_REPLY_TO");
+  if (!businessAddress()) missing.push("MULTI_BUSINESS_ADDRESS");
   return missing;
 }
 

@@ -6,6 +6,13 @@ export function carrierLabel(carrier: string, summary?: { carrierLabel?: string 
 
 export const PRIORITY_LABEL = "USPS Priority Mail";
 
+/** A piñata's arrival in words: an exact "Arrives …" for what was bought,
+ *  "Aiming for … (not guaranteed)" for one that ships by USPS instead of
+ *  FedEx (Priority has no guaranteed day). */
+export function arrivalPhrase(arrives: string, switched: boolean): string {
+  return switched ? `Aiming for ${arrives} (not guaranteed)` : `Arrives ${arrives}`;
+}
+
 /** Paper's `service` on a carrier change ("USPS Priority Mail", "USPS First
  *  Class Mail"…), as the buyer reads it. Missing or odd: plain "USPS"
  *  (never a Priority it didn't say). */

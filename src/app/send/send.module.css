@@ -235,3 +235,42 @@
   gap: 10px;
   margin-top: 16px;
 }
+
+/* Not filled in yet: a nudge, not an error (design review 2026-12-09). */
+.todo {
+  margin: 8px 0 0;
+  font-size: 14px;
+  color: var(--pg-navy, #1f2a44);
+  font-weight: 600;
+}
+.noticeSmall {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #7c4a03;
+  font-weight: 600;
+}
+.link {
+  color: var(--pg-peri-dark);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* Phones: the total and "Review & pay" stay in reach while scrolling the
+   piñatas; it settles in place above the totals. */
+.payBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 12px -16px 0;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  background: var(--pg-white, #fff);
+  box-shadow: var(--pg-shadow-bar, 0 -2px 12px rgba(31, 42, 68, 0.12));
+}
+@media (min-width: 1024px) {
+  .payBar {
+    display: none;
+  }
+}

@@ -112,7 +112,7 @@ try {
   check("the confirmation page thanks the buyer", /Thank you/.test(thanks));
   check("it shows both piñatas", /Sam Rivera/.test(thanks) && /Grandma/.test(thanks));
   const mails = await control("/mails");
-  const receipt = mails.find((m) => /^Your Piñatagrams order MT-/.test(m.subject));
+  const receipt = mails.find((m) => /^Order confirmed: MT-/.test(m.subject));
   check("the receipt email went to the buyer", !!receipt && receipt.to?.[0] === "buyer@example.com", receipt?.subject);
   check("the receipt has the Priority line", !!receipt && /Priority/.test(receipt.text));
   const ref = /MT-\d+/.exec(receipt?.subject ?? "")?.[0];

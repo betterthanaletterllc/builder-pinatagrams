@@ -144,7 +144,7 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
           <p className={s.giftMeta}>
             {g.title}
             <br />
-            Arrives {g.arrives} · {g.carrier}
+            {g.arrival ?? `Arrives ${g.arrives}`} · {g.carrier}
           </p>
           {g.notice && <p className={s.notice}>{g.notice}</p>}
           {paid && (
@@ -235,6 +235,13 @@ export default function Thanks({ token, initial }: { token: string; initial: Pub
         <p className={s.note}>
           Your payment is recorded. We&apos;re setting up the order — you don&apos;t need to do anything. Reload
           this page to check again.
+        </p>
+      )}
+      {paid && !allRefunded && (
+        <p className={s.note} style={{ marginTop: 20 }}>
+          {cart.fixBy
+            ? `Spotted a mistake in an address or message? Reply to your confirmation email before ${cart.fixBy} and we'll fix it.`
+            : "Spotted a mistake in an address or message? Reply to your confirmation email right away and we'll do our best to fix it."}
         </p>
       )}
       {paid && (

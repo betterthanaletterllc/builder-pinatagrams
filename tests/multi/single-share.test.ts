@@ -40,6 +40,8 @@ const ALL = {
   PAPER_NOTIFY_SECRET: "notify-secret-for-tests-0123456789abcdef",
   RESEND_API_KEY: "re_fake",
   MULTI_RECEIPT_FROM: "Orders <orders@example.com>",
+    MULTI_RECEIPT_REPLY_TO: "help@example.com",
+    MULTI_BUSINESS_ADDRESS: "100 Example Rd, Austin, TX 78701",
 };
 beforeEach(async () => {
   await wipe(pg);

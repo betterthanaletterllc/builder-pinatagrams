@@ -126,7 +126,7 @@ export function priceGift(
   // The form's own checks (5-digit ZIP, a real state), here too: a pasted
   // list never went through the form. (Checked for how it really travels,
   // so a PO box by Priority is fine.)
-  const addr = validateAddress(line.address, travels, ctx.uspsOffered);
+  const addr = validateAddress(line.address, travels, ctx.uspsOffered, { military: true });
   for (const message of Object.values(addr)) {
     if (message) problems.push({ code: "address_invalid", message });
   }

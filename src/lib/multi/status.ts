@@ -1,4 +1,5 @@
-import { carrierLabel } from "./carrier-label";
+import { arrivalPhrase, carrierLabel } from "./carrier-label";
+import { fixByDate } from "./receipt";
 import type { Db } from "./db";
 import { checkPayment, settleCart } from "./settle";
 import { cartByToken, giftsOf } from "./store";
@@ -17,6 +18,8 @@ export type PublicGift = {
   where: string;
   title: string;
   arrives: string;
+  /** "Arrives Thu, Dec 17", or "Aiming for Thu, Dec 17 (not guaranteed)". */
+  arrival: string;
   carrier: string;
   rows: PriceRow[];
   discountCents: number;
@@ -47,6 +50,9 @@ export type PublicCart = {
   totalCents: number;
   /** Back to Stripe, while the payment page is still open. */
   payUrl: string | null;
+  /** "Thu, Dec 10": a mistake reported before then can still be fixed
+   *  ("" = it's too close; reply right away). */
+  fixBy: string;
   gifts: PublicGift[];
 };
 
@@ -67,12 +73,14 @@ export function publicCart(cart: CartRow, gifts: GiftRow[]): PublicCart {
     taxCents: cart.tax_cents,
     totalCents: cart.total_cents,
     payUrl: open ? cart.stripe_session_url : null,
+    fixBy: fixByDate(gifts),
     gifts: gifts.map((g) => ({
       position: g.position,
       name: g.recipient.name,
       where: `${g.recipient.city}, ${g.recipient.province}`,
       title: g.summary.title,
       arrives: g.summary.arrives,
+      arrival: arrivalPhrase(g.summary.arrives, !!g.summary.carrierLabel),
       carrier: carrierLabel(g.carrier, g.summary),
       notice: g.summary.notice ?? "",
       rows: g.summary.rows,

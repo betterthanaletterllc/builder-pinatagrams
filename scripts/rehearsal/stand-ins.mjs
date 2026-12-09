@@ -86,7 +86,12 @@ async function hub(req, res) {
   if (u.pathname.startsWith("/img/")) return send(res, 200, PNG, { "Content-Type": "image/png" });
   if (u.pathname === "/api/public/catalog") return send(res, 200, catalog());
   if (u.pathname === "/api/public/price") return send(res, 200, PRICE);
-  if (u.pathname === "/api/public/discount") return send(res, 200, { discount: DISCOUNTS[(u.searchParams.get("code") ?? "").toUpperCase()] ?? null });
+  if (u.pathname === "/api/public/discount") {
+    // the builder POSTs {code, email} (the hub's f7c7375); GET ?code= still works
+    const body = req.method === "POST" ? JSON.parse((await readBody(req)) || "{}") : {};
+    const code = String(body.code ?? u.searchParams.get("code") ?? "").toUpperCase();
+    return send(res, 200, { discount: DISCOUNTS[code] ?? null });
+  }
   if (u.pathname === "/api/public/reviews") return send(res, 200, { reviews: [], total: 0, average: null });
   send(res, 404, { error: "not found" });
 }

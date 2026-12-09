@@ -14,7 +14,7 @@ import { artHash } from "./art-hash";
 import { paperSendsOptIn, refPrefix, saveCardForChanges, type Fulfillment } from "./config";
 import type { Db } from "./db";
 import { cleanCodes, describeCodes, usesOf, type GiftDiscount } from "./discount";
-import { carrierLabel } from "./carrier-label";
+import { arrivalPhrase, carrierLabel } from "./carrier-label";
 import {
   giftsProblem,
   loadWorld,
@@ -166,7 +166,7 @@ function shortName(name: string): string {
 export function sessionItems(cart: CartRow, gifts: GiftRow[]): SessionInput["items"] {
   const items: SessionInput["items"] = gifts.map((g) => ({
     name: oneLine(`Piñata for ${shortName(g.recipient.name)} — ${g.recipient.city}, ${g.recipient.province}`).slice(0, 200),
-    description: `${g.summary.title} · arrives ${g.summary.arrives} · ${
+    description: `${g.summary.title} · ${arrivalPhrase(g.summary.arrives, !!g.summary.carrierLabel).replace(/^A/, "a")} · ${
       carrierLabel(g.carrier, g.summary)
     }${g.discount_cents > 0 ? ` · ${g.summary.discountLabel || "discount"} applied` : ""}`.slice(0, 400),
     cents: g.merch_cents + g.shipping_cents - g.discount_cents,

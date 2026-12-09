@@ -4,7 +4,7 @@ import { useEffect, useId, useRef } from "react";
 import AddressLine1, { type PickedAddress } from "@/app/design/address-search";
 import type { Carrier } from "@/lib/delivery";
 import type { DeliveryAddress } from "@/lib/flow";
-import { US_STATES, toStateCode, type AddressErrors, type AddressField } from "../lib/address";
+import { MILITARY_STATES, US_STATES, toStateCode, type AddressErrors, type AddressField } from "../lib/address";
 import { OptionCard } from "../ui/controls";
 import { Callout } from "../ui/feedback";
 import { SelectField, TextField } from "../ui/field";
@@ -93,6 +93,7 @@ export function AddressForm({
   carrier,
   onChange,
   onBlurField,
+  military = false,
 }: {
   address: DeliveryAddress;
   /** Only the errors that should SHOW (touched or after a submit). */
@@ -100,6 +101,8 @@ export function AddressForm({
   carrier: Carrier | null;
   onChange: (patch: Partial<DeliveryAddress>) => void;
   onBlurField: (f: AddressField) => void;
+  /** Offer AA/AE/AP (the group cart, where USPS Priority takes them). */
+  military?: boolean;
 }) {
   const field = (f: AddressField) => ({
     id: ADDRESS_IDS[f],
@@ -162,6 +165,15 @@ export function AddressForm({
               {name}
             </option>
           ))}
+          {military && (
+            <optgroup label="US military (APO / FPO / DPO)">
+              {MILITARY_STATES.map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name} ({code})
+                </option>
+              ))}
+            </optgroup>
+          )}
         </SelectField>
         <TextField
           {...field("zip")}

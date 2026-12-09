@@ -16,15 +16,23 @@ export default function PriorityDialog({
   name,
   where,
   notice,
+  guaranteeCents = 0,
+  dateText = "",
   onOk,
   onChange,
 }: {
   name: string;
   where: string;
   notice: string;
+  /** The guaranteed-date add-on this piñata had (removed: Priority can't
+   *  guarantee a day). 0 = it had none. */
+  guaranteeCents?: number;
+  /** "Thu, Dec 17": the day it is aimed at. */
+  dateText?: string;
   onOk: () => void;
   onChange: () => void;
 }) {
+  const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useEffect(() => {
@@ -57,7 +65,15 @@ export default function PriorityDialog({
         </p>
       </div>
       <p className={s.priorityText}>{notice}</p>
-      <p className={s.muted}>The price stays the same.</p>
+      <p className={s.muted}>
+        {guaranteeCents > 0
+          ? `Priority can't guarantee a day, so we've removed the ${usd(guaranteeCents)} guaranteed-date add-on. This piñata now costs ${usd(guaranteeCents)} less.`
+          : "You pay the same as for FedEx."}
+      </p>
+      <p className={s.muted}>
+        Priority usually takes 1–3 business days.
+        {dateText ? ` We'll ship it to arrive around ${dateText}, but it may land a day or two either side.` : ""}
+      </p>
       <div className={s.priorityActions}>
         <Button onClick={onOk} autoFocus>
           OK, ship by USPS Priority

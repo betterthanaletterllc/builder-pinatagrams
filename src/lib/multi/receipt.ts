@@ -1,5 +1,6 @@
-import { carrierLabel } from "./carrier-label";
-import { receiptFrom, receiptReplyTo, resendApiKey } from "./config";
+import { formatYmd } from "../delivery";
+import { arrivalPhrase, carrierLabel } from "./carrier-label";
+import { businessAddress, receiptFrom, receiptReplyTo, resendApiKey } from "./config";
 import type { CartRow, GiftRow } from "./types";
 
 /**
@@ -24,9 +25,68 @@ export type ReceiptEmail = { subject: string; text: string; html: string };
  *  subject (or a payment page's line) across lines. */
 export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s{2,}/g, " ").trim();
 
+export const BUSINESS_NAME = "Better Than A Letter LLC";
+
+const ymd = (v: Date | string | null | undefined) =>
+  !v ? "" : typeof v === "string" ? v.slice(0, 10) : v.toISOString().slice(0, 10);
+
+/**
+ * Until when a mistake in an address or a message can still be fixed: a
+ * few days before the earliest piñata ships (FedEx 2Day and Priority ship a
+ * few days ahead, USPS First Class about a week), as "Thu, Dec 10". "" when that
+ * is today or past: then "reply right away".
+ */
+export function fixByDate(
+  gifts: (Pick<GiftRow, "delivery_date" | "carrier" | "refund_status"> & { summary?: { carrierLabel?: string } })[],
+  nowMs = Date.now(),
+): string {
+  const days = gifts
+    .filter((g) => g.refund_status === "none")
+    .map((g) => {
+      const d = ymd(g.delivery_date);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+      // USPS First Class ships about a week ahead; FedEx and Priority (a
+      // FedEx piñata sent by USPS instead) a few days
+      const firstClass = g.carrier === "usps" && !g.summary?.carrierLabel;
+      const t = new Date(`${d}T12:00:00Z`).getTime() - (firstClass ? 7 : 4) * 86_400_000;
+      return t;
+    })
+    .filter((t): t is number => t !== null);
+  if (!days.length) return "";
+  const by = Math.min(...days);
+  const today = new Date(nowMs).toISOString().slice(0, 10);
+  const byYmd = new Date(by).toISOString().slice(0, 10);
+  return byYmd <= today ? "" : formatYmd(byYmd);
+}
+
+const mistakeLine = (fixBy: string) =>
+  fixBy
+    ? `Spotted a mistake in an address or message? Reply to this email before ${fixBy} and we'll fix it.`
+    : "Spotted a mistake in an address or message? Reply to this email right away and we'll do our best to fix it.";
+
+/** The line at the foot of every email: who sent it, from where. */
+function footerText(): string {
+  return [BUSINESS_NAME, businessAddress()].filter(Boolean).join(" · ");
+}
+const footerHtml = () =>
+  `<p style="font-size:12px;color:#55607a;margin:24px 0 0;border-top:1px solid #e6dfd0;padding-top:12px">${esc(footerText())}</p>`;
+
+/** The receipt's frame: background, brand, heading. */
+function frame(heading: string, body: string): string {
+  return `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44">
+<div style="max-width:560px;margin:0 auto;padding:24px 16px">
+<p style="margin:0 0 16px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#55607a"><strong>Piñatagrams</strong></p>
+<h1 style="font-size:22px;margin:0 0 8px">${esc(heading)}</h1>
+${body}
+${footerHtml()}
+</div></body></html>`;
+}
+
 export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string): ReceiptEmail {
   const n = gifts.length;
-  const subject = `Your Piñatagrams order ${cart.ref} — ${n} piñata${n === 1 ? "" : "s"} on the way`;
+  // Not "on the way": nothing has shipped when the payment goes through.
+  const subject = `Order confirmed: ${cart.ref} (${n} piñata${n === 1 ? "" : "s"})`;
+  const fixBy = fixByDate(gifts);
   const block = (g: GiftRow) => {
     const a = g.recipient;
     const where = `${a.address1}${a.address2 ? `, ${a.address2}` : ""}, ${a.city}, ${a.province} ${a.zip}`;
@@ -47,7 +107,8 @@ export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string
       `${g.position}. For ${a.name}`,
       `   ${where}`,
       `   ${g.summary.title}`,
-      `   Arrives ${g.summary.arrives} (${carrierLabel(g.carrier, g.summary)})`,
+      `   ${arrivalPhrase(g.summary.arrives, !!g.summary.carrierLabel)} (${carrierLabel(g.carrier, g.summary)})`,
+      ...(g.summary.message ? [`   Card message: "${oneLine(g.summary.message)}"`] : []),
       ...(g.summary.notice ? [`   ${g.summary.notice}`] : []),
       ...rows.map((r) => `   ${r.label}: ${usd(r.cents)}`),
       `   Total for this piñata: ${usd(g.total_cents)}`,
@@ -60,14 +121,16 @@ export function receiptEmail(cart: CartRow, gifts: GiftRow[], confirmUrl: string
     `Total paid: ${usd(cart.total_cents)}`,
     "",
     "Each piñata ships on its own. We'll email you its tracking link when it ships.",
+    mistakeLine(fixBy),
     `See your order any time: ${confirmUrl}`,
+    "",
+    footerText(),
   ].join("\n");
 
   const cell = 'style="padding:4px 0;font-size:14px;color:#1f2a44"';
-  const html = `<!doctype html><html><body style="margin:0;background:#faf6ee;font-family:Arial,Helvetica,sans-serif;color:#1f2a44">
-<div style="max-width:560px;margin:0 auto;padding:24px 16px">
-<h1 style="font-size:22px;margin:0 0 8px">Thank you!</h1>
-<p style="font-size:15px;margin:0 0 4px">We've received your payment of <strong>${usd(cart.total_cents)}</strong>.</p>
+  const html = frame(
+    "Thank you!",
+    `<p style="font-size:15px;margin:0 0 4px">We've received your payment of <strong>${usd(cart.total_cents)}</strong>.</p>
 <p style="font-size:14px;margin:0 0 20px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong></p>
 ${blocks
   .map(
@@ -75,7 +138,7 @@ ${blocks
 <p style="margin:0 0 2px;font-size:16px"><strong>${g.position}. For ${esc(a.name)}</strong></p>
 <p style="margin:0 0 8px;font-size:13px;color:#55607a">${esc(where)}</p>
 <p style="margin:0 0 2px;font-size:14px">${esc(g.summary.title)}</p>
-<p style="margin:0 0 8px;font-size:14px">Arrives ${esc(g.summary.arrives)} · ${esc(carrierLabel(g.carrier, g.summary))}</p>${g.summary.notice ? `<p style="margin:0 0 8px;font-size:13px;color:#8a4b00">${esc(g.summary.notice)}</p>` : ""}
+<p style="margin:0 0 8px;font-size:14px">${esc(arrivalPhrase(g.summary.arrives, !!g.summary.carrierLabel))} · ${esc(carrierLabel(g.carrier, g.summary))}</p>${g.summary.notice ? `<p style="margin:0 0 8px;font-size:13px;color:#8a4b00">${esc(g.summary.notice)}</p>` : ""}${g.summary.message ? `<p style="margin:0 0 8px;font-size:14px;font-style:italic;white-space:pre-line">&ldquo;${esc(g.summary.message)}&rdquo;</p>` : ""}
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
 ${rows.map((r) => `<tr><td ${cell}>${esc(r.label)}</td><td ${cell} align="right">${usd(r.cents)}</td></tr>`).join("")}
 <tr><td ${cell}><strong>Total for this piñata</strong></td><td ${cell} align="right"><strong>${usd(g.total_cents)}</strong></td></tr>
@@ -90,8 +153,9 @@ ${cart.discount_cents > 0 ? `<tr><td ${cell}>Discount (${esc(cart.discount_codes
 <tr><td ${cell}><strong>Total paid</strong></td><td ${cell} align="right"><strong>${usd(cart.total_cents)}</strong></td></tr>
 </table>
 <p style="font-size:14px">Each piñata ships on its own. We'll email you its tracking link when it ships.</p>
-<p style="font-size:14px"><a href="${esc(confirmUrl)}" style="color:#3b4cca">See your order</a></p>
-</div></body></html>`;
+<p style="font-size:14px"><strong>${esc(mistakeLine(fixBy))}</strong></p>
+<p style="font-size:14px"><a href="${esc(confirmUrl)}" style="color:#3b4cca">See your order</a></p>`,
+  );
   return { subject, text, html };
 }
 
@@ -149,14 +213,21 @@ export function carrierChangedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail 
   };
 }
 
-export function refundEmail(cart: CartRow, gift: GiftRow, cents: number): ReceiptEmail {
+export function refundEmail(cart: CartRow, gift: GiftRow, cents: number, stillShips = false): ReceiptEmail {
   const subject = `Refund for your Piñatagrams order ${cart.ref}`;
   const line = `We've refunded ${usd(cents)} for the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}).`;
-  const tail = "It goes back to the card you paid with; banks usually show it within 5–10 business days.";
+  // Say plainly what happens to the piñata itself.
+  const fate = stillShips
+    ? "It had already shipped, so it will still arrive. Keep it, with our apologies."
+    : "This piñata has been cancelled and won't be delivered.";
+  const tail = "The money goes back to the card you paid with; banks usually show it within 5–10 business days.";
   return {
     subject,
-    text: `${line}\n${tail}\n\nOrder reference: ${cart.ref}`,
-    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><p>${esc(line)}</p><p>${tail}</p><p style="color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong></p></div></body></html>`,
+    text: `${line}\n${fate}\n${tail}\n\nOrder reference: ${cart.ref}\n\n${footerText()}`,
+    html: frame(
+      "Your refund",
+      `<p style="font-size:15px">${esc(line)}</p><p style="font-size:15px"><strong>${esc(fate)}</strong></p><p style="font-size:14px">${esc(tail)}</p><p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong></p>`,
+    ),
   };
 }
 

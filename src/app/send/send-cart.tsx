@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DateCalendar from "@/app/design/date-calendar";
 import { trackBeginCheckout } from "@/lib/analytics";
 import { readAnalyticsIds, readGclid } from "@/lib/analytics-ids";
-import { type Carrier, type DeliveryConfig } from "@/lib/delivery";
+import { formatYmd, type Carrier, type DeliveryConfig } from "@/lib/delivery";
 import {
   EMPTY_ADDRESS,
   fillingAllowsAddon,
@@ -17,6 +17,7 @@ import { formatCents, type HubFilling } from "@/lib/hub";
 import { CORPORATE_URL } from "@/lib/links";
 import { ADDRESS_LIST_MAX, parseAddressList, type ParsedRow } from "@/lib/multi/address-list";
 import { PRIORITY_LABEL } from "@/lib/multi/carrier-label";
+import { fedexCannotDeliver } from "@/lib/multi/paper-contract";
 import {
   cartSignature,
   discountCodeProblem,
@@ -346,7 +347,7 @@ export default function SendCart(p: Props) {
     );
   };
   const editErrors: AddressErrors = editing
-    ? validateAddress(editing.address, checkedCarrier(editing.address, editing.carrier, editing.styleName), p.uspsOffered)
+    ? validateAddress(editing.address, checkedCarrier(editing.address, editing.carrier, editing.styleName), p.uspsOffered, { military: true })
     : {};
   const editDateProblem = editing ? dateProblemText(editing.deliveryDate, p.cfg, editing.carrier) : null;
   const editMessageProblem = editing && !editing.message.trim() ? "Write a message for the card." : null;
@@ -633,6 +634,11 @@ export default function SendCart(p: Props) {
   const askPriority = !editing && !pasteOpen && !busy ? cart.gifts.find(needsPriorityOk) : undefined;
 
   const count = cart.gifts.length;
+  // The totals show only once every piñata is priced: never a partial sum.
+  const shown = quote?.ready ? quote : null;
+  // A piñata with a real problem (marked in red), not just unfinished.
+  const blocked = cart.gifts.some((g) => !todo(g) && (quoteFor(g.id)?.problems.length ?? 0) > 0);
+
   return (
     <main className={s.wrap}>
       {askPriority && (
@@ -641,6 +647,8 @@ export default function SendCart(p: Props) {
           name={askPriority.address.name}
           where={askPriority.address.address1 ? addressLine(askPriority.address) : ""}
           notice={priorityNote(askPriority) ?? ""}
+          guaranteeCents={askPriority.guaranteed ? (p.guaranteeCents ?? 0) : 0}
+          dateText={askPriority.deliveryDate ? formatYmd(askPriority.deliveryDate) : ""}
           onOk={() => {
             const base = cartRef.current;
             commit({ ...base, gifts: base.gifts.map((g) => (g.id === askPriority.id ? confirmPriority(g) : g)) });
@@ -706,8 +714,10 @@ export default function SendCart(p: Props) {
             const q = quoteFor(g.id);
             const open = editing?.id === g.id;
             const need = todo(g);
-            const problems = need ? [need] : (q?.problems.map((x) => x.message) ?? []);
+            const problems = need ? [] : (q?.problems.map((x) => x.message) ?? []);
             const priced = q && q.problems.length === 0 && !need;
+            // FedEx can't reach this address: it goes by Priority, aimed at a day
+            const prio = g.carrier !== "usps" && !!(q?.notice || priorityNote(g));
             return (
               <section
                 key={g.id}
@@ -741,9 +751,9 @@ export default function SendCart(p: Props) {
                       )}
                       <p className={`${s.giftMeta} ${s.muted}`}>
                         {g.deliveryDate
-                          ? `Arrives ${arrivalText(g.deliveryDate, g.carrier, p.cfg)} · ${
-                              g.carrier === "usps" ? "USPS First Class" : q?.notice ? PRIORITY_LABEL : "FedEx"
-                            }`
+                          ? prio
+                            ? `Aiming for ${arrivalText(g.deliveryDate, g.carrier, p.cfg)} (not guaranteed) · ${PRIORITY_LABEL}`
+                            : `Arrives ${arrivalText(g.deliveryDate, g.carrier, p.cfg)} · ${g.carrier === "usps" ? "USPS First Class" : "FedEx"}`
                           : "No delivery date yet"}
                         {g.message ? ` · ${excerpt(g.message, 40)}` : ""}
                       </p>
@@ -757,6 +767,11 @@ export default function SendCart(p: Props) {
                   </p>
                 )}
 
+                {!open && need && (
+                  <p className={s.todo} role="status">
+                    {need}
+                  </p>
+                )}
                 {!open && problems.map((m) => (
                   <p key={m} className={s.problem} role="status">
                     {m}
@@ -850,6 +865,7 @@ export default function SendCart(p: Props) {
                         carrier={editing.carrier}
                         onChange={(a) => patch({ address: { ...editing.address, ...a } })}
                         onBlurField={(f) => setTouched((t) => ({ ...t, [f]: true }))}
+                        military
                       />
                       {(() => {
                         const note = priorityNote(editing);
@@ -1043,30 +1059,51 @@ export default function SendCart(p: Props) {
             />
           )}
 
+          {count >= 2 && !editing && (
+            // Phones: the total and a way to the payment, always in reach
+            // (sticks to the bottom until the totals scroll into view).
+            <div className={s.payBar}>
+              <span>
+                <span className={s.muted}>Total </span>
+                <strong>{shown && shown.totalCents !== null ? formatCents(shown.totalCents) : "—"}</strong>
+              </span>
+              <Button
+                size="sm"
+                onClick={() => {
+                  const el = document.getElementById("send-email");
+                  el?.scrollIntoView({ behavior: "smooth", block: "center" });
+                  el?.focus({ preventScroll: true });
+                }}
+              >
+                Review &amp; pay
+              </Button>
+            </div>
+          )}
+
           <h2 className={s.h2}>Your total</h2>
           <div className={s.totals} aria-live="polite" aria-busy={!quoteCurrent}>
             <dl style={{ margin: 0 }}>
               <div className={s.kv}>
                 <dt>Piñatas ({count})</dt>
-                <dd>{quote ? formatCents(quote.merchCents) : "—"}</dd>
+                <dd>{shown ? formatCents(shown.merchCents) : "—"}</dd>
               </div>
               <div className={s.kv}>
                 <dt>Delivery</dt>
-                <dd>{quote ? formatCents(quote.shippingCents) : "—"}</dd>
+                <dd>{shown ? formatCents(shown.shippingCents) : "—"}</dd>
               </div>
-              {quote && quote.discountCents > 0 && (
+              {shown && shown.discountCents > 0 && (
                 <div className={s.kv}>
                   <dt>Discount</dt>
-                  <dd>−{formatCents(quote.discountCents)}</dd>
+                  <dd>−{formatCents(shown.discountCents)}</dd>
                 </div>
               )}
               <div className={s.kv}>
                 <dt>Sales tax</dt>
-                <dd>{quote && quote.taxCents !== null ? formatCents(quote.taxCents) : "—"}</dd>
+                <dd>{shown && shown.taxCents !== null ? formatCents(shown.taxCents) : "—"}</dd>
               </div>
               <div className={`${s.kv} ${s.grand}`}>
                 <dt>Total</dt>
-                <dd>{quote && quote.totalCents !== null ? formatCents(quote.totalCents) : "—"}</dd>
+                <dd>{shown && shown.totalCents !== null ? formatCents(shown.totalCents) : "—"}</dd>
               </div>
             </dl>
             <p className={s.note}>
@@ -1075,7 +1112,9 @@ export default function SendCart(p: Props) {
                 : quoteNote ??
                   (quote?.ready
                     ? "Sales tax is worked out for each delivery address, and only where we collect it."
-                    : "The total and sales tax appear once every piñata has its recipient, date and message.")}
+                    : blocked
+                      ? "Fix the piñata marked in red above to see your total."
+                      : "The total and sales tax appear once every piñata has its recipient, date and message.")}
             </p>
             {quoteCurrent && quoteFailed && (
               <p className={s.rowBtns} style={{ marginTop: 10 }}>
@@ -1164,13 +1203,16 @@ export default function SendCart(p: Props) {
           })}
 
           <div className={s.pay}>
+            {count >= 2 && (
+              <>
             <TextField
               id="send-email"
               label="Your email"
               type="email"
               inputMode="email"
               autoComplete="email"
-              hint="For your receipt and a shipping email for each piñata."
+              // the hint gives way to the error, not repeated under it
+              hint={emailTouched && emailBad ? undefined : "For your receipt and a shipping email for each piñata."}
               value={cart.email}
               disabled={busy}
               error={emailTouched && emailBad ? emailBad : undefined}
@@ -1187,6 +1229,8 @@ export default function SendCart(p: Props) {
               />
               <span>Email me Piñatagrams news and offers. (You can unsubscribe at any time.)</span>
             </label>
+              </>
+            )}
             {payError && (
               <div id="send-pay-error" tabIndex={-1}>
                 <Callout tone="error" role="alert">
@@ -1230,7 +1274,9 @@ export default function SendCart(p: Props) {
             <p className={s.note}>
               You pay on Stripe&apos;s secure payment page. Gift cards and Shop Pay can&apos;t be used on an order for
               several people — to use one, send to one person at a time. Sending 15 or more?{" "}
-              <a href={CORPORATE_URL}>See corporate orders.</a>
+              <a href={CORPORATE_URL} className={s.link}>
+                See corporate orders.
+              </a>
             </p>
           </div>
         </>
@@ -1288,7 +1334,10 @@ function PasteList({
       list = list.slice(1);
     }
     const copies = list.map((r) => duplicateGift(template, r.address));
-    onAdd([...next, ...copies], emptyTemplate ? template.id : copies[0].id);
+    // The rows marked "Will ship by USPS Priority" were shown before Add:
+    // adding them confirms it, for all of them at once (no pop-up per row).
+    const confirm = (g: MultiGift) => (priorityNote(g) ? confirmPriority(g) : g);
+    onAdd([...next.map((g) => (g.id === template.id && emptyTemplate ? confirm(g) : g)), ...copies.map(confirm)], emptyTemplate ? template.id : copies[0].id);
   };
 
   return (
@@ -1370,6 +1419,7 @@ function PasteList({
                             r.address,
                             checkedCarrier(r.address, template?.carrier ?? "fedex", template?.styleName ?? ""),
                             uspsOffered,
+                            { military: true },
                           ),
                         );
                     return (
@@ -1381,6 +1431,11 @@ function PasteList({
                               <br />
                               <span className={s.muted}>{addressLine(r.address)}</span>
                             </>
+                          )}
+                          {!r.problem && template && priorityNote({ address: r.address, carrier: template.carrier, styleName: template.styleName }) && (
+                            <div className={s.noticeSmall}>
+                              Will ship by USPS Priority ({fedexCannotDeliver({ ...r.address, state: r.address.province }) === "military" ? "military address" : "PO box"})
+                            </div>
                           )}
                           {errs.map((m) => (
                             <div key={m} className={s.problem}>
@@ -1404,6 +1459,12 @@ function PasteList({
                   `Only ${capacity} more ${capacity === 1 ? "person fits" : "people fit"} in this order (${max} piñatas at most), so ${leftOut} ${leftOut === 1 ? "person was" : "people were"} left out. `}
                 {unread > 0 && `The last ${unread} line${unread === 1 ? " was" : "s were"} not read — the list is too long. `}
                 Send the rest in another order.
+              </p>
+            )}
+            {taking.length > 0 && taking.some((r) => template && priorityNote({ address: r.address, carrier: template.carrier, styleName: template.styleName })) && (
+              <p className={s.noticeSmall}>
+                FedEx can&apos;t deliver to the addresses marked above, so those piñatas will ship by USPS Priority Mail
+                (not a guaranteed day). Adding them confirms that.
               </p>
             )}
             {taking.length > 0 && (

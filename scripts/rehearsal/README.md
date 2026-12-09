@@ -20,7 +20,7 @@ Made-up values only; every key below is a placeholder the stand-ins accept.
 3. `node scripts/rehearsal/stand-ins.mjs` (hub :4101, Paper :4102, control
    :4100, HTTPS :443). Settings: `NEXT_PUBLIC_HUB_URL=http://127.0.0.1:4101`,
    `PAPER_INTAKE_URL=http://127.0.0.1:4102`, `SHOPIFY_SHOP=rehearsal`, and
-   placeholder values for every other §13.3 row.
+   placeholder values for every other §13.3 row (including `MULTI_RECEIPT_REPLY_TO` and `MULTI_BUSINESS_ADDRESS`).
 4. `next build`, then `next start -p 3000` (the branch) and, for Smoke B, main's
    own build on `-p 3001` (a `git worktree` of `origin/main`).
 5. The smoke tests:
