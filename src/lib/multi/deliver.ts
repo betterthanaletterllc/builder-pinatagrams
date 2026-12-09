@@ -65,8 +65,10 @@ export function paperIntakeBody(cart: CartRow, gifts: GiftRow[]): PaperIntakeBod
       name: (cart.buyer_name || cart.buyer_email).slice(0, 120),
       email: cart.buyer_email,
       ...(cart.buyer_phone ? { phone: cart.buyer_phone } : {}),
-      // (round 2) only once Paper takes the field: see config paperSendsOptIn
-      ...(paperSendsOptIn() ? { marketingOptIn: cart.marketing_opt_in ?? null } : {}),
+      // (round 2) only once Paper takes the field: see config paperSendsOptIn.
+      // A boolean only; an order from before it was asked leaves it out
+      // (Paper's "did not say").
+      ...(paperSendsOptIn() && typeof cart.marketing_opt_in === "boolean" ? { marketingOptIn: cart.marketing_opt_in } : {}),
     },
     payment: {
       provider: "stripe",

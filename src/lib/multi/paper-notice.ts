@@ -399,7 +399,8 @@ export const REFUND_MAX_AGE_DAYS = 180;
  * nothing is cancelled at Paper from here.
  */
 async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResult> {
-  const refuse = (error: string): NoticeResult => ({ status: 422, outcome: "refund refused", body: { error } });
+  // (Paper shows this sentence to its staff; at most 300 characters)
+  const refuse = (error: string): NoticeResult => ({ status: 422, outcome: "refund refused", body: { error: error.slice(0, 300) } });
   if (!n.unitRef || !n.reference) return refuse("The request names no piñata.");
   const found = await db.query<GiftRow>(
     `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
@@ -416,12 +417,30 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
     body: { result, refundId, amountCents: cents },
   });
 
-  // The same request again (Paper retries until it hears): the same answer.
+  // The same request again (a person in Paper pressed "Ask again": the same
+  // bytes and eventId): the first answer's refund, never a second refund.
   const seen = await db.query<{ outcome: string }>(`select outcome from builder_multi_events where id = $1`, [id]);
   const before = /^refunded:([^:]+):(\d+)$/.exec(seen.rows[0]?.outcome ?? "");
-  if (before) return done("refunded", before[1], Number(before[2]));
-  if (gift.refund_status === "refunded" && gift.stripe_refund_id) {
+  if (before) return done("already_refunded", before[1], Number(before[2]));
+  // This very request was taken before and its refund didn't finish (Paper
+  // heard 503): carry the same refund on.
+  const ours = !!seen.rows[0];
+  if (ours && gift.refund_status === "refunded" && gift.stripe_refund_id) {
+    await db.query(`update builder_multi_events set outcome = $2 where id = $1`, [
+      id,
+      `refunded:${gift.stripe_refund_id}:${gift.refund_cents ?? gift.total_cents}`,
+    ]);
     return done("already_refunded", gift.stripe_refund_id, gift.refund_cents ?? gift.total_cents);
+  }
+  // A NEW request for a piñata refunded before (from Paper or the staff
+  // page): more than was paid, counting that refund.
+  if (gift.refund_status !== "none" && !ours) {
+    const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
+    return refuse(
+      gift.refund_status === "refunded"
+        ? `This piñata was already refunded in full (${usd(gift.refund_cents ?? gift.total_cents)}${gift.stripe_refund_id ? `, ${gift.stripe_refund_id}` : ""}).`
+        : "A refund of this piñata is already under way on the builder's staff page; finish it there.",
+    );
   }
 
   const cents = n.amountCents;

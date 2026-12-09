@@ -807,7 +807,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 384 of 384 in 31 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 385 of 385 in 31 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1733,8 +1733,9 @@ keys are set**, and with all of them off the builder does what it did before rou
 **Switch on (the group checkout is on).** `/send` shows, under the email: "Email me
 Piñatagrams news and offers. (You can unsubscribe at any time.)", **unticked**. The answer
 is saved on the order (`marketing_opt_in`). A change makes a new payment page, like any
-other change. It goes to Paper as `buyer.marketingOptIn` (`true`, `false`, or `null` for an
-order from before it was asked) **only once `PAPER_MARKETING_OPT_IN` = `on`**: Paper
+other change. It goes to Paper as `buyer.marketingOptIn` (`true` or `false`; left out for an
+order from before it was asked, which Paper reads as "did not say") **only once
+`PAPER_MARKETING_OPT_IN` = `on`**. Paper has confirmed its intake will take the field, but: Paper
 refuses any field it doesn't know, so sending it early would make Paper refuse every
 order. The builder's copy of Paper's rules accepts the field. Who then emails these buyers,
 and from which list, is Paper's and the hub's (contract A, `buyer.marketingOptIn`).
@@ -1797,19 +1798,23 @@ shipped notices). The builder then:
   and refund". The piñata is marked so the daily sweep doesn't cancel it either, and the
   staff page says "Refunded at Paper's request";
 - answers:
-  - `200 { "result": "refunded", "refundId", "amountCents" }`, the same answer again for the
-    same `eventId`;
-  - `200 { "result": "already_refunded", … }` for a piñata refunded before;
-  - `422 { "error" }`: no such piñata, more than was paid, **part of a piñata** (whole
-    piñatas only for now, owner decision D11), a payment the bank disputes, or one more
-    than 180 days old;
+  - `200 { "result": "refunded", "refundId", "amountCents" }`;
+  - `200 { "result": "already_refunded", … }`, with the first answer's refund id and amount,
+    when Paper sends the same `eventId` again (its "Ask again" button resends the same bytes).
+    A repeated `eventId` never refunds twice;
+  - `422 { "error" }` (one sentence of at most 300 characters, shown to Paper's staff): no
+    such piñata; more than was paid, **counting an earlier refund** (from Paper or the
+    builder's staff page); **part of a piñata** (whole piñatas only for now, owner decision
+    D11); a payment the bank disputes; or one more than 180 days old;
   - `503 { "error" }`: it couldn't finish just now (someone else is refunding it, Stripe
     didn't answer), so ask again.
 
   If the money went back but a later step (the tax record) stopped, Paper hears `refunded`,
   and the staff page shows the rest to finish.
 
-Paper's session has these exact answers; its final body may still adjust the field names.
+This follows Paper's final contract (paper-next `docs/channel-refunds.md`, commit
+`3505cef`). Paper also sends `cancelsUnit`, which the builder ignores: Paper cancels the
+piñata itself after the answer.
 
 ### 14.5 Owner decisions from round 2
 

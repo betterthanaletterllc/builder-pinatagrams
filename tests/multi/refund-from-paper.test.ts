@@ -98,15 +98,26 @@ describe("a refund started in Paper", () => {
     expect(f.paper.cancelCalls).toEqual([]);
   });
 
-  it("the same request again gets the same answer and no second refund; a new request for it: already_refunded", async () => {
+  it("the same request again (Ask again: same eventId) gets the first refund back and no second refund; a NEW request for it is refused", async () => {
     const cart = await paidCart();
-    const first = await handlePaperNotice(db, request());
-    expect(await handlePaperNotice(db, request())).toEqual(first);
+    await handlePaperNotice(db, request());
     const [a] = await giftsOf(db, cart.id);
-    expect(await handlePaperNotice(db, request({ eventId: "refund-evt-2" }))).toMatchObject({
+    expect(await handlePaperNotice(db, request())).toMatchObject({
       status: 200,
       body: { result: "already_refunded", refundId: a.stripe_refund_id, amountCents: 4871 },
     });
+    const again = await handlePaperNotice(db, request({ eventId: "refund-evt-2" }));
+    expect(again).toMatchObject({ status: 422 });
+    expect((again.body as { error: string }).error).toMatch(/^This piñata was already refunded in full \(\$48\.71/);
+    expect(f.stripe.refunds).toHaveLength(1);
+  });
+
+  it("a piñata already refunded from the builder's staff page: Paper's request is refused, nothing refunded twice", async () => {
+    const cart = await paidCart();
+    const { refundGift } = await import("@/lib/multi/refund");
+    const [a] = await giftsOf(db, cart.id);
+    expect((await refundGift(db, a.id, { actor: "Staff", reason: "Asked by phone" })).ok).toBe(true);
+    expect((await handlePaperNotice(db, request())).status).toBe(422);
     expect(f.stripe.refunds).toHaveLength(1);
   });
 

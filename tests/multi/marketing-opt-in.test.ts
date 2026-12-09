@@ -93,12 +93,12 @@ describe("the marketing opt-in", () => {
     expect(intakeProblem(body, { fedexNeedsPhone: false })).toBeNull();
   });
 
-  it("an order from before the opt-in was asked goes with null (Paper's 'did not say')", async () => {
+  it("an order from before the opt-in was asked leaves the field out (Paper's 'did not say')", async () => {
     vi.stubEnv("PAPER_MARKETING_OPT_IN", "on");
     const r = await start();
     if (!r.ok) throw new Error(r.error);
     await db.query(`update builder_multi_carts set marketing_opt_in = null where token = $1`, [r.token]);
-    expect((await payAndSend(r.token)).buyer).toMatchObject({ marketingOptIn: null });
+    expect((await payAndSend(r.token)).buyer).not.toHaveProperty("marketingOptIn");
   });
 
   it("Paper's rule as the builder checks it: true, false or null only", async () => {
