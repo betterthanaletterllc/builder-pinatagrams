@@ -26,6 +26,13 @@ email asked before the Shopify checkout too, server-side purchase conversions (M
 Google Ads) for group orders, and refunds started from Paper. All off until switched on;
 set-up in 13.7.
 
+**Phase 3 (2026-12-09), section 15:** a share of single-piñata carts can pay on Stripe
+instead of Shopify (`SINGLE_STRIPE_SHARE`, sticky per visitor, a kill switch on the staff
+page, a comparison of the two paths there); Stripe's page can save the card for changes the
+buyer asks for (`SAVE_CARD_FOR_CHANGES`); and Paper can ask the builder to charge that card
+(`PAPER_CHARGES`). All off. Section 13 was rehearsed end to end against stand-ins in this
+container (15.5); the steps for phase 3 are in 15.4.
+
 **To turn it on: section 13, the turn-on runbook**, one action per step, with the owner
 decisions still needed at its top.
 
@@ -1394,6 +1401,9 @@ document lands, check it against `handleCarrierChanged` in `src/lib/multi/paper-
 | The switch and settings | `src/lib/multi/config.ts` |
 | Database | `migrations/0001_multi_address.sql`, `scripts/migrate.mjs` |
 | Tests | `tests/multi/`, fakes in `tests/helpers/multi.ts` |
+| Phase 3: the share and its routing | `src/lib/multi/single-share.ts`, `single-checkout.ts`, `single-compare.ts`, `src/app/api/multi/single-back` |
+| Phase 3: the saved card and Paper's charges | `src/lib/multi/saved-card.ts`, `charge.ts` |
+| The runbook rehearsal | `scripts/rehearsal/` (its README says how) |
 
 ## 13. Turn-on runbook
 
@@ -1856,3 +1866,236 @@ Checked and found fine by the reviewer:
 - **Where the data goes:** the IP and browser go only to Meta, and only while its switch is on.
 - **Existing carts:** the opt-in leaves old carts resumable.
 - **The email switch off:** the journey is unchanged.
+
+## 15. Phase 3 (2026-12-09): single piñatas on Stripe, gradually
+
+The roadmap step the owner approved: "move single piñatas to Stripe gradually". Built
+switched off. Three features, each with its own switch, and a rehearsal of the runbook.
+
+### 15.1 What was built
+
+**A share of single-piñata carts pays on Stripe** (`SINGLE_STRIPE_SHARE`). When a buyer
+presses Checkout on a cart of exactly one piñata, a share of visitors goes through the group
+order's Stripe path as an order of one, instead of Shopify's checkout: Stripe's payment page,
+Paper's intake (`builder-multi` channel, `MA-` reference, one unit), the builder's receipt,
+shipped and refund emails, discount codes (3.4 rules), refunds from the staff page and from
+Paper, and the server-side conversions (14.3) when those are on.
+
+- **Who goes:** each visitor draws a number from 0 to 9999 once, kept in a cookie
+  (`pg_pay_draw`, 180 days). The visitor is on Stripe while the number is below the share
+  (5% = below 500). So the assignment is sticky, and raising the share from 5% to 10% keeps
+  everyone already on Stripe there and adds the next 5%.
+- **Recorded:** on the cart (`kind = 'single'`, `pay_draw`), in analytics (`pay_path` on
+  the browser's `checkout_succeeded` event and on the paid event; Shopify orders carry the
+  order attributes `_payPath`, `_payAssigned`, `_payCheckout`, which the existing
+  `orders/paid` → PostHog relay passes on as `pay_path`/`pay_assigned`), and one row per
+  single-piñata checkout in a new table, `builder_pay_checkouts`, for the comparison (15.3).
+- **Kill switch:** the staff page's **Send every single piñata to Shopify now** button
+  (`https://builder.pinatagrams.com/staff/multi`) works from the next checkout, with no
+  redeploy. `SINGLE_STRIPE_KILL=on` does the same with a redeploy. Either way the checkout
+  is then exactly today's: no cookie, no attribute, no database read. If the database can't
+  be read, everyone goes to Shopify.
+- **What goes to Shopify instead**, whatever the draw says (recorded with the reason):
+  a cart of more than one piñata or more than one of a piñata (not part of the test at all);
+  a buyer who backed out of Stripe's page in the last day (Stripe's page says: "Paying with a
+  gift card, Shop Pay or PayPal? Use the back arrow at the top of this page: your cart is
+  kept, and your next checkout opens our usual payment page."); a discount code with no email
+  yet ("once per customer" needs the email before payment); a code the Stripe path doesn't
+  take (Shopify may: automatic discounts, restricted codes, 4.4); FedEx to a PO box or
+  military address (the Stripe path would switch it to USPS Priority, which needs the
+  buyer's OK in a pop-up the one-piñata page doesn't have); Paper's catalog or dry run, the
+  sales-tax look-up or the design file not answering; replacing an unpaid Shopify checkout;
+  an emailed-invoice request; any error on the Stripe path.
+- **Shopify gift cards** can't be detected before payment (they are typed on Shopify's
+  page). The back arrow is the way out, as above.
+- **The buyer's email:** the one-piñata page doesn't ask for one (unless
+  `ASK_EMAIL_BEFORE_CHECKOUT` is on, 14.2), so Stripe's page asks, and the builder takes it
+  from the payment. A payment that somehow arrives with no email is held for a person.
+- **The page's pending order** (the "waiting for payment" banner) works as for a Shopify
+  draft: its id is `stripe:<the cart's private token>`, and `/api/order-status` answers
+  open / paid / gone for it. Changing the order closes the earlier Stripe page first.
+
+**The card saved for later changes** (`SAVE_CARD_FOR_CHANGES`). Stripe's page saves the card
+for off-session use (a Stripe customer, `setup_future_usage = off_session`) and shows, under
+the Pay button: "We may charge this card for changes you ask us to make to this order."
+Stripe's own sentence about reusing the card stays too. Applies to every cart paid on
+Stripe (group and single); decided when the buyer presses Pay, so flipping the switch never
+changes a page already open. The staff order page says "Card saved for changes".
+
+**Charges Paper asks for** (`PAPER_CHARGES`): the mirror of the refund receiver (14.4).
+Paper sends `unit.charge_requested` (signed like its other notices, to the same address,
+`/api/webhooks/paper`). Built to the refund contract's shape; Paper's final body had not
+arrived when this was written (15.7). The builder:
+
+1. refuses (422, one sentence ≤300 characters for Paper's staff): switched off, no such paid
+   piñata, an amount that isn't a whole number of cents above zero, more than $500, a
+   refunded piñata, a disputed payment, an eventId already used for another piñata or amount;
+2. otherwise charges the saved card off-session for the amount (one Stripe key per request,
+   so it can't charge twice) and answers `charged` with the PaymentIntent id; the buyer gets
+   a receipt ("Receipt for a change to your Piñatagrams order …");
+3. with no saved card, a decline, or a bank that wants the buyer: makes a Stripe payment page
+   for the amount (open 23 hours), emails it to the buyer ("Payment needed for a change …"),
+   and answers `needs_customer_action` with the page's address. When it is paid, Stripe's
+   webhook marks it charged and a receipt goes;
+4. the same eventId again: the same answer (`already_charged` once charged), never a second
+   charge;
+5. Stripe not answering: 503 ("not known yet, ask again"); the retry uses the same Stripe key.
+   A charge whose outcome is still unknown after 23 hours (Stripe forgets keys after 24)
+   stops for a person, with a staff alert.
+
+The staff order page lists every change charged, with its status.
+
+### 15.2 The switches
+
+| Setting | Default | What it does | Rollback |
+|---|---|---|---|
+| `SINGLE_STRIPE_SHARE` | unset (off) | Percent of visitors (0–100, two decimals) whose single piñatas pay on Stripe. Needs every group-order setting of 13.3; `MULTI_ADDRESS_CHECKOUT` itself may stay off. | Staff page button (at once), or remove and redeploy |
+| `SINGLE_STRIPE_KILL` | unset | `on` = everyone back to Shopify | remove and redeploy |
+| `SAVE_CARD_FOR_CHANGES` | unset (off) | Stripe's page saves the card, with the consent line | remove and redeploy (new carts only) |
+| `PAPER_CHARGES` | unset (off) | Paper's `unit.charge_requested` charges the saved card | remove and redeploy (Paper then hears 422) |
+
+Database: the same file, `migrations/0001_multi_address.sql`, now also adds two cart columns
+for the share, three for the saved card, and the tables `builder_pay_checkouts`,
+`builder_settings` and `builder_multi_charges`. Run it again on each database (13.4); it is
+safe to repeat and keeps every existing order (rehearsed, 15.5).
+
+### 15.3 The comparison report
+
+On the staff page (`https://builder.pinatagrams.com/staff/multi`), section **Single piñatas on
+Stripe**, the last 30 days:
+
+| Row | Checkouts | Paid | Conversion | Average order | Refunded | Needs a person |
+|---|---|---|---|---|---|---|
+| Drawn for Stripe | every single-piñata checkout by a visitor drawn for Stripe, wherever it went | | paid ÷ checkouts | paid total ÷ paid, tax and delivery included | Stripe carts only | Stripe carts only |
+| Drawn for Shopify | the same for the rest | | | | not known here | not known here |
+| Paid on Stripe's page | what Stripe's path did with the carts it got | | | | | |
+| Paid on Shopify's page | what Shopify's did | | | | | |
+
+Under it: how many carts drawn for Stripe went to Shopify, and why.
+
+How to read it:
+- **"Drawn for …" is the fair test.** A cart that fell back to Shopify stays on the Stripe
+  side, so the Stripe side isn't flattered by sending its hard cases away. "Paid on …" says
+  how each page did with what it got.
+- **Checkouts, not buyers.** A buyer who presses Checkout twice counts twice (on both sides
+  alike). A buyer who backs out of Stripe's page and pays on Shopify counts as one unpaid
+  and one paid checkout on the Stripe side.
+- **Shopify-paid** comes from Shopify's `orders/paid` webhook (which the builder already
+  receives). **Shopify refunds and problems are not in this table**: in Shopify admin, filter
+  orders by the additional detail `_payPath: shopify`.
+- **Analytics:** PostHog's `order_paid` events carry `pay_path` (and `pay_assigned` for
+  Shopify), so the same split can be charted there with the site's other funnels.
+- **Size:** with a 5% share and about N single-piñata checkouts a week, the Stripe side gets
+  about N/20. A conversion difference of a few points needs a few hundred checkouts on each
+  side to be told from noise. Raise the share before reading much into small numbers.
+
+### 15.4 Turn-on steps
+
+Do these after 13.5 (the group-order set-up and migration). Settings are in the builder
+project's settings
+(`https://vercel.com/better-than-a-letter/<project>/settings/environment-variables`),
+followed by a redeploy.
+
+- P1. Run the migration again on the `preview` branch, then the main branch (13.4).
+- P2. Owner decisions D15–D22 (15.6).
+- P3. Recommended first: switch on the server-side conversions (14.3, R4–R12). Shopify's
+  checkout fires the ad platforms' purchase events and Stripe's page doesn't; without them,
+  the ad platforms undercount the Stripe side and the test looks worse than it is.
+- P4. Recommended: `ASK_EMAIL_BEFORE_CHECKOUT` = `on` (14.2, D13), so carts with a code
+  aren't sent to Shopify for lack of an email.
+- P5. **Preview, Stripe test mode:** set `SINGLE_STRIPE_SHARE` = `100`,
+  `SAVE_CARD_FOR_CHANGES` = `on`, `PAPER_CHARGES` = `on` on Preview, redeploy, and run smoke
+  test D below.
+- P6. In Paper, switch on its charge button for the `builder-multi` channel (Paper's own
+  setting, once Paper ships it).
+- P7. **Production:** set `SAVE_CARD_FOR_CHANGES` = `on` and `PAPER_CHARGES` = `on` (D17),
+  then `SINGLE_STRIPE_SHARE` = the starting share (D15), and redeploy. The staff page must
+  say "On: 5% of visitors …".
+- P8. Check the staff page's comparison daily for the first week. Raise the share in steps
+  (D15), each a redeploy.
+
+**Smoke test D (preview, Stripe test mode, after P5)**
+
+1. In a fresh browser window, design one piñata to the last step and press Checkout. Stripe's
+   page must open (not Shopify's), with the gift-card sentence above the button and the
+   consent sentence under it.
+2. Pay with `4242 4242 4242 4242`. The confirmation page and the receipt arrive; the staff
+   page lists the order with "single piñata (share setting)" and "Card saved for changes";
+   Paper shows an `MT-` order with one piñata.
+3. In Paper, ask to charge $1 for a change on it. Paper must show **charged**; Stripe (test)
+   shows a $1 payment; the buyer gets "Receipt for a change …". Ask again: **already
+   charged**, and no second payment in Stripe.
+4. Design another piñata, press Checkout, and on Stripe's page use the back arrow. You land on
+   the cart; press Checkout again: Shopify's page must open. (Delete that Shopify draft in
+   Shopify admin, or leave it to expire.)
+5. On the staff page press **Send every single piñata to Shopify now**; Checkout must open
+   Shopify's page. Press **Let the share setting work again**.
+6. For the payment-page path, place an order with Stripe's test card that always needs the
+   buyer, `4000 0027 6000 3184`, then ask Paper to charge it: Paper must show **needs the
+   customer**, and the buyer gets "Payment needed for a change …" with a link.
+
+**Rollback, in order of strength**
+
+- The staff page button: every single piñata goes to Shopify from the next checkout; orders
+  already paid on Stripe are still finished, shipped, refunded and charged as usual.
+- Remove `SINGLE_STRIPE_SHARE` and redeploy: the same, permanently.
+- Remove `PAPER_CHARGES`: Paper's charge requests are refused (422) with a sentence its staff
+  see; nothing is charged.
+- Remove `SAVE_CARD_FOR_CHANGES`: new carts don't save the card. Cards already saved stay in
+  Stripe (detach them there if the decision is to stop entirely).
+
+### 15.5 What the rehearsal ran (section 13 against stand-ins)
+
+Everything below ran in this container against stand-ins (`scripts/rehearsal/`, with its
+README): a local Postgres 16, the migration pasted as written, the production build, and
+stand-ins for the hub, Paper (intake, dry run, status, cancel, signed notices), Stripe (API,
+a hosted payment page, signed webhooks), Resend, Shopify and the CDN. The four service names
+were pointed at this machine, so nothing could reach a live service; the browser blocked
+every other address (none was asked for).
+
+| Runbook step | How | Result |
+|---|---|---|
+| 13.4 migration, paste-ready | the whole file sent as one block (like Neon's SQL editor), twice, on a new database | ran clean both times |
+| 13.4 on an existing database | the round-2 file first, an order in it, then today's file | ran clean; the order kept, new columns filled with their defaults |
+| 13.4 `npm run db:migrate` | on both | "schema check … ok" |
+| Production build | `next build` with production settings | passes |
+| Smoke test B (switch off) | `/send` and the new back address: 404. Seven one-person carts (FedEx, USPS, a code with an email, an add-on, two piñatas, two of one, a PO box) posted to **main's** build and to this branch's | Shopify received **byte-for-byte the same** draft orders, the same answers, no cookies |
+| Smoke test A (switch on) | in a browser: two piñatas, one to a PO box; the Priority pop-up; a code; Stripe's page; the confirmation page; the receipt; the staff page; Paper's order; both refunded from the staff page | every check passed: Priority pop-up names the person, the code shows its saving, the receipt has the Priority line, Paper got one FedEx and one USPS Priority unit, both refunds went through Stripe and cancelled both units at Paper |
+| Smoke test D (phase 3) | `smoke-single.mjs`: share 100%, the saved card, a charge, a declined charge paid through the link, the back arrow, Shopify's orders/paid, the comparison, the kill switch | every check passed |
+
+**Found by the rehearsal and fixed:**
+- The share's cookies were marked Secure even in `next dev` over plain http, so locally the
+  draw was dropped and drawn again at every checkout. Now Secure in production builds only
+  (like the staff cookie). In production (https) nothing changes.
+- The new "back from Stripe" address answered any request with a redirect. Now it is the
+  site's 404 unless it names a real single cart, so nothing new shows with the feature off.
+- The staff page's refund message said "Refunded 44.92" without the dollar sign.
+
+**Seen, not a bug:** a test database reset to 1001 while the Paper stand-in still held
+`MT-1001`: the dry run refused the reused reference and nothing was charged. That is the
+protection 13.3's `MULTI_REF_PREFIX` warning relies on.
+
+**What the rehearsal can't show:** real Stripe (its hosted page, Stripe Tax, off-session
+rules and 3-D Secure), real Paper, real Shopify, Resend's delivery, and Vercel itself. Smoke
+tests A, C and D on a preview with Stripe test mode remain necessary.
+
+### 15.6 Owner decisions for phase 3
+
+| # | Question | Recommendation | As built |
+|---|---|---|---|
+| D15 | The starting share, and the steps up. | **5%** for two weeks, then 10%, 25%, 50%, each after a week whose comparison shows no new problem (refunds, "needs a person", fall-back reasons). | Off until set |
+| D16 | Single piñatas lose what 4 lists (Shop Pay, Shopify gift cards except by backing out, Shopify's abandoned-checkout and order emails, automatic discounts, Shopify's order page). Acceptable for the share in the test? | **Yes for the test**; the comparison will show whether it costs sales. | As described |
+| D17 | Save every Stripe buyer's card for later changes, with the consent line as written? | **Yes, together with `PAPER_CHARGES`**, after a lawyer reads the consent sentence and the refund/terms pages mention it. Saving a card nobody can charge serves no one. | Off until set; one sentence, under the Pay button |
+| D18 | The most Paper may charge in one request. | **$150** (a new date or a reprint costs less; anything bigger is a conversation). | **$500** (`MAX_CHARGE_CENTS` in `src/lib/multi/charge.ts`) |
+| D19 | Sales tax on a change Paper charges. | **Paper sends the amount including tax**, worked out by Paper (it knows what the change is); later, the builder could ask Stripe Tax. | Charged as sent; **no Stripe Tax record is made** for the change |
+| D20 | A buyer who backs out of Stripe's page: Shopify's page next time (for a day). | **Keep**: it is the only way to a gift card or Shop Pay, and it is counted on the Stripe side of the comparison. | As described |
+| D21 | Carts with a discount code and no email go to Shopify. | **Keep**, and switch on `ASK_EMAIL_BEFORE_CHECKOUT` (P4) so few carts are affected. | As described |
+| D22 | Refunds of a change charge. | **Staff refund it in Stripe by hand** for now (the PaymentIntent id is on the staff page); the refund receiver refunds piñatas, not changes. | Not built |
+
+### 15.7 Paper's charge contract
+
+The Paper session was asked for `unit.charge_requested`'s final body and told the answers
+above (`result`, as in contract C). Until it arrives the builder reads: `event`, `eventId`,
+`reference`, `unitRef`, `amountCents`, `reason`, `requestedBy` (and accepts
+`paperOrderNumber`, `paperUnitNumber`, `requestedAt`). Paper hears nothing when a payment
+page is paid later; its "Ask again" (same eventId) then answers `already_charged`.
