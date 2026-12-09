@@ -66,7 +66,7 @@ describe("(unwired Shopify route) refunding one piñata", () => {
   it("cancels its order, refunds exactly its total through Stripe, records it in Shopify, reverses its tax, tells the buyer", async () => {
     const { cart, gifts } = await paidCart();
     const r = await refundGift(db, gifts[0].id, who);
-    expect(r).toEqual({ ok: true, done: true, message: "Refunded 48.71 for MA-1001-1." });
+    expect(r).toEqual({ ok: true, done: true, message: "Refunded $48.71 for MA-1001-1." });
 
     expect(f.stripe.refunds).toHaveLength(1);
     expect(f.stripe.refunds[0]).toMatchObject({ amount: 4871, metadata: { cart_ref: "MA-1001", gift_ref: "MA-1001-1", by: "Kelsey" } });

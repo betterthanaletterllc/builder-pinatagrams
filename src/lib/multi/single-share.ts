@@ -89,8 +89,10 @@ export function parseDraw(v: string | null): number | null {
   return Number(v);
 }
 
+// Secure in a production build (https), as the staff cookie: `next dev`
+// over plain http would otherwise drop it and draw again on every checkout.
 const cookie = (name: string, value: string, maxAge: number) =>
-  `${name}=${value}; Path=/; Max-Age=${maxAge}; SameSite=Lax; HttpOnly; Secure`;
+  `${name}=${value}; Path=/; Max-Age=${maxAge}; SameSite=Lax; HttpOnly${process.env.NODE_ENV === "production" ? "; Secure" : ""}`;
 
 export const backCookie = () => cookie(BACK_COOKIE, "1", BACK_MAX_AGE);
 export const clearBackCookie = () => cookie(BACK_COOKIE, "", 0);

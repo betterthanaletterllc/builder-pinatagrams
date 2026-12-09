@@ -49,6 +49,8 @@ beforeEach(async () => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   f = await install();
   for (const [k, v] of Object.entries(ALL)) vi.stubEnv(k, v);
+  // as deployed (cookies are Secure in a production build)
+  vi.stubEnv("NODE_ENV", "production");
   (await import("@/lib/multi/db")).setDbForTests(db);
 });
 afterEach(() => {
@@ -99,6 +101,11 @@ describe("the share setting", () => {
     // a tampered cookie is drawn again
     expect(assign(`${DRAW_COOKIE}=99999`, 500).setCookies).toHaveLength(1);
     expect(assign(`x=1; ${BACK_COOKIE}=1; ${DRAW_COOKIE}=3`, 500)).toMatchObject({ cameBack: true, draw: 3 });
+  });
+
+  it("the cookie is Secure in a production build only (next dev over http would drop it)", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    expect(assign(null, 500).setCookies[0]).toMatch(/HttpOnly$/);
   });
 
   it("sends to Shopify what the Stripe path can't do", () => {

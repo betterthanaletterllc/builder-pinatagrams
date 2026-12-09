@@ -65,7 +65,7 @@ const who = { actor: "Kelsey", reason: "arrived crushed" };
 describe("refunding one piñata", () => {
   it("cancels it at Paper, refunds exactly its total through Stripe, reverses its tax, tells the buyer — and touches nothing else", async () => {
     const { cart, gifts } = await paidCart();
-    expect(await refundGift(db, gifts[0].id, who)).toEqual({ ok: true, done: true, message: "Refunded 48.71 for MA-1001-1." });
+    expect(await refundGift(db, gifts[0].id, who)).toEqual({ ok: true, done: true, message: "Refunded $48.71 for MA-1001-1." });
 
     expect(f.paper.cancelCalls).toEqual(["MA-1001-1"]);
     expect(f.paper.unit("MA-1001", "MA-1001-1").status).toBe("cancelled");

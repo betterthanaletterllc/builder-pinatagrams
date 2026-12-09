@@ -383,7 +383,7 @@ async function refundGiftInner(
   return {
     ok: true,
     done: true,
-    message: `Refunded ${(cents / 100).toFixed(2)} for ${gift.ref}.${
+    message: `Refunded $${(cents / 100).toFixed(2)} for ${gift.ref}.${
       stillShips ? " Paper had already labelled or shipped it, so it will still arrive." : ""
     }`,
   };
