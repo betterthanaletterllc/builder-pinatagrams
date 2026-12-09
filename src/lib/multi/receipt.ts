@@ -139,8 +139,9 @@ export function shippedEmail(
 export function carrierChangedEmail(cart: CartRow, gift: GiftRow): ReceiptEmail {
   const a = { name: oneLine(gift.recipient.name), city: oneLine(gift.recipient.city), province: gift.recipient.province };
   const notice = gift.summary.notice ?? "";
-  const subject = `Your piñata for ${a.name} will ship by USPS Priority Mail`;
-  const line = `The piñata for ${a.name} in ${a.city}, ${a.province} will ship by USPS Priority Mail instead of FedEx.`;
+  const by = gift.summary.carrierLabel ?? "USPS";
+  const subject = `Your piñata for ${a.name} will ship by ${by}`;
+  const line = `The piñata for ${a.name} in ${a.city}, ${a.province} will ship by ${by} instead of FedEx.`;
   return {
     subject,
     text: [line, notice, "", `Order reference: ${cart.ref} (${gift.ref})`].join("\n"),

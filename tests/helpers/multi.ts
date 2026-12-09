@@ -440,7 +440,7 @@ export class FakePaper implements PaperPort {
   dryRunMode: "ok" | "down" | "refuse" = "ok";
   /** Units Paper itself moves to USPS Priority as it takes the order (its
    *  "FedEx to a PO box goes USPS Priority" switch), with the reason given. */
-  switchOnIntake: Record<string, { reason: string; reasonText: string }> = {};
+  switchOnIntake: Record<string, { reason: string; reasonText: string; service?: string }> = {};
   dryRunCalls: PaperIntakeBody[] = [];
   private n = 0;
 
@@ -502,7 +502,7 @@ export class FakePaper implements PaperPort {
         unitRef: u.unitRef,
         paperUnitId: u.paperUnitId,
         shipDay: u.shipDay,
-        ...(this.switchOnIntake[u.unitRef] ? { carrierChanged: this.switchOnIntake[u.unitRef] } : {}),
+        ...(this.switchOnIntake[u.unitRef] ? { carrierChanged: { service: "USPS Priority Mail", ...this.switchOnIntake[u.unitRef] } } : {}),
       })),
     });
     // "The same Idempotency-Key with the same body always gets the same

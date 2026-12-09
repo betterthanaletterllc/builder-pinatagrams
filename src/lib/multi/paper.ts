@@ -39,7 +39,7 @@ export type PaperIntakeResult =
         unitRef: string;
         paperUnitId: string;
         shipDay: string | null;
-        carrierChanged?: { reason: string; reasonText: string };
+        carrierChanged?: { reason: string; reasonText: string; service: string };
       }[];
     }
   /** refused = Paper read it and said no (a 4xx): trying the same thing
@@ -141,7 +141,7 @@ async function errorOf(res: Response): Promise<string> {
 
 /** Paper's `carrierChanged` on a unit: { fromCarrier, toCarrier, service,
  *  reason, reasonText } — read only when it moved the piñata to USPS. */
-function changedToUsps(v: unknown): { reason: string; reasonText: string } | null {
+function changedToUsps(v: unknown): { reason: string; reasonText: string; service: string } | null {
   if (!v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   const to = String(o.toCarrier ?? o.carrier ?? "").toLowerCase();
@@ -149,6 +149,7 @@ function changedToUsps(v: unknown): { reason: string; reasonText: string } | nul
   return {
     reason: typeof o.reason === "string" ? o.reason.slice(0, 40) : "",
     reasonText: typeof o.reasonText === "string" ? o.reasonText.slice(0, 300) : "",
+    service: typeof o.service === "string" ? o.service.slice(0, 80) : "",
   };
 }
 
@@ -306,6 +307,9 @@ export type PaperNotice = {
    *  or another code — and Paper's one sentence about it. */
   reason?: string;
   reasonText?: string;
+  /** unit.carrier_changed: the service it ships by now ("USPS Priority
+   *  Mail", "USPS First Class Mail", "FedEx 2Day"). */
+  service?: string;
   /** unit.refund_requested (round 2, contract C) */
   amountCents?: number | null;
   includesShipping?: boolean | null;
@@ -345,6 +349,7 @@ export function verifyPaperNotice(rawBody: string, header: string | null, secret
     shippedAt: text("shippedAt"),
     reason: text("reason"),
     reasonText: text("reasonText"),
+    service: text("service"),
     amountCents: Number.isInteger(j.amountCents) ? (j.amountCents as number) : null,
     includesShipping: typeof j.includesShipping === "boolean" ? j.includesShipping : null,
     requestedBy: text("requestedBy"),

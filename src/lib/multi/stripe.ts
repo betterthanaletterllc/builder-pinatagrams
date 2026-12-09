@@ -248,6 +248,10 @@ export function chargeParams(input: ChargeInput): Params {
     // the buyer isn't here: Stripe says at once if the bank wants them
     off_session: true,
     confirm: true,
+    // a saved card, nothing that would send the buyer somewhere (without
+    // this Stripe wants a return address for a confirm like this one)
+    allowed_payment_method_types: ["card"],
+    automatic_payment_methods: { enabled: true, allow_redirects: "never" },
     description: input.description,
     metadata: input.meta,
   };
@@ -262,6 +266,7 @@ export function chargeSessionParams(input: ChargeSessionInput): Params {
     cancel_url: input.cancelUrl,
     expires_at: input.expiresAt,
     allow_promotion_codes: false,
+    allowed_payment_method_types: ["card"],
     line_items: [
       {
         quantity: 1,
@@ -324,6 +329,11 @@ export function sessionParams(input: SessionInput): Params {
     // quantities, no automatic tax (tax is its own line, worked out per
     // delivery address before this page opens).
     allow_promotion_codes: false,
+    // Cards only (Apple Pay and Google Pay are cards): a bank payment that
+    // settles days later would outlive a discount code's hold, and the
+    // account's other payment methods (the Portal's ACH and bank transfer)
+    // stay as they are — no account-wide change.
+    allowed_payment_method_types: ["card"],
     line_items: input.items.map((it) => ({
       quantity: 1,
       price_data: {

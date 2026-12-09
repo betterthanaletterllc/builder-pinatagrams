@@ -3,7 +3,7 @@ import { handleChargeRequested } from "./charge";
 import { alertStaff, staffUrl } from "./alert";
 import { KEY_MEMORY_MS } from "./settle";
 import type { Db } from "./db";
-import { PRIORITY_LABEL, priorityNotice } from "./carrier-label";
+import { PRIORITY_LABEL, serviceLabel, switchNotice } from "./carrier-label";
 import { paper, type PaperNotice, type PaperUnitStatus } from "./paper";
 import { fedexCannotDeliver } from "./paper-contract";
 import { carrierChangedEmail, mail, shippedEmail } from "./receipt";
@@ -185,7 +185,7 @@ export async function noteCarrierChange(
   cart: CartRow,
   gift: GiftRow,
   /** Paper's reason, from its notice: "po_box", "military" or another code. */
-  paperSaid: { reason?: string; reasonText?: string } = {},
+  paperSaid: { reason?: string; reasonText?: string; service?: string } = {},
 ): Promise<boolean> {
   let row = gift;
   if (gift.carrier === "fedex") {
@@ -194,8 +194,10 @@ export async function noteCarrierChange(
     // else Paper's own sentence (shown only for a reason code it has no words for).
     const known = paperSaid.reason === "po_box" || paperSaid.reason === "military" ? paperSaid.reason : null;
     const why = known ?? (paperSaid.reason ? "other" : (fedexCannotDeliver({ ...a, state: a.province }) ?? "other"));
-    // What the buyer sees from now on: Priority, not "FedEx delivery".
-    const rows = (gift.summary.rows ?? []).map((x) => (x.label === "FedEx delivery" ? { ...x, label: PRIORITY_LABEL } : x));
+    // What the buyer sees from now on: the service Paper named (plain
+    // "USPS" when it named none), not "FedEx delivery".
+    const label = serviceLabel(paperSaid.service);
+    const rows = (gift.summary.rows ?? []).map((x) => (x.label === "FedEx delivery" ? { ...x, label } : x));
     const guaranteeCents = rows.find((x) => x.label === "Guaranteed delivery date")?.cents ?? 0;
     const switched = await db.query<GiftRow>(
       `update builder_multi_gifts
@@ -203,7 +205,7 @@ export async function noteCarrierChange(
               summary = summary || $3::jsonb
         where id = $1 and carrier = 'fedex'
         returning *`,
-      [gift.id, nowIso(), JSON.stringify({ carrierLabel: PRIORITY_LABEL, notice: priorityNotice(why, why === "other" ? (paperSaid.reasonText ?? "") : ""), rows })],
+      [gift.id, nowIso(), JSON.stringify({ carrierLabel: label, notice: switchNotice(why, why === "other" ? (paperSaid.reasonText ?? "") : "", label), rows })],
     );
     if (switched.rows[0]) {
       row = switched.rows[0];
@@ -215,7 +217,7 @@ export async function noteCarrierChange(
       // the refund of that fee (the builder refunds whole piñatas only).
       if (guaranteeCents > 0) {
         await alertStaff(`ma-carrier-guarantee-${gift.id}`, `Group order ${cart.ref}: refund a guaranteed-date fee`, [
-          `Paper moved piñata ${gift.ref} from FedEx to USPS Priority (FedEx can't reach its address). The buyer paid $${(guaranteeCents / 100).toFixed(2)} for a guaranteed date, which Priority can't keep.`,
+          `Paper moved piñata ${gift.ref} from FedEx to ${label}. The buyer paid $${(guaranteeCents / 100).toFixed(2)} for a guaranteed date, which USPS can't keep.`,
           `Refund that amount in Stripe: ${staffUrl(cart.host, cart.id)}`,
         ]);
       }
@@ -246,7 +248,7 @@ export async function noteCarrierChange(
   );
   if (held.rows[0]) {
     await alertStaff(`ma-carrier-mail-${row.id}`, `Group order ${cart.ref}: Priority email may not have gone`, [
-      `Paper moved piñata ${row.ref} from FedEx to USPS Priority, and the builder couldn't tell whether the email telling the buyer went out.`,
+      `Paper moved piñata ${row.ref} from FedEx to ${row.summary.carrierLabel ?? "USPS"}, and the builder couldn't tell whether the email telling the buyer went out.`,
       `Check the mailer's log and, if needed, write to the buyer yourself: ${staffUrl(cart.host, cart.id)}`,
     ]);
     await logEvent(db, { cartId: cart.id, giftId: row.id, actor: "system", action: "carrier_email_unclear" });
@@ -519,7 +521,8 @@ async function handleRefundRequested(db: Db, n: PaperNotice): Promise<NoticeResu
   return { status: 503, outcome: "refund not finished", body: { error: r.ok ? r.message : r.error } };
 }
 
-/** "unit.carrier_changed": Paper moved a FedEx piñata to USPS Priority. */
+/** "unit.carrier_changed": Paper moved a FedEx piñata to USPS (Priority for
+ *  a PO box or military address; any service when its staff switch one). */
 async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResult> {
   const found = await db.query<GiftRow>(
     `select g.* from builder_multi_gifts g join builder_multi_carts c on c.id = g.cart_id
@@ -543,7 +546,8 @@ async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResul
   // FedEx delivers to): the record says FedEx again. No email — FedEx is
   // what the buyer chose and paid for.
   if (to === "fedex" && gift.carrier === "usps" && gift.carrier_changed_at) {
-    const rows = (gift.summary.rows ?? []).map((x) => (x.label === PRIORITY_LABEL ? { ...x, label: "FedEx delivery" } : x));
+    const was = gift.summary.carrierLabel ?? PRIORITY_LABEL;
+    const rows = (gift.summary.rows ?? []).map((x) => (x.label === was || x.label === PRIORITY_LABEL ? { ...x, label: "FedEx delivery" } : x));
     const { carrierLabel: _l, notice: _n, ...rest } = gift.summary;
     await db.query(
       `update builder_multi_gifts set carrier = 'fedex', carrier_changed_at = null, updated_at = $2, summary = $3::jsonb
@@ -568,7 +572,7 @@ async function handleCarrierChanged(db: Db, n: PaperNotice): Promise<NoticeResul
     await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
     return { status: 200, outcome: "unexpected carrier" };
   }
-  const done = await noteCarrierChange(db, cart, gift, { reason: n.reason, reasonText: n.reasonText });
+  const done = await noteCarrierChange(db, cart, gift, { reason: n.reason, reasonText: n.reasonText, service: n.service });
   if (!done) return { status: 500, outcome: "email pending" };
   await db.query(`update builder_multi_events set outcome = 'handled' where id = $1`, [id]);
   return { status: 200, outcome: "carrier changed" };

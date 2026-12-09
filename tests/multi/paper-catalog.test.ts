@@ -321,7 +321,7 @@ describe("the real client reads Paper's catalog and dry run", () => {
       ok: true,
       orderId: "123",
       units: [
-        { unitRef: "MA-1001-1", paperUnitId: "456", shipDay: "2026-12-10", carrierChanged: { reason: "po_box", reasonText: "FedEx does not deliver to PO boxes; sent by USPS Priority instead." } },
+        { unitRef: "MA-1001-1", paperUnitId: "456", shipDay: "2026-12-10", carrierChanged: { reason: "po_box", reasonText: "FedEx does not deliver to PO boxes; sent by USPS Priority instead.", service: "USPS Priority Mail" } },
         { unitRef: "MA-1001-2", paperUnitId: "457", shipDay: "2026-12-12" },
       ],
     });

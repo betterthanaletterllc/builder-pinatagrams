@@ -305,3 +305,14 @@ describe("a charge Paper asks for", () => {
     expect(await res.json()).toMatchObject({ result: "charged", amountCents: 1500 });
   });
 });
+
+describe("Stripe parameters (phase 3)", () => {
+  it("the off-session charge and the change's payment page are cards only; the charge asks for no redirect", () => {
+    const c = chargeParams({ customer: "cus_1", paymentMethod: "pm_1", cents: 100, key: "k", description: "d", meta: {} }) as Record<string, unknown>;
+    expect(c.allowed_payment_method_types).toEqual(["card"]);
+    expect(c.automatic_payment_methods).toEqual({ enabled: true, allow_redirects: "never" });
+    expect(unknownTop(c, "/v1/payment_intents")).toEqual([]);
+    const s = chargeSessionParams({ chargeId: "mch_1", customer: null, email: "a@example.com", name: "n", cents: 100, description: "d", successUrl: "s", cancelUrl: "c", expiresAt: 1, key: "k", meta: {} }) as Record<string, unknown>;
+    expect(s.allowed_payment_method_types).toEqual(["card"]);
+  });
+});

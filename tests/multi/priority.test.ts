@@ -102,6 +102,7 @@ const carrierChanged = (over: Partial<PaperNotice> = {}): PaperNotice => ({
   trackingNumber: "",
   trackingUrl: "",
   shippedAt: "",
+  service: "USPS Priority Mail",
   reason: "",
   reasonText: "",
   ...over,
@@ -405,6 +406,27 @@ describe("Paper switches a FedEx piñata after payment (unit.carrier_changed)", 
     expect(mails[0].mail.text).toContain(PO_NOTICE);
     expect(mails[0].mail.text).not.toContain("FedEx can't deliver to a PO box.");
     expect((await giftsOf(db, cart.id))[0].summary.notice).toBe(PO_NOTICE);
+  });
+
+  it("a staff switch to USPS First Class Mail: that wording in the email subject, the summary row and the label — never Priority", async () => {
+    const { cart } = await paidCart();
+    await handlePaperNotice(db, carrierChanged({ reason: "staff", service: "USPS First Class Mail", reasonText: "" }));
+    const [a] = await giftsOf(db, cart.id);
+    expect(a.summary.carrierLabel).toBe("USPS First Class Mail");
+    expect(a.summary.rows.map((r) => r.label)).toContain("USPS First Class Mail");
+    expect(a.summary.rows.map((r) => r.label)).not.toContain("USPS Priority Mail");
+    expect(a.summary.notice).toBe("This piñata will ship by USPS First Class Mail instead of FedEx. USPS First Class Mail isn't a guaranteed delivery date.");
+    const mail = f.mail.sent.at(-1)!.mail;
+    expect(mail.subject).toBe("Your piñata for Sam Rivera will ship by USPS First Class Mail");
+    expect(mail.text).not.toMatch(/Priority/);
+  });
+
+  it("no service named: plain \"USPS\", never a Priority Paper didn't say", async () => {
+    const { cart } = await paidCart();
+    await handlePaperNotice(db, carrierChanged({ reason: "staff", service: undefined }));
+    const [a] = await giftsOf(db, cart.id);
+    expect(a.summary.carrierLabel).toBe("USPS");
+    expect(f.mail.sent.at(-1)!.mail.subject).toBe("Your piñata for Sam Rivera will ship by USPS");
   });
 
   it("an unknown reason code: Paper's own sentence is shown; `carrier` works as the name for toCarrier; a unit of null is ignored", async () => {

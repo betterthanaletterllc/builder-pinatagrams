@@ -81,7 +81,10 @@ describe("requests", () => {
     expect(flat).toContain("allow_promotion_codes=false");
     expect(flat).toContain("line_items[1][price_data][unit_amount]=371");
     // Removed from Stripe's API in the pinned version: sending it is a 400.
-    expect(flat).not.toContain("payment_method_types");
+    expect(flat).not.toMatch(/(^|&)payment_method_types/);
+    // cards only (wallets are cards): no bank payment that settles days later
+    expect(flat).toContain("allowed_payment_method_types[0]=card");
+    expect(flat).not.toContain("allowed_payment_method_types[1]");
     // No automatic tax: one page has one tax address; ours has several.
     expect(flat).not.toContain("automatic_tax");
   });
