@@ -21,6 +21,11 @@ always goes through Shopify checkout exactly as now, switch on or off. If a buye
 group page ends up with only one piñata, the page sends it to the regular checkout; the group
 checkout refuses a one-piñata cart.
 
+**Round 2 (2026-12-09), section 14:** a marketing opt-in on the group checkout, the buyer's
+email asked before the Shopify checkout too, server-side purchase conversions (Meta,
+Google Ads) for group orders, and refunds started from Paper. All off until switched on;
+set-up in 13.7.
+
 **To turn it on: section 13, the turn-on runbook**, one action per step, with the owner
 decisions still needed at its top.
 
@@ -744,6 +749,11 @@ All are listed, with a sentence each, in `.env.example`. Names only here.
 | `MULTI_RECEIPT_REPLY_TO` | optional | Where a buyer's reply goes |
 | `MULTI_ALERT_EMAIL` | optional, recommended | Gets one email a day listing paid orders that need a person |
 | `HUB_DISCOUNT_TOKEN` | optional, needed for discount codes | Equal to the hub's `HUB_DISCOUNT_TOKEN`. Lets the hub state each code's limits to this server. Without it, every code is refused on group orders |
+| `PAPER_MARKETING_OPT_IN` | switch (round 2) | `on`: send the buyer's marketing opt-in to Paper as `buyer.marketingOptIn`. Only once Paper's intake takes the field (14.1) |
+| `ASK_EMAIL_BEFORE_CHECKOUT` | switch (round 2) | `on`: one optional email field on the one-person journey's last step (14.2) |
+| `META_CAPI`, `META_CAPI_TOKEN` | switch + secret (round 2) | Meta Conversions API for paid group orders (14.3). Optional with it: `META_CAPI_PIXEL_ID`, `META_GRAPH_VERSION`, `META_TEST_EVENT_CODE` |
+| `GOOGLE_ADS_CONVERSIONS` and `GOOGLE_ADS_*` | switch + ids + secrets (round 2) | Google Ads conversion upload for paid group orders (14.3). The developer token, client secret and refresh token are secrets |
+| `CONVERSIONS_EMAIL` | optional (round 2) | `all`: send the hashed email of every buyer with a conversion. Unset: only buyers who ticked the opt-in |
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | optional | Stripe Tax product codes (see 3.2) |
 | `STRIPE_API_VERSION` | optional | Overrides the Stripe API version the code was written for |
 | `MULTI_REF_PREFIX` | optional, **needed on a second site** | The letters order references start with (default `MA`). Every database starts counting at 1001, and Paper and Stripe Tax refuse a reference they have seen. A preview site that talks to the same Paper or the same Stripe account must use other letters, for example `MT`. |
@@ -797,7 +807,7 @@ Run on the final commit of this branch, after the review fixes.
 | Check | Result |
 |---|---|
 | Typecheck (`npm run typecheck`: the app, then the tests) | **Passes**, 0 errors, also on a fresh clone without the build-generated `next-env.d.ts` |
-| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 362 of 362 in 27 files (`vitest`). 0 failures. |
+| Tests (`npm test`) | **Pass**: 58 of 58 source checks (`node --test`), 384 of 384 in 31 files (`vitest`). 0 failures. |
 | Production build (`next build`) | **Passes** |
 | Switch off, on a running server | `/send`, `/send/thanks`, `/staff/multi` answer 404, identical to an unknown address; the new API routes answer 404; the two message endpoints answer 503 "Not configured". Checked by hand with `curl` against `next start`. |
 | Lint | **Not run. This repository has no lint set up**: `next lint` opens a first-time set-up question instead of checking anything. I did not add a linter. |
@@ -1475,6 +1485,12 @@ Set at `https://vercel.com/better-than-a-letter/<project>/settings/environment-v
 | `MULTI_STAFF_KEY` | yes | yes | A passphrase of 12+ characters for the staff page; make a different one per environment | **Secret** |
 | `MULTI_ALERT_EMAIL` | yes | yes | D8 | no |
 | `HUB_DISCOUNT_TOKEN` | yes | yes | The same value as the **hub's** `HUB_DISCOUNT_TOKEN` (made at 13.5, step 4c) | **Secret** |
+| `PAPER_MARKETING_OPT_IN` | `on` once Paper takes the field | same | 13.7, step R1 | no |
+| `ASK_EMAIL_BEFORE_CHECKOUT` | `on` to test | `on` at 13.7, step R3 | Owner decision D13 | no |
+| `META_CAPI` / `META_CAPI_TOKEN` | not needed (only live payments are reported) | 13.7, steps R5–R6 | Meta Events Manager | token: **Secret** |
+| `META_TEST_EVENT_CODE` | — | only during smoke test R | Meta Events Manager → Test events | no |
+| `GOOGLE_ADS_CONVERSIONS`, `GOOGLE_ADS_CUSTOMER_ID`, `GOOGLE_ADS_LOGIN_CUSTOMER_ID` (if a manager account), `GOOGLE_ADS_CONVERSION_ACTION_ID`, `GOOGLE_ADS_DEVELOPER_TOKEN`, `GOOGLE_ADS_CLIENT_ID`, `GOOGLE_ADS_CLIENT_SECRET`, `GOOGLE_ADS_REFRESH_TOKEN` | not needed | 13.7, steps R7–R12 | Google Ads and Google Cloud | developer token, client secret, refresh token: **Secret** |
+| `CONVERSIONS_EMAIL` | — | `all` only if D10 says so | Owner decision D10 | no |
 | `MULTI_REF_PREFIX` | **yes: `MT`** | leave unset (`MA`) | Preview must use other letters, or its order numbers collide with production's in Paper and Stripe Tax | no |
 | `MULTI_TAX_CODE_PRODUCT`, `MULTI_TAX_CODE_SHIPPING` | only if D9 gave codes | same | The accountant | no |
 | `CRON_SECRET` | already set | already set | Unchanged | **Secret** |
@@ -1621,3 +1637,191 @@ Paper: its own migration `drizzle/0030_intake_orders.sql` (the copy of Paper's c
    - Everything off: also remove `BUILDER_DATABASE_URL` and `STRIPE_SECRET_KEY`, and
      redeploy. **Only once no paid order is still open**, or those orders stop being
      finished.
+
+### 13.7 Round 2: set-up, smoke tests and rollback
+
+Every round-2 feature is off until its switch is set. Do these after 13.5, in any order.
+Each setting is in the builder project's settings
+(`https://vercel.com/better-than-a-letter/<project>/settings/environment-variables`),
+Production, followed by a redeploy.
+
+**Marketing opt-in to Paper (14.1)**
+
+- R1. Ask the Paper side whether its intake takes `buyer.marketingOptIn`. Only when it does:
+  set `PAPER_MARKETING_OPT_IN` = `on`, at a moment when the staff page shows no paid order
+  still waiting to go to Paper. Redeploy.
+- Smoke test: place a group order with the box ticked; in Paper, its order shows the buyer
+  opted in. Rollback: remove the setting and redeploy. Paper then gets no opt-in field; the
+  box is still asked and saved.
+
+**Email before the Shopify checkout (14.2)**
+
+- R2. On a preview deployment, set `ASK_EMAIL_BEFORE_CHECKOUT` = `on`, design a piñata to
+  the last step, type an email, press Checkout: Shopify's checkout must show it filled in.
+  Leave it empty: checkout must still open.
+- R3. Set it on Production and redeploy (owner decision D13). Rollback: remove it and
+  redeploy; the field disappears.
+
+**Meta Conversions API (14.3)**
+
+- R4. Owner decision D10 (whose email goes, hashed).
+- R5. Open Meta Events Manager (`https://business.facebook.com/events_manager2`), choose
+  the site's pixel, open **Settings**, and under **Conversions API** press **Generate access
+  token**. Copy it into Production `META_CAPI_TOKEN` (a secret).
+- R6. In Events Manager open **Test events**, copy the test code into Production
+  `META_TEST_EVENT_CODE`, set `META_CAPI` = `on`, redeploy.
+- Smoke test (with 13.6, smoke test C's real order): within a few minutes the Purchase shows
+  under **Test events**, with the order's value and reference. Then **remove**
+  `META_TEST_EVENT_CODE` and redeploy, or real events keep going to the test view only.
+  Rollback: remove `META_CAPI` and redeploy.
+
+**Google Ads conversion upload (14.3)**
+
+- R7. In Google Ads (`https://ads.google.com/aw/conversions`) press **+ New conversion
+  action** → **Import** → **Other data sources or CRMs** → **Track conversions from clicks**.
+  Name it "Builder group order", category **Purchase**, value **Use different values for each
+  conversion**, count **Every**. Note its id (the `ctId=` number in the address when you
+  open it) for `GOOGLE_ADS_CONVERSION_ACTION_ID`. The 10-digit account number at the top
+  right is `GOOGLE_ADS_CUSTOMER_ID`.
+- R8. In **Goals → Conversions → Settings**, switch on **Enhanced conversions for leads**
+  (needed for the hashed email to be used).
+- R9. The developer token: in a Google Ads **manager** account, open **Tools → API Center**
+  (`https://ads.google.com/aw/apicenter`) and apply. "Basic access" approval can take a few
+  days. Put it in `GOOGLE_ADS_DEVELOPER_TOKEN` (a secret). If the account is reached
+  through that manager account, its number goes in `GOOGLE_ADS_LOGIN_CUSTOMER_ID`.
+- R10. In Google Cloud, enable the Google Ads API
+  (`https://console.cloud.google.com/apis/library/googleads.googleapis.com`) and create an
+  **OAuth client ID** of type **Web application**
+  (`https://console.cloud.google.com/apis/credentials`) with the redirect address
+  `https://developers.google.com/oauthplayground`. Copy its id and secret into
+  `GOOGLE_ADS_CLIENT_ID` and `GOOGLE_ADS_CLIENT_SECRET` (a secret).
+- R11. Open the OAuth Playground (`https://developers.google.com/oauthplayground`), click
+  the gear, tick **Use your own OAuth credentials**, paste the client id and secret, enter
+  the scope `https://www.googleapis.com/auth/adwords`, sign in as a user of the Google Ads
+  account, and exchange the code. Copy the **refresh token** into
+  `GOOGLE_ADS_REFRESH_TOKEN` (a secret).
+- R12. Check the Google Ads API's current version at
+  `https://developers.google.com/google-ads/api/docs/release-notes`. If `v22` (the code's
+  default) is no longer served, set `GOOGLE_ADS_API_VERSION` to a current one. Set
+  `GOOGLE_ADS_CONVERSIONS` = `on`, redeploy.
+- Smoke test (with 13.6, smoke test C): a few hours later, **Goals → Conversions →
+  Uploads** lists the upload with no errors, and the order's reference as its order id. A
+  buyer who arrived without an ad click and did not tick the opt-in is **skipped** (nothing
+  to match). Rollback: remove `GOOGLE_ADS_CONVERSIONS` and redeploy.
+
+**Refunds from Paper (14.4)**
+
+- R13. Nothing to set in the builder: it answers on its existing Paper address. In Paper,
+  switch on its refund button for the `builder-multi` channel (Paper's own setting).
+- Smoke test (preview, Stripe test mode, during 13.6 smoke test A): on the test order's page
+  in Paper, refund one piñata. Paper must show **refunded** with a Stripe refund id; Stripe
+  (test) shows the refund; the buyer gets the refund email; the builder's staff page says
+  "Refunded at Paper's request". Press it again: Paper must show **already refunded**, and
+  Stripe must show no second refund. Rollback: switch Paper's refund button off.
+
+## 14. Round 2 (2026-12-09)
+
+The coordinating session's round 2, built against the agreed contracts
+(`docs/overnight/round-2.md`, a copy of admin.btal `docs/contracts/round-2.md`). The builder
+owns section D and the builder's side of section C. **Everything is off until its switch or
+keys are set**, and with all of them off the builder does what it did before round 2.
+
+### 14.1 Marketing opt-in on the group checkout
+
+**Today / after merge.** Not asked.
+
+**Switch on (the group checkout is on).** `/send` shows, under the email: "Email me
+Piñatagrams news and offers. (You can unsubscribe at any time.)", **unticked**. The answer
+is saved on the order (`marketing_opt_in`). A change makes a new payment page, like any
+other change. It goes to Paper as `buyer.marketingOptIn` (`true`, `false`, or `null` for an
+order from before it was asked) **only once `PAPER_MARKETING_OPT_IN` = `on`**: Paper
+refuses any field it doesn't know, so sending it early would make Paper refuse every
+order. The builder's copy of Paper's rules accepts the field. Who then emails these buyers,
+and from which list, is Paper's and the hub's (contract A, `buyer.marketingOptIn`).
+
+### 14.2 The buyer's email before the Shopify checkout
+
+**Today / after merge, switch off.** The one-person journey asks for no email (removed
+2026-11-10); Shopify's payment page asks.
+
+**`ASK_EMAIL_BEFORE_CHECKOUT` = `on`.** The journey's last step shows one optional field,
+"Your email", under the order. It is kept with the order choices the journey already saves,
+and sent to checkout, which already pre-fills Shopify's checkout with it. **It never stops
+a checkout**: left empty, or mistyped (the field says so), it is simply not sent. With the
+switch off, the page's data and markup are exactly as before (tested). Not covered: the
+older v1 journey (`/cart`), which only the v1 flow still uses.
+
+### 14.3 Server-side purchase conversions for group orders
+
+**Today.** Shopify's checkout reports Shopify purchases to Meta and Google. **Group orders,
+paid on Stripe, are reported to neither**: they never reach Shopify, and their confirmation
+page deliberately loads no pixel.
+
+**With the switches and keys set** (`src/lib/multi/conversions.ts`), each paid group order
+is reported once per platform, after payment, from the server, for **real payments on the
+production site only**:
+
+- **Meta Conversions API**: a `Purchase` to the site's own pixel, with the value, the
+  order's reference, the number of piñatas, Meta's own browser ids (`_fbp`, `_fbc`
+  cookies), and the buyer's IP address and browser at Pay. Those last two are kept only
+  while this switch is on, and Meta requires them unhashed. Its `event_id` is
+  `purchase.<cart id>`. Meta drops a repeat with the same id, and any future browser
+  Purchase for the same order must use the same id (`purchaseEventId`).
+- **Google Ads**: a click conversion uploaded to one conversion action, with the value,
+  the order's reference as its order id (Google drops a repeat), and the ad click id from
+  Google's own `_gcl_aw` cookie. Google's consent field says `GRANTED` only for buyers who
+  ticked the opt-in. With neither a click id nor an email it may use, the upload is
+  **skipped**, since there is nothing to match.
+- **The buyer's email** goes only SHA-256 hashed, as both platforms require, and **only for
+  buyers who ticked the marketing opt-in**, unless `CONVERSIONS_EMAIL` = `all` (owner
+  decision D10). Nothing about any recipient is sent.
+- A platform that fails is marked `failed` and tried again on the next pass. The staff
+  page's log shows `conversion_meta_sent` and the others.
+- **Not done:** refunds are not reported back to either platform. Google's "conversion
+  adjustments" could do it later.
+
+**What I could not check:** the Meta Graph API version (`v24.0`) and the Google Ads API
+version (`v22`) are my best knowledge, and both can be changed by a setting (13.7, R12).
+Neither platform was called.
+
+### 14.4 Refunds started in Paper (contract C)
+
+Paper's staff refund a piñata from Paper's order page. Paper sends a signed
+`unit.refund_requested` to the builder's existing Paper address (the same signature as its
+shipped notices). The builder then:
+
+- refunds that piñata through Stripe **with the staff page's own refund code**. It is
+  resumable, and the same Stripe key per piñata means it can't refund twice. It also
+  reverses the piñata's Stripe Tax record and sends the buyer the usual refund email;
+- **does not cancel anything at Paper**. Paper cancels it itself if its staff chose "cancel
+  and refund". The piñata is marked so the daily sweep doesn't cancel it either, and the
+  staff page says "Refunded at Paper's request";
+- answers:
+  - `200 { "result": "refunded", "refundId", "amountCents" }`, the same answer again for the
+    same `eventId`;
+  - `200 { "result": "already_refunded", … }` for a piñata refunded before;
+  - `422 { "error" }`: no such piñata, more than was paid, **part of a piñata** (whole
+    piñatas only for now, owner decision D11), a payment the bank disputes, or one more
+    than 180 days old;
+  - `503 { "error" }`: it couldn't finish just now (someone else is refunding it, Stripe
+    didn't answer), so ask again.
+
+  If the money went back but a later step (the tax record) stopped, Paper hears `refunded`,
+  and the staff page shows the rest to finish.
+
+Paper's session has these exact answers; its final body may still adjust the field names.
+
+### 14.5 Owner decisions from round 2
+
+| # | Question | Recommended | If not answered |
+|---|---|---|---|
+| D10 | Send each buyer's **hashed** email with purchase conversions, or only for buyers who ticked the opt-in? (all / opted-in only) | **Opted-in only** until your privacy policy says purchases are shared with ad platforms; then "all" improves matching | Opted-in only |
+| D11 | Partial refunds from Paper (part of a piñata)? (later / now) | **Later**: whole piñatas cover damaged or lost gifts; a part needs the tax record split, which isn't built | Paper's request for part of a piñata is refused with a plain message; staff refund in Stripe by hand |
+| D12 | The opt-in wording: "Email me Piñatagrams news and offers. (You can unsubscribe at any time.)" (keep / give other words) | **Keep** | Kept |
+| D13 | The email on the one-person journey: optional (as built) or required? | **Optional**: Shopify asks again at payment | Optional; and the field stays off until `ASK_EMAIL_BEFORE_CHECKOUT` is set |
+| D14 | Refunds Paper asks for on payments older than 180 days: refuse (as built), or try anyway? | **Refuse**; staff refund old payments in Stripe by hand | Refused with a plain message |
+
+### 14.6 Round 2 check results and review
+
+Checks: see section 7 (updated). The independent review of round 2 and its fixes are below
+(14.7).
