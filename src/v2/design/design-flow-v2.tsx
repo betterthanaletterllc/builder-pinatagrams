@@ -13,6 +13,7 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { trackAddToCart } from "@/lib/analytics";
+import { checkoutEmail } from "@/lib/ask-email";
 import { reopenPendingOrder, startCheckout } from "@/lib/checkout-client";
 import { formatWindow, formatYmd, uspsWindow, type Carrier } from "@/lib/delivery";
 import { designKey, type DesignDocument } from "@/lib/design-document";
@@ -66,6 +67,7 @@ import { priceForVariant } from "@/lib/variant";
 import PendingBanner from "../chrome/pending-banner";
 import {
   ADDRESS_ORDER,
+  emailProblem,
   validateAddress,
   type AddressErrors,
   type AddressField,
@@ -1144,9 +1146,10 @@ export default function DesignFlowV2(data: FlowData) {
     const res = await startCheckout({
       lines,
       discountCodes: discounts.map((d) => d.code),
-      // No email field any more (2026-11-10): Shopify's payment page asks.
-      // A stale one in a saved draft isn't sent — nothing here could fix it.
-      email: null,
+      // No email field (2026-11-10) unless ASK_EMAIL_BEFORE_CHECKOUT asks
+      // for one again (round 2): then it is sent when it is an email; empty
+      // or mistyped, it is left out and checkout goes on.
+      email: checkoutEmail(!!data.askEmail, prefs.email, emailProblem),
       valueCents: order.total,
     });
     if (res.ok && res.kind === "redirect") {
@@ -1667,6 +1670,16 @@ export default function DesignFlowV2(data: FlowData) {
         hasPiece={!!draft}
         canAddAnother={!editing && !someoneElse}
         multi={data.multiAddress && !editing ? { count: groupCount, onSend: sendToGroup } : undefined}
+        email={
+          data.askEmail
+            ? {
+                value: prefs.email,
+                error: touched.email ? emailProblem(prefs.email) : null,
+                onChange: (v) => setPrefs((p) => ({ ...p, email: v })),
+                onBlur: () => setTouched((t) => ({ ...t, email: true })),
+              }
+            : undefined
+        }
         uspsOffered={uspsOffered}
         carrier={carrier}
         onCarrier={pickCarrier}

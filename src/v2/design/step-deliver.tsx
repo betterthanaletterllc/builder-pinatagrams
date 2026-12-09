@@ -14,6 +14,7 @@ import { formatCents } from "@/lib/hub";
 import { CORPORATE_URL } from "@/lib/links";
 import { cutoffTonight, soonest } from "../lib/dates";
 import { OptionCard } from "../ui/controls";
+import { TextField } from "../ui/field";
 import { Callout, StepHeader } from "../ui/feedback";
 import { Alert, Mail, Plus, Users } from "../ui/icons";
 import u from "../ui/ui.module.css";
@@ -77,6 +78,9 @@ const StepDeliver = forwardRef<
      *  the feature is off and this step is exactly as it was. `count` =
      *  piñatas already in the group order; `onSend` moves this order there. */
     multi?: { count: number; onSend: () => void };
+    /** The buyer's email, optional (ASK_EMAIL_BEFORE_CHECKOUT). Absent =
+     *  not asked, and this step is exactly as it was. */
+    email?: { value: string; error: string | null; onChange: (v: string) => void; onBlur: () => void };
   }
 >(function StepDeliver(p, h1Ref) {
   const carrierH = useId();
@@ -268,6 +272,21 @@ const StepDeliver = forwardRef<
           Your order
         </h2>
         <OrderSummary {...p.summary} footer={<DiscountBox {...p.discount} />} />
+        {p.email && (
+          <TextField
+            id="v2-email"
+            label="Your email"
+            optional
+            type="email"
+            inputMode="email"
+            autoComplete="email"
+            hint="For your order confirmation. Checkout will fill it in for you."
+            value={p.email.value}
+            error={p.email.error ?? undefined}
+            onChange={(e) => p.email!.onChange(e.target.value)}
+            onBlur={p.email.onBlur}
+          />
+        )}
         <div className={s.moreLinks}>
           {p.canAddAnother && (
             <button

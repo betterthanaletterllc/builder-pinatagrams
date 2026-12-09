@@ -8,6 +8,7 @@ import {
   resolveHubGraphics,
   type HubCatalog,
 } from "@/lib/hub";
+import { askEmailBeforeCheckout } from "@/lib/ask-email";
 import { multiEnabled } from "@/lib/multi/config";
 import { priceForVariant, resolveVariantProfile } from "@/lib/variant";
 import VariantBoot from "@/app/variant-boot";
@@ -129,6 +130,7 @@ export default async function DesignPageV2({
     // Only present when the switch is on: off, the journey gets exactly
     // the data it always got.
     ...(multiEnabled() ? { multiAddress: true as const } : {}),
+    ...(askEmailBeforeCheckout() ? { askEmail: true as const } : {}),
   };
 
   return (

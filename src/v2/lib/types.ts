@@ -91,4 +91,7 @@ export type FlowData = {
   /** Several recipients in one cart is switched on (lib/multi/config).
    *  ABSENT when off, so the page's data is exactly what it was. */
   multiAddress?: true;
+  /** Ask the buyer's email on the last step (ASK_EMAIL_BEFORE_CHECKOUT,
+   *  lib/ask-email). ABSENT when off, so the page's data is unchanged. */
+  askEmail?: true;
 };
