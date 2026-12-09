@@ -33,7 +33,17 @@ export async function getDb(): Promise<Db> {
   if (!pool) {
     const { Pool } = await import("pg");
     // A serverless instance needs one or two connections, not a pool of ten.
-    pool = new Pool({ connectionString: url, max: 3, idleTimeoutMillis: 10_000 });
+    // Every caller has a deadline (a checkout above all): a database that
+    // hangs must fail in seconds, not hold the request until the platform
+    // kills it.
+    pool = new Pool({
+      connectionString: url,
+      max: 3,
+      idleTimeoutMillis: 10_000,
+      connectionTimeoutMillis: 5_000,
+      query_timeout: 20_000,
+      statement_timeout: 20_000,
+    });
     pool.on("error", (e) => console.error(`multi: database pool error: ${e.message}`));
   }
   const p = pool;

@@ -265,3 +265,15 @@ create index if not exists builder_multi_charges_cart_idx on builder_multi_charg
 -- A refund Stripe reported as failed puts the piñata back to unrefunded;
 -- the next try uses a new Stripe key (attempt number).
 alter table builder_multi_gifts add column if not exists refund_attempts integer not null default 0;
+
+-- Paper's final charge contract (paper-next docs/channel-charges.md, a82d795):
+-- the kind of change, the words the buyer sees, and the sales tax the
+-- builder adds on top of Paper's amount (amountCents is before tax).
+alter table builder_multi_charges add column if not exists kind text not null default 'other';
+alter table builder_multi_charges add column if not exists description text not null default '';
+alter table builder_multi_charges add column if not exists tax_cents integer not null default 0;
+alter table builder_multi_charges add column if not exists tax_calc_id text;
+alter table builder_multi_charges add column if not exists tax_txn_id text;
+-- The visitor behind each single-piñata checkout (a random id kept with the
+-- draw), so the comparison can count visitors as well as checkouts.
+alter table builder_pay_checkouts add column if not exists visitor text;

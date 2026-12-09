@@ -63,7 +63,7 @@ try {
   const order = first.json.orders?.[0];
   check("a single piñata goes to Stripe's page", first.json.payPath === "stripe" && /^stripe:/.test(order?.draftOrderId ?? ""), order?.invoiceUrl);
   const c1 = await cookies();
-  check("the visitor's draw is kept in a cookie", /^\d{1,4}$/.test(c1.pg_pay_draw ?? ""), `pg_pay_draw=${c1.pg_pay_draw}`);
+  check("the visitor's draw is kept in a cookie", /^\d{1,4}\.[A-Za-z0-9_-]{8,24}$/.test(c1.pg_pay_draw ?? ""), `pg_pay_draw=${c1.pg_pay_draw}`);
 
   // Stripe's page: the gift-card line, the consent line, asks the email
   await page.goto(order.invoiceUrl);
@@ -88,22 +88,33 @@ try {
 
   // 2. a change charged from Paper: saved card, then a declined one
   const unitRef = `${ref}-1`;
-  const charge = await control("/paper/notice", { method: "POST", body: JSON.stringify({ event: "unit.charge_requested", eventId: "rehearsal-charge-1", reference: ref, unitRef, amountCents: 1200, reason: "New delivery date", requestedBy: "staff@example.com" }) });
-  check("Paper's charge request: charged to the saved card", charge.status === 200 && charge.body?.result === "charged", JSON.stringify(charge.body));
-  const again = await control("/paper/notice", { method: "POST", body: JSON.stringify({ event: "unit.charge_requested", eventId: "rehearsal-charge-1", reference: ref, unitRef, amountCents: 1200, reason: "New delivery date" }) });
-  check("asked again: already_charged, same charge", again.body?.result === "already_charged" && again.body?.chargeId === charge.body?.chargeId);
+  // the request exactly as paper-next docs/channel-charges.md (a82d795) shows it
+  const ask = (eventId, amountCents, kind, description) =>
+    control("/paper/notice", {
+      method: "POST",
+      body: JSON.stringify({
+        event: "unit.charge_requested", eventId, reference: ref, unitRef, paperOrderNumber: ref, paperUnitNumber: 1,
+        amountCents, kind, description, reason: "staff notes, not for the buyer", requestedBy: "staff@example.com",
+        requestedAt: new Date().toISOString(),
+      }),
+    });
+  const charge = await ask("rehearsal-charge-1", 1200, "shipping_upgrade", "Upgrade to FedEx 2Day for the piñata to Austin, TX");
+  check("Paper's charge request: charged to the saved card, tax added", charge.status === 200 && charge.body?.result === "charged" && charge.body?.taxCents > 0, JSON.stringify(charge.body));
+  const again = await ask("rehearsal-charge-1", 1200, "shipping_upgrade", "Upgrade to FedEx 2Day for the piñata to Austin, TX");
+  check("asked again: already_charged, same charge and amounts", again.body?.result === "already_charged" && again.body?.chargeId === charge.body?.chargeId && again.body?.taxCents === charge.body?.taxCents);
   const chargeReceipt = (await control("/mails")).find((m) => /^Receipt for a change/.test(m.subject));
   check("the buyer got a receipt for the change", chargeReceipt?.to?.[0] === "single-buyer@example.com");
   await control("/stripe/decline?on=1", { method: "POST" });
-  const declined = await control("/paper/notice", { method: "POST", body: JSON.stringify({ event: "unit.charge_requested", eventId: "rehearsal-charge-2", reference: ref, unitRef, amountCents: 800, reason: "Message change" }) });
+  const declined = await ask("rehearsal-charge-2", 800, "other", "A new message on the card");
   await control("/stripe/decline?on=0", { method: "POST" });
-  check("a declined card: needs_customer_action with a payment page", declined.body?.result === "needs_customer_action" && /__pay\//.test(declined.body?.paymentUrl ?? ""));
+  check("a declined card: needs_customer_action with expiresAt, and no link sent to Paper", declined.body?.result === "needs_customer_action" && !!declined.body?.expiresAt && !("paymentUrl" in (declined.body ?? {})), JSON.stringify(declined.body));
   const linkMail = (await control("/mails")).find((m) => /^Payment needed/.test(m.subject));
-  check("the buyer was emailed the payment page", !!linkMail && linkMail.text.includes(declined.body?.paymentUrl));
-  await page.goto(declined.body.paymentUrl);
+  const link = /https:\/\/api\.stripe\.com\/__pay\/\w+/.exec(linkMail?.text ?? "")?.[0];
+  check("the buyer was emailed the payment page", !!link, link);
+  await page.goto(link);
   await page.click("#pay");
   await page.waitForLoadState("domcontentloaded");
-  const after = await control("/paper/notice", { method: "POST", body: JSON.stringify({ event: "unit.charge_requested", eventId: "rehearsal-charge-2", reference: ref, unitRef, amountCents: 800, reason: "Message change" }) });
+  const after = await ask("rehearsal-charge-2", 800, "other", "A new message on the card");
   check("paid through the link: Paper's next ask hears already_charged", after.body?.result === "already_charged", JSON.stringify(after.body));
 
   // 3. back from Stripe's page → the next checkout is Shopify's
@@ -138,8 +149,12 @@ try {
   await page.reload({ waitUntil: "networkidle" });
   const staff = await page.locator("main").innerText();
   check("the staff page says the share is on", /On: 100% of visitors/.test(staff));
-  const row = (label) => (staff.split("\n").find((l) => l.startsWith(label)) ?? "").replace(/\s+/g, " ");
-  check("comparison: drawn for Stripe", /Drawn for Stripe 3 2 66\.7%/.test(row("Drawn for Stripe")), row("Drawn for Stripe"));
+  const rowText = {};
+  for (const label of ["Drawn for Stripe", "Drawn for Shopify"]) {
+    rowText[label] = (await page.locator("tr", { hasText: label }).first().innerText()).replace(/\s+/g, " ").trim();
+  }
+  const row = (label) => rowText[label] ?? "";
+  check("comparison: drawn for Stripe (1 visitor who paid; 3 checkouts, 2 paid)", /Drawn for Stripe 1 100\.0% paid 3 2 66\.7%/.test(row("Drawn for Stripe")), row("Drawn for Stripe"));
   check("comparison: why one went to Shopify", /came back from Stripe/.test(staff));
   await page.getByPlaceholder("Your name").fill("Rehearsal");
   await page.getByRole("button", { name: "Send every single piñata to Shopify now" }).click();

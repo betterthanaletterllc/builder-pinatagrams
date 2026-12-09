@@ -388,6 +388,11 @@ export async function POST(req: Request) {
   if (single.handled) return single.handled;
   const res = await shopifyCheckout(req, body, single.attributes);
   for (const c of single.cookies) res.headers.append("Set-Cookie", c);
+  // (share setting on) counted only when a draft order was really made
+  if (single.commit && res.status === 200) {
+    const made = (await res.clone().json().catch(() => null)) as { dryRun?: unknown } | null;
+    if (made?.dryRun === false) await single.commit();
+  }
   return res;
 }
 

@@ -19,6 +19,10 @@ import type { Db } from "./db";
  */
 
 export type PathStats = {
+  /** Different visitors (each counted once, whatever they pressed). */
+  visitors: number;
+  /** Visitors with at least one paid checkout, ÷ visitors (0–1). */
+  visitorConversion: number | null;
   checkouts: number;
   paid: number;
   /** paid / checkouts, 0–1 (null with no checkouts) */
@@ -41,6 +45,7 @@ export type Comparison = {
 };
 
 type Row = {
+  visitor: string | null;
   assigned: "stripe" | "shopify";
   path: "stripe" | "shopify";
   reason: string | null;
@@ -59,7 +64,12 @@ function stats(rows: Row[]): PathStats {
   // of Shopify carts says "not known here" (null); a mixed side counts its
   // Stripe carts (the page says so).
   const onlyShopify = rows.length > 0 && rows.every((r) => r.path === "shopify");
+  const who = (r: Row) => r.visitor ?? `row:${rows.indexOf(r)}`;
+  const visitors = new Set(rows.map(who));
+  const paidVisitors = new Set(paid.map(who));
   return {
+    visitors: visitors.size,
+    visitorConversion: visitors.size ? paidVisitors.size / visitors.size : null,
     checkouts: rows.length,
     paid: paid.length,
     conversion: rows.length ? paid.length / rows.length : null,
@@ -73,7 +83,7 @@ function stats(rows: Row[]): PathStats {
 export async function compareSinglePaths(db: Db, days = 30, nowMs = Date.now()): Promise<Comparison> {
   const since = new Date(nowMs - days * 86_400_000).toISOString();
   const r = await db.query<Row>(
-    `select pc.assigned, pc.path, pc.reason,
+    `select pc.visitor, pc.assigned, pc.path, pc.reason,
             case when pc.path = 'stripe' then coalesce(c.status = 'paid', false) else pc.paid_at is not null end as paid,
             case when pc.path = 'stripe' then c.paid_cents else pc.paid_cents end as cents,
             c.needs_review,
@@ -117,4 +127,6 @@ export const REASON_TEXT: Record<string, string> = {
   stripe_not_ready: "the piñata wasn't ready (date, address, design…)",
   stripe_unavailable: "the hub didn't answer",
   stripe_error: "an error on the Stripe path",
+  stripe_slow: "the Stripe path took too long (Paper or sales tax slow)",
+  stripe_code_refused: "a code this buyer can't use (once per customer)",
 };

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { CHARGE_LINK_HOURS, MAX_CHARGE_CENTS } from "@/lib/multi/charge";
+import { CHARGE_LINK_HOURS } from "@/lib/multi/charge";
 import { startMultiCheckout } from "@/lib/multi/checkout";
 import { SAVE_CARD_CONSENT } from "@/lib/multi/config";
 import type { Db } from "@/lib/multi/db";
@@ -75,8 +75,11 @@ const request = (over: Partial<PaperNotice> = {}): PaperNotice => ({
   trackingUrl: "",
   shippedAt: "",
   amountCents: 1200,
-  reason: "New delivery date",
+  kind: "shipping_upgrade",
+  description: "Upgrade to FedEx 2Day for the piñata to Austin, TX",
+  reason: "staff words: buyer called",
   requestedBy: "staff@example.com",
+  rawEventId: over.eventId ?? "charge-evt-1",
   ...over,
 });
 const charges = async () => (await db.query<Record<string, unknown>>("select * from builder_multi_charges order by created_at")).rows;
@@ -133,7 +136,9 @@ describe("the card saved for later changes", () => {
   });
 });
 
-describe("a charge Paper asks for", () => {
+describe("a charge Paper asks for (paper-next docs/channel-charges.md, a82d795)", () => {
+  // The fixtures' first piñata goes to Texas: a non-shipping change is taxed
+  // as the piñata, a shipping upgrade as shipping (the fake's TX rates).
   it("is refused (422) while PAPER_CHARGES is off; nothing charged", async () => {
     await paidCart();
     const r = await handlePaperNotice(db, request());
@@ -142,49 +147,80 @@ describe("a charge Paper asks for", () => {
     expect(f.stripe.charges).toEqual([]);
   });
 
-  it("charges the saved card off-session, answers charged, sends a receipt", async () => {
+  it("charges the saved card off-session for the amount plus sales tax, answers charged with taxCents, sends a receipt", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     const cart = await paidCart();
     const r = await handlePaperNotice(db, request());
-    expect(r).toMatchObject({ status: 200, body: { result: "charged", amountCents: 1200 } });
+    expect(r.status).toBe(200);
+    const body = r.body as { result: string; chargeId: string; amountCents: number; taxCents: number };
+    expect(body).toMatchObject({ result: "charged", amountCents: 1200 });
+    expect(body.taxCents).toBeGreaterThan(0);
     expect(f.stripe.charges).toHaveLength(1);
     const c = f.stripe.charges[0];
-    expect(c).toMatchObject({ customer: cart.stripe_customer, paymentMethod: cart.stripe_payment_method, cents: 1200 });
+    expect(c).toMatchObject({ customer: cart.stripe_customer, paymentMethod: cart.stripe_payment_method, cents: 1200 + body.taxCents });
     expect(c.meta).toMatchObject({ paper_event: "charge-evt-1", unit_ref: "MA-1001-1", cart_ref: "MA-1001" });
-    expect(r.body?.chargeId).toBe((await charges())[0].payment_intent);
+    // the buyer reads Paper's description; staff's reason stays with staff
+    expect(c.description).toBe("Piñatagrams order MA-1001: Upgrade to FedEx 2Day for the piñata to Austin, TX");
+    expect(body.chargeId).toBe((await charges())[0].payment_intent);
     expect(unknownTop(chargeParams(c), "/v1/payment_intents")).toEqual([]);
     const mail = f.mail.sent.at(-1)!;
     expect(mail.to).toBe("buyer@example.com");
     expect(mail.mail.subject).toBe("Receipt for a change to your Piñatagrams order MA-1001");
-    expect(mail.mail.text).toContain("$12.00");
-    expect(mail.mail.text).toContain("New delivery date");
-    expect((await charges())[0]).toMatchObject({ status: "charged", receipt_status: "sent" });
+    expect(mail.mail.text).toContain(`(including $${(body.taxCents / 100).toFixed(2)} sales tax)`);
+    expect(mail.mail.text).toContain("Upgrade to FedEx 2Day");
+    expect(mail.mail.text).not.toContain("staff words");
+    // the tax collected is recorded once in Stripe Tax
+    expect(f.stripe.taxTxns.some((t) => t.reference.startsWith("MA-1001-1-chg-"))).toBe(true);
+    expect((await charges())[0]).toMatchObject({ status: "charged", receipt_status: "sent", kind: "shipping_upgrade" });
   });
 
-  it("the same eventId again never charges twice (already_charged, same charge id)", async () => {
+  it("a shipping upgrade is taxed as shipping; any other kind as the piñata (unknown kinds are 'other')", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    await handlePaperNotice(db, request());
+    await handlePaperNotice(db, request({ eventId: "charge-evt-2", rawEventId: "charge-evt-2", kind: "gift_wrap" }));
+    const [ship, other] = f.stripe.calcs.slice(-2).map((x) => x.input);
+    expect(ship.shipping.amount).toBe(1200);
+    expect(ship.lines[0].amount).toBe(0);
+    expect(other.shipping.amount).toBe(0);
+    expect(other.lines[0].amount).toBe(1200);
+    expect((await charges()).map((x) => x.kind)).toEqual(["shipping_upgrade", "other"]);
+  });
+
+  it("no limit on the amount here: Paper applies its $500 two-person rule before it asks", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    expect((await handlePaperNotice(db, request({ amountCents: 80_000 }))).body).toMatchObject({ result: "charged", amountCents: 80_000 });
+  });
+
+  it("the same eventId again never charges twice (already_charged, same charge and amounts)", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart();
     const first = await handlePaperNotice(db, request());
     const again = await handlePaperNotice(db, request());
-    expect(again).toMatchObject({ status: 200, body: { result: "already_charged", chargeId: first.body?.chargeId, amountCents: 1200 } });
+    expect(again.body).toEqual({ ...(first.body as object), result: "already_charged" });
     expect(f.stripe.charges).toHaveLength(1);
     expect(f.mail.sent.filter((m) => m.mail.subject.startsWith("Receipt for a change"))).toHaveLength(1);
   });
 
-  it("an eventId reused for another amount or piñata is refused", async () => {
+  it("an eventId reused for another amount or piñata is refused; a request with no eventId is refused", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart();
     await handlePaperNotice(db, request());
     expect((await handlePaperNotice(db, request({ amountCents: 1300 }))).status).toBe(422);
     expect((await handlePaperNotice(db, request({ unitRef: "MA-1001-2" }))).status).toBe(422);
+    // no eventId: Paper's notices otherwise get a stand-in id; a charge never does
+    expect((await handlePaperNotice(db, request({ eventId: "MA-1001-1:", rawEventId: "" }))).status).toBe(422);
+    expect((await handlePaperNotice(db, request({ eventId: "x".repeat(201), rawEventId: "x".repeat(201) }))).status).toBe(422);
     expect(f.stripe.charges).toHaveLength(1);
   });
 
-  it("refuses what it shouldn't charge: unknown piñata, bad or too big an amount, a refunded piñata, a dispute", async () => {
+  it("refuses what it shouldn't charge: unknown piñata, a bad amount, a refunded piñata, a dispute", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     const cart = await paidCart();
     const no = async (over: Partial<PaperNotice>) => {
-      const r = await handlePaperNotice(db, request({ eventId: `e-${Math.random()}`, ...over }));
+      const id = `e-${Math.random()}`;
+      const r = await handlePaperNotice(db, request({ eventId: id, rawEventId: id, ...over }));
       expect(r.status).toBe(422);
       expect(String(r.body?.error).length).toBeLessThanOrEqual(300);
       return String(r.body?.error);
@@ -192,7 +228,6 @@ describe("a charge Paper asks for", () => {
     expect(await no({ unitRef: "MA-9999-1", reference: "MA-9999" })).toMatch(/No paid builder piñata/);
     expect(await no({ amountCents: 0 })).toMatch(/whole number of cents/);
     expect(await no({ amountCents: null })).toMatch(/whole number of cents/);
-    expect(await no({ amountCents: MAX_CHARGE_CENTS + 1 })).toMatch(/directly/);
     await db.query(`update builder_multi_gifts set refund_status = 'refunded' where ref = 'MA-1001-2'`);
     expect(await no({ unitRef: "MA-1001-2" })).toMatch(/refunded/);
     await db.query(`insert into builder_multi_log (cart_id, actor, action, at) values ($1, 'stripe', 'dispute', now())`, [cart.id]);
@@ -200,25 +235,43 @@ describe("a charge Paper asks for", () => {
     expect(f.stripe.charges).toEqual([]);
   });
 
-  it("a declined card: the buyer is emailed a payment page, Paper hears needs_customer_action with the link", async () => {
+  it("a declined card: the buyer is emailed a payment page; Paper hears needs_customer_action with expiresAt and NO link", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     const cart = await paidCart();
     f.stripe.chargeMode = "decline";
     const r = await handlePaperNotice(db, request());
-    expect(r).toMatchObject({ status: 200, body: { result: "needs_customer_action", amountCents: 1200 } });
-    const url = String(r.body?.paymentUrl);
-    expect(url).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+    expect(r.status).toBe(200);
+    const expiresAt = new Date(NOW.getTime() + CHARGE_LINK_HOURS * 3_600_000).toISOString();
+    expect(r.body).toEqual({ result: "needs_customer_action", amountCents: 1200, expiresAt });
     const input = f.stripe.chargeSessionInputs[0];
-    expect(input).toMatchObject({ cents: 1200, customer: cart.stripe_customer });
+    expect(input).toMatchObject({ customer: cart.stripe_customer, description: "Upgrade to FedEx 2Day for the piñata to Austin, TX" });
+    expect(input.cents).toBe(f.stripe.charges[0].cents);
     expect(input.expiresAt).toBe(Math.floor(NOW.getTime() / 1000) + CHARGE_LINK_HOURS * 3600);
     expect(unknownTop(chargeSessionParams(input) as Record<string, unknown>, "/v1/checkout/sessions")).toEqual([]);
+    const url = (await charges())[0].payment_url as string;
     const mail = f.mail.sent.at(-1)!;
     expect(mail.mail.subject).toBe("Payment needed for a change to your Piñatagrams order MA-1001");
     expect(mail.mail.text).toContain(url);
-    // asked again: the same link, no new charge attempt that could double up
-    const again = await handlePaperNotice(db, request());
-    expect(again.body).toMatchObject({ result: "needs_customer_action", paymentUrl: url });
+    expect(mail.mail.text).toContain("we couldn't charge your saved card");
+    // asked again (Paper re-asks about hourly): the same answer, no new attempt, no new page
+    vi.setSystemTime(NOW.getTime() + 60 * 60_000);
+    expect((await handlePaperNotice(db, request())).body).toEqual({ result: "needs_customer_action", amountCents: 1200, expiresAt });
     expect(f.stripe.charges).toHaveLength(1);
+    expect(f.stripe.chargeSessionInputs).toHaveLength(1);
+  });
+
+  it("the page closes unpaid: the next ask is 422 (ended without money)", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    f.stripe.chargeMode = "decline";
+    await handlePaperNotice(db, request());
+    const sid = (await charges())[0].link_session_id as string;
+    f.stripe.sessions.get(sid)!.status = "expired";
+    vi.setSystemTime(NOW.getTime() + 24 * 3_600_000);
+    const r = await handlePaperNotice(db, request());
+    expect(r.status).toBe(422);
+    expect(String(r.body?.error)).toMatch(/didn't pay/);
+    expect((await handlePaperNotice(db, request())).status).toBe(422);
   });
 
   it("the bank wanting the buyer (authentication) goes the same way", async () => {
@@ -228,47 +281,64 @@ describe("a charge Paper asks for", () => {
     expect((await handlePaperNotice(db, request())).body).toMatchObject({ result: "needs_customer_action" });
   });
 
-  it("no saved card (the switch was off at Pay): a payment page straight away", async () => {
+  it("no saved card (the switch was off at Pay): a payment page straight away, and the email doesn't mention a saved card", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart(false);
     const r = await handlePaperNotice(db, request());
     expect(r.body).toMatchObject({ result: "needs_customer_action" });
     expect(f.stripe.charges).toEqual([]);
     expect(f.stripe.chargeSessionInputs[0]).toMatchObject({ customer: null, email: "buyer@example.com" });
+    expect(f.mail.sent.at(-1)!.mail.text).not.toMatch(/saved card/);
   });
 
   it("the link paid: Stripe's webhook marks it charged, a receipt goes, and Paper's next ask hears already_charged", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart();
     f.stripe.chargeMode = "decline";
-    const r = await handlePaperNotice(db, request());
-    const sid = [...f.stripe.sessions.keys()].at(-1)!;
-    f.stripe.pay(sid);
+    await handlePaperNotice(db, request());
+    const row = (await charges())[0];
+    f.stripe.pay(row.link_session_id as string);
     const w = await handleStripeEvent(db, {
       id: "evt_link_paid", type: "checkout.session.completed", created: 0, livemode: false,
-      data: { object: { id: sid, client_reference_id: (await charges())[0].id } },
+      data: { object: { id: row.link_session_id, client_reference_id: row.id } },
     });
     expect(w.outcome).toBe("change payment: charged");
     expect((await charges())[0]).toMatchObject({ status: "charged", receipt_status: "sent" });
-    const again = await handlePaperNotice(db, request());
-    expect(again.body).toMatchObject({ result: "already_charged", amountCents: 1200 });
-    expect(r.body?.result).toBe("needs_customer_action");
+    expect((await handlePaperNotice(db, request())).body).toMatchObject({ result: "already_charged", amountCents: 1200 });
   });
 
   it("Stripe not answering: 503 (not known), and the retry uses the same key, so it charges once", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     await paidCart();
     f.stripe.chargeMode = "down";
-    const r = await handlePaperNotice(db, request());
-    expect(r.status).toBe(503);
-    expect((await charges())[0]).toMatchObject({ status: "charging" });
-    // asked again at once: under way
     expect((await handlePaperNotice(db, request())).status).toBe(503);
+    expect((await charges())[0]).toMatchObject({ status: "charging" });
+    expect((await handlePaperNotice(db, request())).status).toBe(503); // under way
     vi.setSystemTime(NOW.getTime() + 3 * 60_000);
     f.stripe.chargeMode = "ok";
-    const later = await handlePaperNotice(db, request());
-    expect(later.body).toMatchObject({ result: "charged" });
+    expect((await handlePaperNotice(db, request())).body).toMatchObject({ result: "charged" });
     expect(new Set(f.stripe.charges.map((c) => c.key)).size).toBe(1);
+  });
+
+  it("any Stripe error that isn't a card decline is 'not known' (503) — never a payment page", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    f.stripe.chargeMode = "invalid";
+    expect((await handlePaperNotice(db, request())).status).toBe(503);
+    expect(f.stripe.chargeSessionInputs).toHaveLength(0);
+  });
+
+  it("still processing: 503, and the next ask READS that payment instead of asking Stripe to make it again", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    f.stripe.chargeMode = "processing";
+    expect((await handlePaperNotice(db, request())).status).toBe(503);
+    const pi = (await charges())[0].payment_intent as string;
+    expect(pi).toBeTruthy();
+    f.stripe.intents.get(pi)!.status = "succeeded";
+    vi.setSystemTime(NOW.getTime() + 3 * 60_000);
+    expect((await handlePaperNotice(db, request())).body).toMatchObject({ result: "charged", chargeId: pi });
+    expect(f.stripe.charges).toHaveLength(1);
   });
 
   it("a charge cut off for more than 23 hours stops for a person (a new try could charge twice)", async () => {
@@ -284,7 +354,28 @@ describe("a charge Paper asks for", () => {
     expect(f.stripe.charges).toEqual([]);
   });
 
-  it("arrives through Paper's signed webhook route like the refund requests", async () => {
+  it("refunded or disputed while a payment page waits: the page is closed and the request ends (422)", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    await paidCart();
+    f.stripe.chargeMode = "decline";
+    await handlePaperNotice(db, request());
+    await db.query(`update builder_multi_gifts set refund_status = 'refunded' where ref = 'MA-1001-1'`);
+    expect((await handlePaperNotice(db, request())).status).toBe(422);
+    const sid = (await charges())[0].link_session_id as string;
+    expect(f.stripe.sessions.get(sid)!.status).toBe("expired");
+  });
+
+  it("a dispute on a change's payment holds the order (no more charges or refunds from Paper)", async () => {
+    vi.stubEnv("PAPER_CHARGES", "on");
+    const cart = await paidCart();
+    const first = await handlePaperNotice(db, request());
+    const pi = (first.body as { chargeId: string }).chargeId;
+    await handleStripeEvent(db, { id: "evt_dp", type: "charge.dispute.created", created: 0, livemode: false, data: { object: { payment_intent: pi } } });
+    expect((await cartById(db, cart.id))!.needs_review).toMatch(/dispute/);
+    expect((await handlePaperNotice(db, request({ eventId: "e-9", rawEventId: "e-9" }))).status).toBe(422);
+  });
+
+  it("arrives through Paper's signed webhook route, with the contract's body", async () => {
     vi.stubEnv("PAPER_CHARGES", "on");
     const secret = "notify-secret-for-tests-0123456789abcdef";
     for (const [k, v] of Object.entries({
@@ -295,8 +386,9 @@ describe("a charge Paper asks for", () => {
     (await import("@/lib/multi/db")).setDbForTests(db);
     await paidCart();
     const raw = JSON.stringify({
-      event: "unit.charge_requested", eventId: "charge-evt-9", reference: "MA-1001", unitRef: "MA-1001-1",
-      paperOrderNumber: 5001, paperUnitNumber: 1, amountCents: 1500, reason: "Message change", requestedBy: "staff@example.com",
+      event: "unit.charge_requested", eventId: "7d0b8a51-2f3c-4e6d-9a8b-1c2d3e4f5a6b", reference: "MA-1001", unitRef: "MA-1001-1",
+      paperOrderNumber: "MA-1001", paperUnitNumber: 1, amountCents: 1500, kind: "shipping_upgrade",
+      description: "Upgrade to FedEx 2Day for the piñata to Austin, TX", reason: "Buyer called", requestedBy: "staff@example.com",
       requestedAt: NOW.toISOString(),
     });
     const { POST } = await import("@/app/api/webhooks/paper/route");

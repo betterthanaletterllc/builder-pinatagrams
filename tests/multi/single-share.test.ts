@@ -62,7 +62,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const cookie = (draw: number, extra = "") => ({ cookie: `${DRAW_COOKIE}=${draw}${extra}` });
+const VISITOR = "testvisitor01";
+const cookie = (draw: number, extra = "") => ({ cookie: `${DRAW_COOKIE}=${draw}.${VISITOR}${extra}` });
 const checkout = async (body: unknown, headers: Record<string, string> = {}) => {
   const r = await runCheckout(f.hub, body, { headers });
   return { ...r, setCookies: r.setCookies ?? [] };
@@ -94,9 +95,13 @@ describe("the share setting", () => {
   it("draws once per visitor, keeps the draw in a cookie, and compares it with the share", () => {
     const fresh = assign(null, 500);
     expect(fresh.setCookies).toHaveLength(1);
-    expect(fresh.setCookies[0]).toMatch(new RegExp(`^${DRAW_COOKIE}=${fresh.draw}; Path=/; Max-Age=15552000; SameSite=Lax; HttpOnly; Secure$`));
-    expect(assign(`${DRAW_COOKIE}=499`, 500)).toMatchObject({ draw: 499, assigned: "stripe", setCookies: [] });
-    expect(assign(`${DRAW_COOKIE}=500`, 500)).toMatchObject({ draw: 500, assigned: "shopify", setCookies: [] });
+    expect(fresh.setCookies[0]).toMatch(new RegExp(`^${DRAW_COOKIE}=${fresh.draw}\\.${fresh.visitor}; Path=/; Max-Age=15552000; SameSite=Lax; HttpOnly; Secure$`));
+    expect(assign(`${DRAW_COOKIE}=499.${VISITOR}`, 500)).toMatchObject({ draw: 499, visitor: VISITOR, assigned: "stripe", setCookies: [] });
+    expect(assign(`${DRAW_COOKIE}=500.${VISITOR}`, 500)).toMatchObject({ draw: 500, assigned: "shopify", setCookies: [] });
+    // an older cookie (the draw alone) keeps its draw and is given a visitor id
+    const older = assign(`${DRAW_COOKIE}=499`, 500);
+    expect(older).toMatchObject({ draw: 499, assigned: "stripe" });
+    expect(older.setCookies[0]).toMatch(new RegExp(`^${DRAW_COOKIE}=499\\.${older.visitor};`));
     // raising the share keeps everyone already on Stripe, and adds more
     expect(assign(`${DRAW_COOKIE}=499`, 1000).assigned).toBe("stripe");
     expect(assign(`${DRAW_COOKIE}=500`, 1000).assigned).toBe("stripe");
@@ -356,13 +361,71 @@ describe("after Stripe's page", () => {
     expect((await carts())[0].status).toBe("expired");
   });
 
-  it("a replaced Stripe page that was paid a moment ago stops the new checkout", async () => {
+  it("a replaced Stripe page that was paid a moment ago: that order stands, and this checkout goes on (never stuck on a 409)", async () => {
     const { r, cart } = await openSingle();
     f.stripe.pay(cart.stripe_session_id!, { customer_details: { email: "buyer@example.com", name: null } });
     await recordPayment(db, await f.stripe.retrieveSession(cart.stripe_session_id!), "test");
     const old = (r.json as { orders: { draftOrderId: string; nonce: string }[] }).orders[0];
     const again = await checkout({ lines: [line()], supersedes: { draftOrderId: old.draftOrderId, nonce: old.nonce } }, cookie(1));
-    expect(again.status).toBe(409);
+    expect(again.status).toBe(200);
+    expect((again.json as { payPath: string }).payPath).toBe("stripe");
+    expect((await carts()).map((c) => c.status)).toEqual(["paid", "awaiting_payment"]);
+  });
+
+  it("the kill switch flipped while a Stripe page is open: the next checkout (Shopify) still closes that page first", async () => {
+    const { r, cart } = await openSingle();
+    const old = (r.json as { orders: { draftOrderId: string; nonce: string }[] }).orders[0];
+    await setKill(db, true, "Sam");
+    const again = await checkout({ lines: [line()], supersedes: { draftOrderId: old.draftOrderId, nonce: old.nonce } }, cookie(1));
+    expect(again.draftInputs).toHaveLength(1);
+    expect(f.stripe.sessions.get(cart.stripe_session_id!)!.status).toBe("expired");
+    expect((await carts())[0].status).toBe("expired");
+  });
+
+  it("the share set back to 0 while a Stripe page is open: the same", async () => {
+    const { r, cart } = await openSingle();
+    const old = (r.json as { orders: { draftOrderId: string; nonce: string }[] }).orders[0];
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "");
+    const again = await checkout({ lines: [line()], supersedes: { draftOrderId: old.draftOrderId, nonce: old.nonce } }, cookie(1));
+    expect(again.draftInputs).toHaveLength(1);
+    expect(f.stripe.sessions.get(cart.stripe_session_id!)!.status).toBe("expired");
+  });
+
+  it("the earlier page can't be closed for sure (Stripe silent): no Shopify draft either", async () => {
+    const { r } = await openSingle();
+    const old = (r.json as { orders: { draftOrderId: string; nonce: string }[] }).orders[0];
+    f.stripe.down = true;
+    const again = await checkout({ lines: [line()], supersedes: { draftOrderId: old.draftOrderId, nonce: old.nonce } }, cookie(1));
+    expect(again.status).toBeGreaterThanOrEqual(500);
     expect(again.draftInputs).toEqual([]);
+  });
+});
+
+describe("after the phase-3 review", () => {
+  it("a Stripe attempt that fails after saving its cart closes that cart (no payable page left behind)", async () => {
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "100");
+    f.stripe.createSession = async () => {
+      throw new Error("Stripe hiccup");
+    };
+    const r = await checkout({ lines: [line()] }, cookie(1));
+    expect(r.draftInputs).toHaveLength(1);
+    expect((await carts()).map((c) => c.status)).toEqual(["expired"]);
+    expect((await rows()).at(-1)).toMatchObject({ path: "shopify", reason: "stripe_payment_unavailable" });
+  });
+
+  it("a Shopify checkout that makes no draft is not counted", async () => {
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "5");
+    const r = await checkout({ lines: [line({ styleId: "no-such-body" })] }, cookie(9000));
+    expect(r.status).not.toBe(200);
+    expect(await rows()).toEqual([]);
+  });
+
+  it("the comparison counts visitors as well as checkouts", async () => {
+    vi.stubEnv("SINGLE_STRIPE_SHARE", "5");
+    await checkout({ lines: [line()] }, cookie(9000));
+    await checkout({ lines: [line()] }, cookie(9000));
+    await checkout({ lines: [line()] }, { cookie: `${DRAW_COOKIE}=9001.othervisitor1` });
+    const cmp = await compareSinglePaths(db, 30, NOW.getTime() + 60_000);
+    expect(cmp.byAssignment.shopify).toMatchObject({ visitors: 2, checkouts: 3 });
   });
 });

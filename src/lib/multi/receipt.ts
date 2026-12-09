@@ -231,29 +231,37 @@ export function refundEmail(cart: CartRow, gift: GiftRow, cents: number, stillSh
   };
 }
 
-/** Phase 3: a change Paper asked to be paid for, charged to the saved card. */
-export function chargeReceiptEmail(cart: CartRow, gift: GiftRow, cents: number, reason: string): ReceiptEmail {
+/** Phase 3: a change Paper asked to be paid for, charged (to the saved
+ *  card, or through the payment page). `what` is Paper's description, the
+ *  words meant for the buyer. */
+export function chargeReceiptEmail(cart: CartRow, gift: GiftRow, totalCents: number, taxCents: number, what: string): ReceiptEmail {
   const subject = `Receipt for a change to your Piñatagrams order ${cart.ref}`;
-  const line = `We've charged ${usd(cents)} to your card for the change you asked us to make to the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}).`;
-  const what = reason ? `The change: ${oneLine(reason)}` : "";
+  const line = `We've charged ${usd(totalCents)}${taxCents > 0 ? ` (including ${usd(taxCents)} sales tax)` : ""} for the change you asked us to make to the piñata for ${oneLine(gift.recipient.name)}.`;
+  const change = what ? `The change: ${oneLine(what)}` : "";
   return {
     subject,
-    text: `${line}\n${what ? `${what}\n` : ""}\nOrder reference: ${cart.ref} (${gift.ref})`,
-    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><p>${esc(line)}</p>${what ? `<p>${esc(what)}</p>` : ""}<p style="color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+    text: `${line}\n${change ? `${change}\n` : ""}\nOrder reference: ${cart.ref} (${gift.ref})\n\n${footerText()}`,
+    html: frame(
+      "Thanks — that's paid",
+      `<p style="font-size:15px">${esc(line)}</p>${change ? `<p style="font-size:15px">${esc(change)}</p>` : ""}<p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p>`,
+    ),
   };
 }
 
-/** Phase 3: the saved card couldn't be charged (or there is none): a link
- *  to pay for the change on Stripe's page. */
-export function chargeLinkEmail(cart: CartRow, gift: GiftRow, cents: number, reason: string, url: string): ReceiptEmail {
+/** Phase 3: a link to pay for the change on Stripe's page — the saved card
+ *  couldn't be charged, or no card was saved. */
+export function chargeLinkEmail(cart: CartRow, gift: GiftRow, totalCents: number, what: string, url: string, hadCard: boolean): ReceiptEmail {
   const subject = `Payment needed for a change to your Piñatagrams order ${cart.ref}`;
-  const line = `The change you asked us to make to the piñata for ${oneLine(gift.recipient.name)} (${gift.summary.title}) costs ${usd(cents)}, and we couldn't charge your saved card for it.`;
-  const what = reason ? `The change: ${oneLine(reason)}` : "";
-  const ask = "Please pay on Stripe's secure page within 23 hours:";
+  const line = `The change you asked us to make to the piñata for ${oneLine(gift.recipient.name)} costs ${usd(totalCents)}${hadCard ? ", and we couldn't charge your saved card for it" : ""}.`;
+  const change = what ? `The change: ${oneLine(what)}` : "";
+  const ask = "Please pay on Stripe's secure page within 23 hours. We make the change once it's paid.";
   return {
     subject,
-    text: `${line}\n${what ? `${what}\n` : ""}\n${ask}\n${url}\n\nOrder reference: ${cart.ref} (${gift.ref})`,
-    html: `<!doctype html><html><body style="font-family:Arial,Helvetica,sans-serif;color:#1f2a44"><div style="max-width:560px;margin:0 auto;padding:24px 16px"><p>${esc(line)}</p>${what ? `<p>${esc(what)}</p>` : ""}<p>${esc(ask)}</p><p><a href="${esc(url)}" style="color:#3b4cca;font-weight:bold">Pay ${usd(cents)}</a></p><p style="color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p></div></body></html>`,
+    text: `${line}\n${change ? `${change}\n` : ""}\n${ask}\n${url}\n\nOrder reference: ${cart.ref} (${gift.ref})\n\n${footerText()}`,
+    html: frame(
+      "Payment needed for your change",
+      `<p style="font-size:15px">${esc(line)}</p>${change ? `<p style="font-size:15px">${esc(change)}</p>` : ""}<p style="font-size:15px">${esc(ask)}</p><p><a href="${esc(url)}" style="color:#3b4cca;font-weight:bold">Pay ${usd(totalCents)}</a></p><p style="font-size:13px;color:#55607a">Order reference: <strong>${esc(cart.ref)}</strong> (${esc(gift.ref)})</p>`,
+    ),
   };
 }
 

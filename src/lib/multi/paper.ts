@@ -310,6 +310,14 @@ export type PaperNotice = {
   /** unit.carrier_changed: the service it ships by now ("USPS Priority
    *  Mail", "USPS First Class Mail", "FedEx 2Day"). */
   service?: string;
+  /** The eventId exactly as sent ("" = none; `eventId` then has a
+   *  stand-in made from the unit and tracking number, for shipped notices). */
+  rawEventId?: string;
+  /** unit.charge_requested (paper-next docs/channel-charges.md): the kind of
+   *  change ("shipping_upgrade"; unknown = "other") and Paper's words for
+   *  the buyer (≤200). `reason` is staff's words, not for the buyer. */
+  kind?: string;
+  description?: string;
   /** unit.refund_requested (round 2, contract C) */
   amountCents?: number | null;
   includesShipping?: boolean | null;
@@ -353,6 +361,9 @@ export function verifyPaperNotice(rawBody: string, header: string | null, secret
     amountCents: Number.isInteger(j.amountCents) ? (j.amountCents as number) : null,
     includesShipping: typeof j.includesShipping === "boolean" ? j.includesShipping : null,
     requestedBy: text("requestedBy"),
+    rawEventId: text("eventId"),
+    kind: text("kind"),
+    description: text("description"),
   };
 }
 

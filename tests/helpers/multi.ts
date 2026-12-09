@@ -87,7 +87,7 @@ export class FakeStripe implements StripePort {
   charges: ChargeInput[] = [];
   chargeKeys = new Map<string, StripePaymentIntent | StripeError>();
   /** What the bank does with the next off-session charge. */
-  chargeMode: "ok" | "decline" | "auth" | "down" | "processing" = "ok";
+  chargeMode: "ok" | "decline" | "auth" | "down" | "processing" | "invalid" = "ok";
   private n = 0;
 
   private check() {
@@ -258,6 +258,7 @@ export class FakeStripe implements StripePort {
     if (again instanceof StripeError) throw again;
     if (again) return again;
     if (this.chargeMode === "down") throw new StripeError("Stripe unreachable", 0, "unreachable", null);
+    if (this.chargeMode === "invalid") throw new StripeError("Keys for idempotent requests can only be used with the same parameters", 400, "idempotency_error", "idempotency_error");
     this.check();
     this.charges.push(input);
     const id = `pi_charge_${++this.n}`;
@@ -278,6 +279,7 @@ export class FakeStripe implements StripePort {
       setup_future_usage: null,
     };
     this.chargeKeys.set(input.key, pi);
+    this.intents.set(pi.id, { ...pi });
     return pi;
   }
 

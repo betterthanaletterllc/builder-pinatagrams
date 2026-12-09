@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { addressKey, formatAddress, type CartLine } from "../flow";
 import type { AttributeInput } from "../order-core";
 import { releaseCart, startMultiCheckout } from "./checkout";
+import { multiBackendReady } from "./config";
 import { getDb, type Db } from "./db";
 import { requestInfo } from "./http";
 import {
@@ -35,6 +36,8 @@ export type SingleRouting = {
   attributes: AttributeInput[];
   /** Set-Cookie values to add to the Shopify checkout's answer. */
   cookies: string[];
+  /** Record the checkout for the comparison, once Shopify's draft exists. */
+  commit?: () => Promise<void>;
 };
 
 const UNTOUCHED: SingleRouting = { handled: null, attributes: [], cookies: [] };
@@ -76,10 +79,10 @@ async function record(
 ): Promise<void> {
   try {
     await db.query(
-      `insert into builder_pay_checkouts (id, at, draw, share_bp, assigned, path, reason, cart_id, host, flow)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      `insert into builder_pay_checkouts (id, at, draw, share_bp, assigned, path, reason, cart_id, host, flow, visitor)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [row.id, nowIso(), row.a.draw, row.a.shareBp, row.a.assigned, row.path, row.reason?.slice(0, 80) ?? null,
-        row.cartId, row.host || "unknown-host", row.flow],
+        row.cartId, row.host || "unknown-host", row.flow, row.a.visitor],
     );
   } catch (e) {
     // The comparison loses one row; the buyer's checkout goes on.
@@ -87,22 +90,74 @@ async function record(
   }
 }
 
-export async function routeSingle(req: Request, body: Record<string, unknown>): Promise<SingleRouting> {
-  if (!shareConfigured()) return UNTOUCHED;
-  let db: Db;
+/** A promise that gives up after `ms` (the work itself goes on). */
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | typeof TIMED_OUT> {
+  let t: ReturnType<typeof setTimeout>;
+  return Promise.race([
+    p.finally(() => clearTimeout(t)),
+    new Promise<typeof TIMED_OUT>((resolve) => {
+      t = setTimeout(() => resolve(TIMED_OUT), ms);
+    }),
+  ]);
+}
+const TIMED_OUT = Symbol("timed out");
+/** The Stripe attempt's share of the checkout's time: past it, the cart
+ *  goes to Shopify while there is still time for Shopify's own work (the
+ *  browser gives up at 45 seconds, the route at 60). */
+const STRIPE_BUDGET_MS = 20_000;
+/** Reading the kill switch: slower than this counts as killed. */
+const SWITCH_READ_MS = 3_000;
+
+/** Close a Stripe cart this attempt made but won't use (it failed part-way,
+ *  or answered after the cart went to Shopify): no page may stay payable. */
+async function closeUnused(db: Db, clientKey: string): Promise<void> {
   try {
-    db = await getDb();
+    const c = await db.query<{ token: string; status: string }>(`select token, status from builder_multi_carts where client_key = $1`, [clientKey]);
+    const cart = c.rows[0];
+    if (cart && cart.status === "awaiting_payment") await releaseCart(db, cart.token);
+  } catch (e) {
+    console.error(`single share: couldn't close an unused Stripe cart: ${e instanceof Error ? e.message : e}`);
+  }
+}
+
+export async function routeSingle(req: Request, body: Record<string, unknown>): Promise<SingleRouting> {
+  // A Stripe page this checkout replaces is closed FIRST — whatever the
+  // share setting says now (it may have been switched off or killed since
+  // that page opened): the buyer must never have two pages that can both
+  // take money. (Only a cart that came from the Stripe path carries such
+  // an id, so today's checkout never gets here.)
+  const replacesToken = tokenFromPendingId((body?.supersedes as Record<string, unknown> | undefined)?.draftOrderId);
+  let db: Db | null = null;
+  if (replacesToken && multiBackendReady()) {
+    const unsure = json({ error: "We couldn't update your earlier payment page — nothing was charged. Please try again in a minute." }, 503, []);
+    try {
+      db = await getDb();
+      const r = await withTimeout(releaseCart(db, replacesToken), SWITCH_READ_MS * 3);
+      if (r === TIMED_OUT) return { handled: unsure, attributes: [], cookies: [] };
+      // Paid a moment ago in another tab: that order stands, and this
+      // checkout is a new one (as on Shopify's path). Anything else unclear
+      // stops here.
+      if (!r.ok && r.code !== "already_paid") return { handled: json({ error: r.error }, r.status, []), attributes: [], cookies: [] };
+    } catch (e) {
+      console.error(`single share: couldn't close the replaced Stripe page: ${e instanceof Error ? e.message : e}`);
+      return { handled: unsure, attributes: [], cookies: [] };
+    }
+  }
+
+  if (!shareConfigured()) return UNTOUCHED;
+  try {
+    db ??= await getDb();
   } catch (e) {
     console.error(`single share: no database, everyone to Shopify: ${e instanceof Error ? e.message : e}`);
     return UNTOUCHED;
   }
-  if (await killedByStaff(db)) return UNTOUCHED;
+  const killed = await withTimeout(killedByStaff(db), SWITCH_READ_MS);
+  if (killed === TIMED_OUT || killed) return UNTOUCHED;
 
   const a = assign(req.headers.get("cookie"));
   const info = requestInfo(req, body?.previewVariant);
   const id = newId("pc");
   const cookies = [...a.setCookies];
-  const replacesToken = tokenFromPendingId((body?.supersedes as Record<string, unknown> | undefined)?.draftOrderId);
   let reason: string | null = null;
   // Only carts of exactly one piñata are compared, and only they may go to
   // Stripe; anything bigger is today's checkout (with no attributes).
@@ -113,24 +168,31 @@ export async function routeSingle(req: Request, body: Record<string, unknown>): 
     reason = a.cameBack ? "came_back" : blocked;
     if (!reason) {
       const line = (body.lines as CartLine[])[0];
+      const clientKey = `single-${randomBytes(18).toString("base64url")}`;
+      const attempt = startMultiCheckout(
+        db,
+        {
+          gifts: [giftFromLine(line)],
+          email: typeof body.email === "string" ? body.email : "",
+          clientKey,
+          expectedTotalCents: 0,
+          discountCodes: Array.isArray(body.discountCodes) ? body.discountCodes : body.discountCode != null ? [body.discountCode] : [],
+          clientIp: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "",
+          clientUa: req.headers.get("user-agent") ?? "",
+          analytics: body.analytics,
+          ...info,
+        },
+        { single: { draw: a.draw } },
+      );
       try {
-        const r = await startMultiCheckout(
-          db,
-          {
-            gifts: [giftFromLine(line)],
-            email: typeof body.email === "string" ? body.email : "",
-            clientKey: `single-${randomBytes(18).toString("base64url")}`,
-            expectedTotalCents: 0,
-            replacesToken,
-            discountCodes: Array.isArray(body.discountCodes) ? body.discountCodes : body.discountCode != null ? [body.discountCode] : [],
-            clientIp: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "",
-            clientUa: req.headers.get("user-agent") ?? "",
-            analytics: body.analytics,
-            ...info,
-          },
-          { single: { draw: a.draw } },
-        );
-        if (r.ok) {
+        const r = await withTimeout(attempt, STRIPE_BUDGET_MS);
+        if (r === TIMED_OUT) {
+          // Too slow (Paper or Stripe Tax dragging): Shopify now, and the
+          // page this attempt may still open is closed as soon as it exists.
+          const dbNow = db;
+          void attempt.then(() => closeUnused(dbNow, clientKey)).catch(() => {});
+          reason = "stripe_slow";
+        } else if (r.ok) {
           const cart = await db.query<{ id: string }>(`select id from builder_multi_carts where token = $1`, [r.token]);
           await record(db, { id, a, path: "stripe", reason: null, cartId: cart.rows[0]?.id ?? null, host: info.reqHost, flow: info.flow });
           // The same answer the Shopify checkout gives, so the page records a
@@ -158,34 +220,22 @@ export async function routeSingle(req: Request, body: Record<string, unknown>): 
             attributes: [],
             cookies: [],
           };
+        } else {
+          reason = `stripe_${r.code}`.slice(0, 80);
+          await closeUnused(db, clientKey);
         }
-        if (r.code === "already_paid") {
-          // The Stripe page this checkout replaces was paid a moment ago.
-          return { handled: json({ error: r.error }, 409, cookies), attributes: [], cookies: [] };
-        }
-        reason = `stripe_${r.code}`.slice(0, 80);
       } catch (e) {
         console.error(`single share: the Stripe path failed, sending the cart to Shopify: ${e instanceof Error ? e.stack ?? e.message : e}`);
         reason = "stripe_error";
+        await closeUnused(db, clientKey);
       }
     }
   }
 
-  // To Shopify. A Stripe page this checkout replaces is closed first: the
-  // buyer must never have two pages that can both take money.
-  if (replacesToken) {
-    const stop = await releaseCart(db, replacesToken).catch(() => ({
-      ok: false as const,
-      status: 502,
-      code: "payment_unavailable",
-      error: "We couldn't update your earlier payment page — nothing was charged. Please try again in a minute.",
-    }));
-    if (!stop.ok) return { handled: json({ error: stop.error }, stop.status, cookies), attributes: [], cookies: [] };
-  }
   if (!isSingle) return { handled: null, attributes: [], cookies };
   // The "came back from Stripe" note has done its job.
   if (a.cameBack) cookies.push(clearBackCookie());
-  await record(db, { id, a, path: "shopify", reason, cartId: null, host: info.reqHost, flow: info.flow });
+  const dbNow = db;
   return {
     handled: null,
     attributes: [
@@ -194,5 +244,7 @@ export async function routeSingle(req: Request, body: Record<string, unknown>): 
       { key: "_payCheckout", value: id },
     ],
     cookies,
+    // counted once Shopify's draft exists (a refused cart isn't a checkout)
+    commit: () => record(dbNow, { id, a, path: "shopify", reason, cartId: null, host: info.reqHost, flow: info.flow }),
   };
 }

@@ -1,4 +1,5 @@
 import { sendConversions } from "./conversions";
+import { staleCharges } from "./charge";
 import { createHash } from "node:crypto";
 import { ART_REMEMBER_MS } from "./art-hash";
 import { alertEmail } from "./config";
@@ -156,6 +157,13 @@ export async function sweep(db: Db, opts: { budgetMs?: number } = {}): Promise<S
     out.shippedEmails = await reconcileShipping(db, { deadline });
   } catch (e) {
     console.error(`multi sweep: shipping catch-up failed: ${e instanceof Error ? e.message : e}`);
+  }
+
+  // (phase 3) a change charge left "under way" for hours: tell a person once
+  try {
+    await staleCharges(db);
+  } catch (e) {
+    console.error(`multi sweep: charge check failed: ${e instanceof Error ? e.message : e}`);
   }
 
   // Unpaid carts older than a week go — but ONLY ones that cannot have been

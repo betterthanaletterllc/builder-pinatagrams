@@ -1,4 +1,4 @@
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { multiMissing } from "./config";
 import type { Db } from "./db";
 import { nowIso } from "./store";
@@ -84,10 +84,14 @@ export function readCookie(header: string | null, name: string): string | null {
   return null;
 }
 
+/** The cookie's value: "4821.k3J2h1G0f9E8" — the draw, then a random id
+ *  for the visitor (the comparison counts visitors as well as checkouts).
+ *  A draw without an id (an older cookie) is kept and given one. */
 export function parseDraw(v: string | null): number | null {
-  if (!v || !/^\d{1,4}$/.test(v)) return null;
-  return Number(v);
+  const m = /^(\d{1,4})(?:\.[A-Za-z0-9_-]{8,24})?$/.exec(v ?? "");
+  return m ? Number(m[1]) : null;
 }
+const visitorOf = (v: string | null): string | null => /^\d{1,4}\.([A-Za-z0-9_-]{8,24})$/.exec(v ?? "")?.[1] ?? null;
 
 // Secure in a production build (https), as the staff cookie: `next dev`
 // over plain http would otherwise drop it and draw again on every checkout.
@@ -99,6 +103,8 @@ export const clearBackCookie = () => cookie(BACK_COOKIE, "", 0);
 
 export type Assignment = {
   draw: number;
+  /** A random id for this visitor, kept with the draw. */
+  visitor: string;
   shareBp: number;
   assigned: "stripe" | "shopify";
   /** The buyer backed out of Stripe's page within the last day. */
@@ -110,14 +116,18 @@ export type Assignment = {
 /** The visitor's path: their draw (drawn now if they have none) against
  *  the share. */
 export function assign(cookieHeader: string | null, shareBp = shareBasisPoints()): Assignment {
-  const had = parseDraw(readCookie(cookieHeader, DRAW_COOKIE));
+  const raw = readCookie(cookieHeader, DRAW_COOKIE);
+  const had = parseDraw(raw);
   const draw = had ?? randomInt(10_000);
+  const known = visitorOf(raw);
+  const visitor = known ?? randomBytes(9).toString("base64url");
   return {
     draw,
+    visitor,
     shareBp,
     assigned: draw < shareBp ? "stripe" : "shopify",
     cameBack: readCookie(cookieHeader, BACK_COOKIE) === "1",
-    setCookies: had === null ? [cookie(DRAW_COOKIE, String(draw), DRAW_MAX_AGE)] : [],
+    setCookies: had === null || !known ? [cookie(DRAW_COOKIE, `${draw}.${visitor}`, DRAW_MAX_AGE)] : [],
   };
 }
 

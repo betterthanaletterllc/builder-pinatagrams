@@ -71,6 +71,10 @@ function StatsRow({ label, p }: { label: string; p: PathStats }) {
   return (
     <tr>
       <td>{label}</td>
+      <td className={s.num}>
+        {p.visitors}
+        <div className={s.small}>{pct(p.visitorConversion)} paid</div>
+      </td>
       <td className={s.num}>{p.checkouts}</td>
       <td className={s.num}>{p.paid}</td>
       <td className={s.num}>{pct(p.conversion)}</td>
@@ -95,6 +99,7 @@ async function SingleShare({ db }: { db: Db }) {
     <thead>
       <tr>
         <th></th>
+        <th className={s.num}>Visitors</th>
         <th className={s.num}>Checkouts</th>
         <th className={s.num}>Paid</th>
         <th className={s.num}>Conversion</th>
@@ -123,7 +128,8 @@ async function SingleShare({ db }: { db: Db }) {
       </div>
       <p className={s.sub}>
         The last 30 days. &ldquo;By assignment&rdquo; is the fair test: each visitor stays on the side they were
-        drawn for, even when their cart went to Shopify. Refunds and problems are counted for Stripe carts only;
+        drawn for, even when their cart went to Shopify. Read the visitors&apos; share that paid first (a buyer who
+        presses Checkout twice is one visitor); the checkout columns count every press. Refunds and problems are counted for Stripe carts only;
         Shopify&apos;s are in Shopify admin (orders whose additional details say <code>_payPath: shopify</code>).
       </p>
       <table className={s.table}>

@@ -1,5 +1,5 @@
 import type { Db } from "./db";
-import { chargeLinkPaid } from "./charge";
+import { cartOfChargePayment, chargeLinkPaid } from "./charge";
 import { recordPayment, settleCart } from "./settle";
 import { cartById, cartByPaymentIntent, flagForReview, logEvent, nowIso, releaseCodes } from "./store";
 import { stripe, type StripeEvent, type StripeSession } from "./stripe";
@@ -78,7 +78,15 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
       // fulfillment knows nothing of it. Say so.
       const pi = typeof obj.payment_intent === "string" ? obj.payment_intent : null;
       const cart = pi ? await cartByPaymentIntent(db, pi) : null;
-      if (!cart) return done(null, "not ours");
+      if (!cart) {
+        // (phase 3) a change's payment refunded in Stripe: a person checks it
+        const change = pi ? await cartOfChargePayment(db, pi) : null;
+        if (!change) return done(null, "not ours");
+        const why = `A payment for a change to ${change.giftRef} was refunded in Stripe directly — check whether the change should still be made`;
+        await flagForReview(db, change.cartId, why);
+        await logEvent(db, { cartId: change.cartId, actor: "stripe", action: "needs_review", detail: { why } });
+        return done(change.cartId, "change refund outside builder");
+      }
       // Every refund made from the staff page carries its piñata's
       // reference in Stripe. Count those, in Stripe itself — not in our
       // rows, which may not have heard back from Stripe yet.
@@ -130,7 +138,10 @@ export async function handleStripeEvent(db: Db, event: StripeEvent): Promise<Han
 
     case "charge.dispute.created": {
       const pi = typeof obj.payment_intent === "string" ? obj.payment_intent : null;
-      const cart = pi ? await cartByPaymentIntent(db, pi) : null;
+      // (phase 3) a dispute on a change's payment counts for the order too:
+      // no more charges or refunds from Paper until a person has looked
+      const changeOf = pi ? await cartOfChargePayment(db, pi) : null;
+      const cart = pi ? ((await cartByPaymentIntent(db, pi)) ?? (changeOf ? await cartById(db, changeOf.cartId) : null)) : null;
       if (!cart) return done(null, "not ours");
       await flagForReview(db, cart.id, "The buyer's bank opened a dispute (chargeback) on this payment — see Stripe");
       await logEvent(db, { cartId: cart.id, actor: "stripe", action: "dispute" });
