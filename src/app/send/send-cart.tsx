@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DateCalendar from "@/app/design/date-calendar";
 import { trackBeginCheckout } from "@/lib/analytics";
-import { readAnalyticsIds } from "@/lib/analytics-ids";
+import { readAnalyticsIds, readGclid } from "@/lib/analytics-ids";
 import { type Carrier, type DeliveryConfig } from "@/lib/delivery";
 import {
   EMPTY_ADDRESS,
@@ -551,7 +551,8 @@ export default function SendCart(p: Props) {
       // before opening another (it ignores it when it's this same cart).
       const replaces = current.lastToken;
       const preview = previewVariantName();
-      const analytics = readAnalyticsIds();
+      const gclid = readGclid();
+      const analytics = { ...readAnalyticsIds(), ...(gclid ? { gclid } : {}) };
       let res: Response;
       try {
         res = await fetch("/api/multi/checkout", {

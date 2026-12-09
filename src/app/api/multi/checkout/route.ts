@@ -54,6 +54,8 @@ export async function POST(req: Request) {
       discountCodes: body?.discountCodes,
       priorityConfirmed: body?.priorityConfirmed,
       marketingOptIn: body?.marketingOptIn,
+      clientIp: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "",
+      clientUa: req.headers.get("user-agent") ?? "",
       analytics: body?.analytics,
       ...requestInfo(req, body?.previewVariant),
     });

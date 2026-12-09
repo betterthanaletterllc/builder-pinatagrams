@@ -23,7 +23,11 @@ create table if not exists builder_multi_carts (
   buyer_email         text not null,
   buyer_name          text,
   buyer_phone         text,                        -- for the carrier (FedEx needs one on every label)
-  marketing_opt_in    boolean,                     -- the buyer ticked "send me news and offers" (null: carts from before it was asked)
+  marketing_opt_in    boolean,
+  meta_capi           text not null default 'none' check (meta_capi in ('none', 'sending', 'sent', 'skipped', 'failed')),
+  meta_capi_at        timestamptz,
+  google_ads          text not null default 'none' check (google_ads in ('none', 'sending', 'sent', 'skipped', 'failed')),
+  google_ads_at       timestamptz,                     -- the buyer ticked "send me news and offers" (null: carts from before it was asked)
   merch_cents         integer not null check (merch_cents >= 0),
   shipping_cents      integer not null check (shipping_cents >= 0),
   discount_cents      integer not null default 0 check (discount_cents >= 0),
@@ -172,3 +176,7 @@ alter table builder_multi_carts add column if not exists marketing_opt_in boolea
 alter table builder_multi_gifts drop constraint if exists builder_multi_gifts_paper_cancel_check;
 alter table builder_multi_gifts add constraint builder_multi_gifts_paper_cancel_check
   check (paper_cancel in ('cancelled', 'too_late', 'paper_decides'));
+alter table builder_multi_carts add column if not exists meta_capi text not null default 'none';
+alter table builder_multi_carts add column if not exists meta_capi_at timestamptz;
+alter table builder_multi_carts add column if not exists google_ads text not null default 'none';
+alter table builder_multi_carts add column if not exists google_ads_at timestamptz;

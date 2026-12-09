@@ -1,3 +1,4 @@
+import { sendConversions } from "./conversions";
 import { createHash } from "node:crypto";
 import { POSTHOG_HOST, POSTHOG_KEY } from "../analytics-config";
 import type { Db } from "./db";
@@ -430,7 +431,11 @@ export async function settleCart(
     await recordTax(db, cart, g, force);
   }
   // (not for a cart that was flagged on this pass — e.g. a test payment)
-  if (!(await cartById(db, cart.id))?.needs_review) await reportPaid(db, cart, gifts);
+  if (!(await cartById(db, cart.id))?.needs_review) {
+    await reportPaid(db, cart, gifts);
+    // server-side purchase conversions, each behind its own switch
+    await sendConversions(db, (await cartById(db, cart.id)) ?? cart, gifts);
+  }
 
   cart = (await cartById(db, cart.id))!;
   gifts = await giftsOf(db, cart.id);

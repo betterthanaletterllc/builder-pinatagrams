@@ -106,6 +106,11 @@ export type CartRow = {
   buyer_phone: string | null;
   /** The buyer ticked the marketing opt-in on /send (null: not asked). */
   marketing_opt_in: boolean | null;
+  /** Server-side purchase conversions (lib/multi/conversions). */
+  meta_capi: "none" | "sending" | "sent" | "skipped" | "failed";
+  meta_capi_at: Date | string | null;
+  google_ads: "none" | "sending" | "sent" | "skipped" | "failed";
+  google_ads_at: Date | string | null;
   merch_cents: number;
   shipping_cents: number;
   discount_cents: number;
@@ -144,6 +149,14 @@ export type CartAnalytics = {
   /** classic | library | custom, one per gift. */
   tiers?: string[];
   addonGifts?: number;
+  /** For server-side conversions (lib/multi/conversions): Meta's browser
+   *  ids, Google's click id, and — only while Meta's switch is on — the
+   *  buyer's IP and browser at Pay. */
+  fbp?: string;
+  fbc?: string;
+  gclid?: string;
+  clientIp?: string;
+  clientUa?: string;
 };
 
 /** What the buyer saw for a gift — kept for the receipt and the pages. */

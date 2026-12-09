@@ -52,6 +52,16 @@ function cookie(name: string): string | undefined {
   return undefined;
 }
 
+/** Google's ad click id, from the `_gcl_aw` cookie Google's tag writes
+ *  ("GCL.<time>.<gclid>"). Read only by the group checkout (/send), for its
+ *  server-side Google Ads conversion (lib/multi/conversions). */
+export function readGclid(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  const raw = clean(cookie("_gcl_aw"));
+  const id = raw?.split(".").slice(2).join(".");
+  return id && /^[\w-]{10,200}$/.test(id) ? id : undefined;
+}
+
 /** GA4 client id from the `_ga` cookie ("GA1.1.123456789.1690000000" →
  *  "123456789.1690000000" — the last two dot-separated fields). */
 function gaClientId(): string | undefined {

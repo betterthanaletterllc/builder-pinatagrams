@@ -26,6 +26,7 @@ import {
   type World,
 } from "./quote";
 import { alertStaff } from "./alert";
+import { keepClientInfo } from "./conversions";
 import { paper, type PaperIntakeBody } from "./paper";
 import {
   bodyProblem,
@@ -103,6 +104,10 @@ export type StartInput = {
   priorityConfirmed?: unknown;
   /** The buyer ticked "send me news and offers" (unticked by default). */
   marketingOptIn?: unknown;
+  /** The request's IP and browser — kept only while Meta's conversion
+   *  switch is on (lib/multi/conversions). */
+  clientIp?: string;
+  clientUa?: string;
   /** Ignored: nobody is asked for a phone (the owner's rule, 2026-12-08).
    *  Accepted so an older page that still sends one isn't refused. */
   phone?: unknown;
@@ -364,6 +369,18 @@ function unitRefusal(field: string): string {
   if (field.endsWith("requestedDate")) return "One of the delivery dates is no longer available — pick another date.";
   if (field.startsWith("buyer.email")) return "That email address can't be used for an order — check it and try again.";
   return "One of the piñatas can't be ordered as it is just now — nothing was charged. Please try again, or contact us.";
+}
+
+/** Google's click id, as the browser read it from Google's own cookie. */
+function clickId(raw: unknown): { gclid?: string } {
+  const v = raw && typeof raw === "object" ? (raw as Record<string, unknown>).gclid : undefined;
+  return typeof v === "string" && /^[\w-]{10,200}$/.test(v) ? { gclid: v } : {};
+}
+
+function clientInfo(ip?: string, ua?: string): { clientIp?: string; clientUa?: string } {
+  const goodIp = typeof ip === "string" && /^[0-9a-fA-F.:]{3,45}$/.test(ip) ? ip : "";
+  const goodUa = typeof ua === "string" ? ua.replace(/[\u0000-\u001f]/g, "").slice(0, 400) : "";
+  return { ...(goodIp ? { clientIp: goodIp } : {}), ...(goodUa ? { clientUa: goodUa } : {}) };
 }
 
 /** The next cart number ("MA-1001"). A number taken by a cart that then
@@ -746,6 +763,10 @@ export async function startMultiCheckout(
     tiers: input.gifts.map((g) => graphicTier(g.graphic) ?? "library"),
     addonGifts: priced.filter((g) => g.line.addons.length > 0).length,
     shipOffCents: offs.reduce((s, o) => s + o.shippingCents, 0),
+    ...(ids._fbp ? { fbp: ids._fbp } : {}),
+    ...(ids._fbc ? { fbc: ids._fbc } : {}),
+    ...clickId(input.analytics),
+    ...(keepClientInfo() ? clientInfo(input.clientIp, input.clientUa) : {}),
   };
   const discountLabel = usedCodes.length ? `Discount (${usedCodes.map((c) => c.code).join(", ")})` : "";
   try {
