@@ -1,20 +1,19 @@
 "use client";
 
 import Image from "next/image";
-import { useRef, useState, type CSSProperties, type PointerEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import BoxPreview from "@/app/design/box-preview";
 import type { GraphicChoice } from "@/lib/flow";
 import type { HubBodyStyle } from "@/lib/hub";
-import { PINATA_HEIGHT_IN } from "../lib/text";
 import type { BoxInterior, StepId } from "../lib/types";
 import { previewArt } from "../ui/box-thumb";
 import { Skeleton } from "../ui/feedback";
-import { ChevronLeft, ChevronRight, Height, ZoomIn } from "../ui/icons";
+import { ChevronLeft, ChevronRight } from "../ui/icons";
 import f from "./flow.module.css";
 
-// Where the box's left side sits in its photo, as a share of the photo's
-// width, when a style has no label zone to measure from (~0.17 for most).
-const BOX_EDGE = 0.17;
+// A press that travels less than this is a tap (it opens the close-up);
+// anything longer is a drag or a swipe.
+const TAP_SLOP = 10;
 
 // The brand confetti message card (Confetti Birthday's graphics/message):
 // custom designs and hub graphics preview AND print on it (v1's rule —
@@ -32,9 +31,9 @@ export function messageCardFor(g: GraphicChoice | null): string | null {
  * The Stage: the real box photo with the chosen art composited on it
  * (BoxPreview, shared with v1), on every step. The Card step opens the box
  * to show the message printed inside the lid. Step 1 adds a band ABOVE the
- * photo — the body chip ("Googly · Change piñata") and the zoom control —
- * and the size in the white space left of the box, so nothing ever sits on
- * the piñata or the box.
+ * photo with the body chip ("Googly · Change piñata" — back to the piñata
+ * picker) and arrows beside the box to try the other piñatas on this label;
+ * a tap on the box itself shows the label up close.
  */
 export default function Stage({
   step,
@@ -56,10 +55,12 @@ export default function Stage({
   message: string;
   filling: string | null;
   box: BoxInterior | null;
+  /** Step 1's chip: back to the piñata picker. */
   onBody?: () => void;
   /** Step 1: a sideways swipe on the box changes the body style
    *  (1 = next, -1 = previous). */
   onSwipe?: (dir: 1 | -1) => void;
+  /** Step 1: a tap on the box opens the label up close. */
   onZoom?: () => void;
   loading?: boolean;
   empty?: ReactNode;
@@ -71,26 +72,29 @@ export default function Stage({
   // shopper's own design (their photos) is never recorded.
   const privateArt = graphic?.type === "custom";
   const showBody = !loading && step === "design" && !!style && !!onBody;
-  const showZoom = !loading && step === "design" && !!graphic && !!onZoom;
+  const canZoom = !loading && step === "design" && !!graphic && !!onZoom;
   const showFilling = !loading && step === "deliver" && !!style && !!fillingImage && !!filling;
-  const showSize = !loading && step === "design" && !!style;
-  // The box's left side in its photo (the label spans the front).
-  const leftEdge = style?.logoZone?.x ?? BOX_EDGE;
   // Swipe: a mostly-sideways drag of 40px+ on the box. Vertical drags stay
   // page scrolls (touch-action: pan-y on the view).
   const canSwipe = !loading && step === "design" && !!style && !!onSwipe;
   const start = useRef<{ x: number; y: number; id: number } | null>(null);
+  // The press that just ended travelled: the click it may still fire on the
+  // box is the end of a drag, not a tap.
+  const dragged = useRef(false);
   const [enter, setEnter] = useState<1 | -1 | null>(null);
   const down = (e: PointerEvent<HTMLDivElement>) => {
-    if (!canSwipe || (e.pointerType === "mouse" && e.button !== 0)) return;
+    dragged.current = false;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     start.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
   };
   const up = (e: PointerEvent<HTMLDivElement>) => {
     const s0 = start.current;
     start.current = null;
-    if (!canSwipe || !onSwipe || !s0 || s0.id !== e.pointerId) return;
+    if (!s0 || s0.id !== e.pointerId) return;
     const dx = e.clientX - s0.x;
     const dy = e.clientY - s0.y;
+    dragged.current = Math.hypot(dx, dy) > TAP_SLOP;
+    if (!canSwipe || !onSwipe) return;
     if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
     // swipe left = next style, swipe right = previous
     go(dx < 0 ? 1 : -1);
@@ -101,16 +105,23 @@ export default function Stage({
     setEnter(dir);
     onSwipe(dir);
   };
+  const zoom = () => {
+    if (dragged.current) {
+      dragged.current = false;
+      return;
+    }
+    onZoom?.();
+  };
   return (
     <div
       className={`${f.stage}${privateArt ? " ph-no-capture" : ""}`}
       data-step={step}
-      data-bar={showBody || showZoom || undefined}
+      data-bar={showBody || undefined}
     >
-      {(showBody || showZoom) && (
+      {showBody && (
         <div className={f.stageBar}>
-          {showBody && style && (
-            <button type="button" className={f.bodyChip} onClick={onBody} aria-haspopup="dialog">
+          {style && (
+            <button type="button" className={f.bodyChip} onClick={onBody}>
               <span className={f.srOnly}>Piñata style: </span>
               <span className={f.bodyChipArt} aria-hidden="true">
                 <Image
@@ -126,13 +137,6 @@ export default function Stage({
               <span className={f.bodyChipChange}>Change piñata</span>
             </button>
           )}
-          {showZoom && (
-            <button type="button" className={f.zoomBtn} onClick={onZoom} aria-haspopup="dialog">
-              <ZoomIn size={18} />
-              <span className={f.zoomMobile}>Zoom</span>
-              <span className={f.zoomDesk}>8 × 3.9 in label · Zoom</span>
-            </button>
-          )}
         </div>
       )}
 
@@ -144,6 +148,7 @@ export default function Stage({
         onPointerUp={up}
         onPointerCancel={() => {
           start.current = null;
+          dragged.current = true;
         }}
       >
         {loading ? (
@@ -156,6 +161,20 @@ export default function Stage({
             data-mode={mode}
             data-enter={canSwipe && enter ? (enter === 1 ? "next" : "prev") : undefined}
             data-ph-mask
+            {...(canZoom
+              ? {
+                  role: "button",
+                  tabIndex: 0,
+                  "aria-haspopup": "dialog" as const,
+                  "aria-label": "See your label up close",
+                  onClick: zoom,
+                  onKeyDown: (e: KeyboardEvent<HTMLDivElement>) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    onZoom?.();
+                  },
+                }
+              : {})}
           >
             <BoxPreview
               // A new body resets the preview's image-fallback state.
@@ -216,18 +235,6 @@ export default function Stage({
               <ChevronRight size={22} />
             </button>
           </>
-        )}
-        {showSize && (
-          <p
-            className={f.sideStat}
-            data-arrows={canSwipe || undefined}
-            style={{ "--edge": leftEdge } as CSSProperties}
-          >
-            <Height />
-            <strong aria-hidden="true">{PINATA_HEIGHT_IN}″</strong>
-            <span aria-hidden="true">tall</span>
-            <span className={f.srOnly}>Every piñata is {PINATA_HEIGHT_IN} inches tall.</span>
-          </p>
         )}
       </div>
     </div>

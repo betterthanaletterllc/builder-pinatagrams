@@ -11,6 +11,7 @@ import {
   type CardParts,
 } from "../lib/message";
 import { activeOccasions, occasionDef, type OccasionId } from "../lib/occasions";
+import { STEPS } from "../lib/steps";
 import { Button } from "../ui/controls";
 import { Callout, StepHeader } from "../ui/feedback";
 import { TextArea, TextField } from "../ui/field";
@@ -20,11 +21,14 @@ import u from "../ui/ui.module.css";
 import s from "./steps.module.css";
 
 /**
- * Step 2 · Card — "Write the card". The message box, the characters left
- * right under it, then an optional From line (printed as "From: Name" under
- * the message). The live preview is the Stage itself (the words on the box's
- * inside flap). The message is required (the flow won't move on without
- * one) and the whole card is held to checkout's 300-character cap: a change
+ * Step 2 · Message — "Write your message". The message box, the characters
+ * left right under it, then an optional From line (printed as "From: Name"
+ * under the message). The live preview is the Stage itself — the open box,
+ * whose flap says "Your message appears here" until there are words — so
+ * the step doesn't repeat where the message prints. The message is required:
+ * the bar says "Write your message to continue" until there is one (the
+ * field is aria-required), and the whole card is held to checkout's
+ * 300-character cap: a change
  * that would overflow is refused (with a note) instead of being cut
  * silently at checkout.
  */
@@ -102,12 +106,7 @@ const StepCard = forwardRef<
 
   return (
     <div>
-      <StepHeader
-        ref={h1Ref}
-        index={1}
-        title="Write the card"
-        sub="Message appears on the inside flap of the box."
-      />
+      <StepHeader ref={h1Ref} index={1} title={STEPS.card.title} />
 
       <div className={s.fields}>
         <div>
@@ -121,27 +120,11 @@ const StepCard = forwardRef<
               >
                 <Sparkle size={16} /> Need a start?
               </Button>
-              {/* the box has no visible label here, so it says it's
-                  required right beside it (the field itself is aria-required) */}
-              <span className={s.required} aria-hidden="true">
-                * Required
-              </span>
             </div>
           )}
           <TextArea
             id="pg-message"
-            label={
-              startersOverlay ? (
-                "Message"
-              ) : (
-                <>
-                  Message{" "}
-                  <span className={s.required} aria-hidden="true">
-                    * Required
-                  </span>
-                </>
-              )
-            }
+            label="Message"
             aria-required="true"
             // all-in: no visible label; the placeholder asks for the message
             hideLabel={startersOverlay}

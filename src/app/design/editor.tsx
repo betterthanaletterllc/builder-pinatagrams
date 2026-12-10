@@ -500,6 +500,7 @@ export default function Editor({
   initialDesign,
   initialAssets,
   startText,
+  startFiles,
 }: {
   bodyStyleId: string;
   // "inside": the message graphic — the card inside the box the gift
@@ -536,6 +537,10 @@ export default function Editor({
   // label" from a search that found nothing): the words fill the left box
   // of a two-box layout, the right one waits for a photo.
   startText?: string | null;
+  // A fresh label that starts with photos already picked (the builder's
+  // "Your photo" tile opens the camera roll first): laid out exactly as the
+  // blank label's own "Add photos" would — one fills it, more pick a layout.
+  startFiles?: File[] | null;
 }) {
   // v1 freeform documents can't open here — they start fresh at the picker
   // (the flow keeps their old flattened art unless they save a new design).
@@ -1030,6 +1035,16 @@ export default function Editor({
     setNotice(notes.length ? notes.join(" ") : null);
     track("editor_photos_first", { count: list.length, failed });
   };
+
+  // Photos handed in with a fresh label go on once (a ref, so a dev
+  // Strict-Mode second mount doesn't add them twice).
+  const pendingStart = useRef<File[] | null>(startFiles?.length ? startFiles : null);
+  useEffect(() => {
+    const files = pendingStart.current;
+    pendingStart.current = null;
+    if (files && !editable) void onStartPhotos(files);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const addTextTo = (i: number) => {
     setSlot(i, { kind: "text", text: "", fill: TEXT_SWATCHES[0], font: "bold" });

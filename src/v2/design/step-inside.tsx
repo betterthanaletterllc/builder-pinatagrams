@@ -7,11 +7,12 @@ import { formatCents, type HubFilling } from "@/lib/hub";
 import { candyFilling } from "../lib/defaults";
 import type { V2Addon } from "../lib/types";
 import { OptionCard } from "../ui/controls";
+import { STEPS } from "../lib/steps";
 import { Callout, StepHeader } from "../ui/feedback";
 import s from "./steps.module.css";
 
 /**
- * Step 3 · Inside — "What goes inside?". Candy is already chosen (most
+ * Step 3 · Treats — "Pick the treats". Candy is already chosen (most
  * orders), pet and dates designs arrive with their own filling. The add-on
  * (Double Candy, on ~46% of orders) keeps the most prominent spot on the
  * screen — and is NEVER pre-checked. Fillings that fill the whole box say
@@ -39,7 +40,7 @@ const StepInside = forwardRef<
 
   return (
     <div>
-      <StepHeader ref={h1Ref} index={2} title="What goes inside?" />
+      <StepHeader ref={h1Ref} index={2} title={STEPS.inside.title} />
       <fieldset className={s.options}>
         <legend className={s.srOnly}>Filling</legend>
         {p.fillings.map((f) => (

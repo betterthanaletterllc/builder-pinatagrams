@@ -59,6 +59,7 @@ export default function ActionBar({
         )}
         {cta && (
           <Button
+            className={f.barCta}
             onClick={(e) => cta.onClick(e.currentTarget)}
             busy={cta.busy}
             aria-disabled={cta.notReady || undefined}

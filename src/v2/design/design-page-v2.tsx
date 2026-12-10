@@ -106,6 +106,16 @@ export default async function DesignPageV2({
     preload(stageStyle.boxImageUrl, { as: "image", fetchPriority: "high" });
   }
 
+  // A new piñata opens on the picker: no step asked for (or the picker
+  // itself, on a refresh), no piñata named by the link, nothing to edit.
+  const stepParam = parseStep(param(searchParams, "step"));
+  const editLineId = param(searchParams, "edit") || null;
+  const entryPicker =
+    !editLineId &&
+    param(searchParams, "make") !== "photo" &&
+    (stepParam ?? "design") === "design" &&
+    (param(searchParams, "view") === "picker" || (!stepParam && style.source !== "deeplink"));
+
   const data: FlowData = {
     styles,
     box: catalog.box ?? null,
@@ -121,8 +131,9 @@ export default async function DesignPageV2({
     libraryCount: libraryCount(variant, hubGraphics),
     preset,
     deepLink: !!(linked || explicitOccasion || style.source === "deeplink"),
-    requestedStep: parseStep(param(searchParams, "step")) ?? "design",
-    editLineId: param(searchParams, "edit") || null,
+    requestedStep: stepParam ?? "design",
+    entryPicker,
+    editLineId,
     initialPrice: priceForVariant(price, variant),
     previewVariant,
   };

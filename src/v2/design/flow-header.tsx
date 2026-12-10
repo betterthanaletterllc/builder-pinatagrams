@@ -10,13 +10,18 @@ import { Check, ChevronLeft } from "../ui/icons";
 import f from "./flow.module.css";
 
 /**
- * The journey's own header. Phones: back chevron · "Step N of 4 · Name" ·
- * cart, with a 4-segment progress bar. Desktop: Back · logo · a labelled
- * stepper (reachable steps are buttons) · cart. The site header steps aside on
- * /design, so there's never a double header.
+ * The journey's own header. Phones: "‹ Back" · "Step N of 4" over the step's
+ * title · cart, with a 4-segment progress bar — the title lives HERE on a
+ * phone (the page's own h1 is for desktop and screen readers). Desktop:
+ * Back · logo · a labelled stepper (reachable steps are buttons) · cart.
+ * The piñata picker comes before the count: no step number, an empty bar,
+ * and the logo (the way home) where Back would be. The site header steps
+ * aside on /design, so there's never a double header.
  */
 export default function FlowHeader({
   step,
+  title,
+  picker = false,
   maxReachable,
   backLabel,
   onBack,
@@ -26,6 +31,10 @@ export default function FlowHeader({
   reviewOnly,
 }: {
   step: StepId;
+  /** The phone header's line: the step's title. */
+  title: string;
+  /** "Choose your piñata": before Step 1, not counted. */
+  picker?: boolean;
   /** Highest step index the current draft can open. */
   maxReachable: number;
   backLabel: string;
@@ -41,35 +50,48 @@ export default function FlowHeader({
   return (
     <header className={f.header}>
       <div className={f.hMobile}>
-        <button type="button" className={f.iconBtn} onClick={onBack} aria-label={backLabel}>
-          <ChevronLeft size={24} />
-        </button>
+        {picker ? (
+          <Link href="/" className={f.hHome}>
+            <Image src={logo} alt="Piñatagrams home" className={f.hHomeLogo} sizes="70px" />
+          </Link>
+        ) : (
+          <button type="button" className={f.hBack} onClick={onBack} aria-label={backLabel}>
+            <ChevronLeft size={20} />
+            <span aria-hidden="true">Back</span>
+          </button>
+        )}
         <p className={f.hTitle} style={{ margin: 0 }}>
-          <span className={f.hEyebrow}>
-            {reviewOnly ? "Your order" : `Step ${idx + 1} of 4`}
-          </span>
-          <span className={f.hName}>{STEPS[step].name}</span>
+          {!picker && (
+            <span className={f.hEyebrow}>
+              {reviewOnly ? "Your order" : `Step ${idx + 1} of 4`}
+            </span>
+          )}
+          <span className={f.hName}>{title}</span>
         </p>
-        <CartButton onClick={onCart} extra={cartExtra} />
+        <span className={f.hEnd}>
+          <CartButton onClick={onCart} extra={cartExtra} />
+        </span>
       </div>
       <div className={f.progress} aria-hidden="true">
         {STEP_IDS.map((id, i) => (
-          <span key={id} data-on={i <= idx} />
+          <span key={id} data-on={!picker && i <= idx} />
         ))}
       </div>
 
       <div className={f.hDesktop}>
         <div className={f.hStart}>
-          <button
-            type="button"
-            className={f.backBtn}
-            onClick={onBack}
-            aria-label={backLabel}
-            title={backLabel}
-          >
-            <ChevronLeft size={18} />
-            <span aria-hidden="true">Back</span>
-          </button>
+          {!picker && (
+            <button
+              type="button"
+              className={f.backBtn}
+              onClick={onBack}
+              aria-label={backLabel}
+              title={backLabel}
+            >
+              <ChevronLeft size={18} />
+              <span aria-hidden="true">Back</span>
+            </button>
+          )}
           <Link href="/" className={f.logoLink}>
             <Image src={logo} alt="Piñatagrams home" className={f.logo} sizes="90px" />
           </Link>
@@ -77,17 +99,17 @@ export default function FlowHeader({
         <nav className={f.stepper} aria-label="Steps">
           <ol>
             {STEP_IDS.map((id, i) => {
-              const done = !reviewOnly && i < idx;
+              const done = !reviewOnly && !picker && i < idx;
               const reachable = reviewOnly ? i === idx : i <= maxReachable;
               return (
                 <li key={id}>
                   <button
                     type="button"
                     className={f.stepBtn}
-                    aria-current={id === step ? "step" : undefined}
+                    aria-current={id === step && !picker ? "step" : undefined}
                     data-done={done}
                     disabled={!reachable}
-                    onClick={() => id !== step && onStep(id)}
+                    onClick={() => (id !== step || picker) && onStep(id)}
                   >
                     <span className={f.stepNum} aria-hidden="true">
                       {done ? <Check size={13} /> : i + 1}

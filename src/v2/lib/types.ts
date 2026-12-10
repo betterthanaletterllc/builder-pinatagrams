@@ -85,6 +85,12 @@ export type FlowData = {
   deepLink: boolean;
   /** The step the URL asked for (the client clamps it on hydration). */
   requestedStep: StepId;
+  /** A new piñata starts on the piñata picker ("Choose your piñata") —
+   *  true unless the link already names a piñata (?style=), a step, a
+   *  cart line to edit or the photo editor. Rendered server-side so a new
+   *  visitor never sees Step 1 flash first; a piñata already in progress
+   *  takes over after hydration. */
+  entryPicker: boolean;
   editLineId: string | null;
   initialPrice: HubPrice | null;
   previewVariant: string | null;

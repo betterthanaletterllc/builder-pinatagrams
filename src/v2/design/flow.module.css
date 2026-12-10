@@ -36,13 +36,55 @@
   box-shadow: var(--pg-shadow-top);
 }
 
+/* Equal side columns keep the title centred between "‹ Back" and the bag. */
 .hMobile {
   display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  grid-template-columns: 76px minmax(0, 1fr) 76px;
   align-items: center;
   gap: 4px;
   height: 44px;
   padding: 2px 8px 0;
+}
+
+.hBack {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  min-height: 44px;
+  padding: 0 10px 0 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pg-navy);
+  font: 600 15px/1 var(--pg-font);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .hBack:hover {
+    background: var(--pg-tint);
+  }
+}
+
+/* the picker has nothing to go back to: the logo is the way home */
+.hHome {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 4px;
+  border-radius: 8px;
+}
+
+.hHomeLogo {
+  display: block;
+  width: auto;
+  height: 30px;
+}
+
+.hEnd {
+  justify-self: end;
 }
 
 .iconBtn {
@@ -64,10 +106,11 @@
 }
 
 .iconBtn:focus-visible,
+.hBack:focus-visible,
+.hHome:focus-visible,
 .stepBtn:focus-visible,
 .logoLink:focus-visible,
 .bodyChip:focus-visible,
-.zoomBtn:focus-visible,
 .barPrice:focus-visible {
   outline: 2px solid var(--pg-peri-dark);
   outline-offset: 2px;
@@ -255,8 +298,7 @@
     height: 136px;
   }
 
-  .stagePin[data-compact] .stageBar,
-  .stagePin[data-compact] .sideStat {
+  .stagePin[data-compact] .stageBar {
     display: none;
   }
 
@@ -344,6 +386,17 @@
 
 .stageView[data-swipe] img {
   -webkit-user-drag: none;
+}
+
+/* Step 1: a tap on the box shows the label up close */
+.stageBox[role="button"] {
+  cursor: zoom-in;
+}
+
+.stageBox[role="button"]:focus-visible {
+  outline: 2px solid var(--pg-peri-dark);
+  outline-offset: -4px;
+  border-radius: 12px;
 }
 
 .stageBox[data-enter="next"] {
@@ -469,39 +522,6 @@
   object-fit: fill;
 }
 
-/* Step 1: the size in the white space left of the box — the Stage's margin
-   plus the photo's own white edge — centred in it, never on the box. The
-   area runs from the Stage's edge to the box's side: the gap beside the
-   square photo frame, the frame's padding, then --edge (the box's side, as
-   a share of the photo's width — from its label zone). */
-.sideStat {
-  --side: min(100cqw, 100cqh);
-  --pad: 6px;
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: calc(
-    (100cqw - var(--side)) / 2 + var(--pad) + var(--edge) * (var(--side) - 2 * var(--pad))
-  );
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 1px;
-  margin: 0;
-  color: var(--pg-navy);
-  text-align: center;
-  pointer-events: none;
-}
-
-/* with the style arrows at mid-height, the size moves up out of their way */
-.sideStat[data-arrows] {
-  bottom: 50%;
-  justify-content: flex-end;
-  padding-bottom: 32px;
-}
-
 /* Step 1: arrows to step through the piñata styles (swipe does the same) */
 .styleArrow {
   position: absolute;
@@ -542,23 +562,6 @@
 
 .styleArrow:active {
   transform: translateY(-50%) scale(0.94);
-}
-
-.sideStat svg {
-  width: clamp(18px, 7.5cqh, 26px);
-  height: auto;
-  margin-bottom: 2px;
-  color: var(--pg-muted);
-}
-
-.sideStat strong {
-  font: 600 clamp(19px, 8.5cqh, 30px) / 1.1 var(--pg-font);
-  font-variant-numeric: tabular-nums;
-}
-
-.sideStat span {
-  font: 500 clamp(12px, 4.6cqh, 15px) / 1.25 var(--pg-font);
-  color: var(--pg-text-2);
 }
 
 /* Step 1's band above the photo: nothing ever sits on the piñata or box. */
@@ -622,54 +625,6 @@
   text-decoration: underline;
   text-underline-offset: 2px;
   white-space: nowrap;
-}
-
-/* Phones: "Zoom"; desktop: the label size too. */
-.zoomBtn {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 14px;
-  border: 1px solid var(--pg-line-strong);
-  border-radius: var(--pg-r-pill);
-  background: var(--pg-white);
-  color: var(--pg-text-2);
-  font: 500 14px/1 var(--pg-font);
-  cursor: pointer;
-}
-
-@media (hover: hover) {
-  .zoomBtn:hover {
-    color: var(--pg-navy);
-    border-color: var(--pg-navy);
-  }
-}
-
-.zoomDesk {
-  display: none;
-}
-
-/* Narrow phones: zoom goes round (icon only, its name kept for screen
-   readers) so "Change piñata" keeps its room beside it. */
-@media (max-width: 379px) {
-  .zoomBtn {
-    justify-content: center;
-    width: 44px;
-    padding: 0;
-  }
-
-  .zoomMobile {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    margin: -1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
 }
 
 .stageEmpty {
@@ -769,6 +724,31 @@ button.barPrice {
   flex: none;
 }
 
+.barCta {
+  flex: none;
+}
+
+/* Narrow phones: "Next: message" is a long button — it gives up some
+   padding, and the price a point of size, so "From $39.99 delivered" is
+   never cut off beside it. */
+@media (max-width: 399px) {
+  .bar .barCta {
+    padding-inline: 16px;
+  }
+
+  .barRow {
+    gap: 8px;
+  }
+
+  .barMain {
+    font-size: 16px;
+  }
+
+  .barMain small {
+    font-size: 13px;
+  }
+}
+
 .ctaLong {
   display: none;
 }
@@ -861,6 +841,75 @@ button.barPrice {
   outline: none;
 }
 
+/* --- the piñata picker ("Choose your piñata") ------------------------------------ */
+
+.pickerView {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.pickerBody {
+  flex: 1;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 12px 16px 24px;
+}
+
+.pickerHead {
+  margin: 0 0 12px;
+}
+
+/* phones: the header already says "Choose your piñata" */
+.pickerTitle {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  outline: none;
+}
+
+.pickerSub {
+  margin: 0;
+  font: 400 14px/1.5 var(--pg-font);
+  color: var(--pg-text-2);
+}
+
+.pickerGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* a <button> wearing the body sheet's option card */
+.pickerTile {
+  width: 100%;
+  margin: 0;
+  color: var(--pg-navy);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pickerTile:focus-visible {
+  outline: 2px solid var(--pg-peri-dark);
+  outline-offset: 2px;
+}
+
+.pickerTile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+@media (min-width: 640px) {
+  .pickerGrid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
 /* --- desktop configurator -------------------------------------------------------- */
 
 @media (min-width: 480px) {
@@ -930,10 +979,6 @@ button.barPrice {
     padding: 24px;
   }
 
-  .sideStat {
-    --pad: 24px;
-  }
-
   /* room to show the whole open box at a readable size: fit, centred */
   .stageBox[data-mode="open"] {
     position: relative;
@@ -945,14 +990,6 @@ button.barPrice {
 
   .stageBar {
     padding: 12px 12px 4px;
-  }
-
-  .zoomMobile {
-    display: none;
-  }
-
-  .zoomDesk {
-    display: inline;
   }
 
   .panel {
@@ -977,5 +1014,37 @@ button.barPrice {
 
   .editorView {
     padding: 24px 24px 48px;
+  }
+
+  .pickerBody {
+    padding: 32px 24px 40px;
+  }
+
+  .pickerHead {
+    margin-bottom: 20px;
+  }
+
+  .pickerTitle {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0 0 6px;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
+    font-family: var(--pg-display);
+    font-weight: 400;
+    font-size: clamp(28px, 4vw, 40px);
+    line-height: 1.08;
+    letter-spacing: 0.01em;
+  }
+
+  .pickerSub {
+    font-size: 15px;
+  }
+
+  .pickerGrid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 16px;
   }
 }
