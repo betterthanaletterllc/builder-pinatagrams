@@ -211,14 +211,13 @@ export default function VideoBlock({
 
           {insideOffered ? (
             <fieldset className={s.options}>
-              <legend className={s.videoLegend}>Where should the code print?</legend>
+              <legend className={s.videoLegend}>Where should the QR code print?</legend>
               <OptionCard
                 name={groupName}
                 value="front"
                 checked={video.placement === "front"}
                 onChange={() => place("front")}
                 title="On the front of the box"
-                description="On the label, in the spot you choose."
               />
               <OptionCard
                 name={groupName}
@@ -226,7 +225,6 @@ export default function VideoBlock({
                 checked={video.placement === "inside"}
                 onChange={() => place("inside")}
                 title="Inside, with your message"
-                description="On the card they read when the box opens."
               />
             </fieldset>
           ) : (
@@ -264,9 +262,6 @@ export default function VideoBlock({
               </button>
             </Callout>
           )}
-          <p className={s.small}>
-            Anyone who scans the code can watch your video. We keep it for 13 months.
-          </p>
           <VideoPlace
             open={placing}
             onClose={() => setPlacing(false)}
