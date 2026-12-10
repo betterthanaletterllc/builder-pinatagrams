@@ -224,8 +224,9 @@ const StepDeliver = forwardRef<
                   {guaranteeHelp && (
                     <p id={`${guaranteeId}-help`} className={s.guaranteeHelp}>
                       Your piñata arrives on the date you picked. In the rare event it
-                      doesn&apos;t, you get a 50% refund — and if it&apos;s more than one
-                      business day off, a 100% refund.
+                      doesn&apos;t: one business day off, you get 100% of your shipping
+                      back; two business days off, 50% off the price of your Piñatagram;
+                      more than two business days off, 100% off.
                     </p>
                   )}
                 </div>
