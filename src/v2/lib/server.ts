@@ -1,7 +1,14 @@
 import "server-only";
 import { cookies, headers } from "next/headers";
 import { previewOverridesAllowed, VARIANT_COOKIE } from "@/lib/flow-version";
-import { priceUrl, type HubAddon, type HubPrice, type HubReviews } from "@/lib/hub";
+import {
+  hubReader,
+  hubTimeout,
+  priceUrl,
+  type HubAddon,
+  type HubPrice,
+  type HubReviews,
+} from "@/lib/hub";
 import { normalizeHost } from "@/lib/variant";
 import type { Trust, V2Addon } from "./types";
 
@@ -23,27 +30,41 @@ export async function requestContext(
   return { host, previewVariant };
 }
 
+// The price is read like the catalog (lib/hub hubReader): reused for half a
+// minute, and a slow hub is not waited on once this instance has a copy. A
+// copy over an hour old is not shown — the page reads "—" instead.
+const readPrice = hubReader<HubPrice>({
+  label: "hub price",
+  maxAgeMs: 60 * 60 * 1000,
+  maxKeys: 4,
+});
+
 /**
- * The base retail price + FedEx ship rate — the same request (and cache) as
- * page.tsx's b2cPrice, so v2 shows the numbers v1 shows. Null on any hiccup:
- * prices then read "—" and the client retries; the flow never blocks on it.
+ * The base retail price + FedEx ship rate — the same request as page.tsx's
+ * b2cPrice, so v2 shows the numbers v1 shows. Null on any hiccup with no
+ * recent copy to show: prices then read "—" and the client retries; the flow
+ * never blocks on it. Display only — checkout re-prices from the hub.
  */
 export async function b2cPrice(): Promise<HubPrice | null> {
   try {
-    const res = await fetch(
-      priceUrl({
-        qty: 1,
-        fill: "filled",
-        bodyType: "standard",
-        graphicType: "custom",
-        mode: "individual",
-        carrier: "standard",
-      }),
-      { next: { revalidate: 300 }, signal: AbortSignal.timeout(5000) },
-    );
-    if (!res.ok) return null;
-    const p: HubPrice = await res.json();
-    return Number.isFinite(p.unitPriceCents) && p.unitPriceCents > 0 ? p : null;
+    const url = priceUrl({
+      qty: 1,
+      fill: "filled",
+      bodyType: "standard",
+      graphicType: "custom",
+      mode: "individual",
+      carrier: "standard",
+    });
+    const got = await readPrice(url, async () => {
+      const res = await fetch(url, { cache: "no-store", signal: hubTimeout() });
+      if (!res.ok) throw new Error(`hub price: HTTP ${res.status}`);
+      const p: HubPrice = await res.json();
+      if (!(Number.isFinite(p.unitPriceCents) && p.unitPriceCents > 0)) {
+        throw new Error("hub price: malformed response");
+      }
+      return p;
+    });
+    return got.value;
   } catch {
     return null;
   }

@@ -298,13 +298,15 @@ export function trackBeginCheckout(
 }
 
 /* --- Web vitals ----------------------------------------------------------------
- * LCP / INP / CLS from Next's useReportWebVitals (analytics.tsx), sent for
+ * LCP / INP / CLS / TTFB / FCP from Next's useReportWebVitals (analytics.tsx), sent for
  * a sample of page loads as one `web_vitals` event per metric. Traffic is
  * low (~230 landers/day), so half of loads still yields a stable weekly
  * p75 per flow_version without flooding either tool.
  * -------------------------------------------------------------------------- */
 
-const VITALS = new Set(["LCP", "INP", "CLS"]);
+// TTFB (how long the server took to start answering) and FCP (first paint)
+// split a slow LCP into "the server was slow" and "the page was slow".
+const VITALS = new Set(["LCP", "INP", "CLS", "TTFB", "FCP"]);
 const VITALS_SAMPLE_RATE = 0.5;
 let vitalsSampled: boolean | null = null;
 
@@ -320,7 +322,7 @@ export function reportWebVitals(metric: {
   if (!vitalsSampled) return;
   track("web_vitals", {
     metric: metric.name,
-    // CLS is a unitless score; LCP/INP are milliseconds
+    // CLS is a unitless score; the others are milliseconds
     value:
       metric.name === "CLS"
         ? Math.round(metric.value * 1000) / 1000

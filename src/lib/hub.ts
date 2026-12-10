@@ -32,6 +32,133 @@ export function hubTimeout(ms = HUB_TIMEOUT_MS): AbortSignal | undefined {
   }
 }
 
+/* --- Reading the hub without making a page wait on it ----------------------
+ *
+ * A page view used to ask the hub for everything it shows and wait for each
+ * answer in full: fine while the hub answers in a tenth of a second, a
+ * several-second blank page when it is slow or waking up. hubReader keeps
+ * the last good answer per URL in this server instance's memory and uses it
+ * two ways:
+ *
+ *  - an answer younger than HUB_FRESH_MS is reused without asking again, so
+ *    a shopper walking from the home page into the builder asks once;
+ *  - with an older answer in hand, the hub gets HUB_PATIENCE_MS to reply;
+ *    after that the page is served the answer it has, and the request to the
+ *    hub carries on in the background to refresh the copy.
+ *
+ * It is a time limit, not a second stale-while-revalidate layer (c97a4bf's
+ * rule): whenever the hub answers in time, the page shows that answer, so a
+ * hub edit still lands within the hub's own cache window plus HUB_FRESH_MS.
+ * An instance with no copy yet (just started) has nothing to fall back on
+ * and waits for the hub, up to its timeout, as before.
+ */
+
+/** A copy this instance fetched less than this long ago is reused as is. */
+export const HUB_FRESH_MS = 30_000;
+/** With an older copy in hand, how long a page waits for the hub's answer. */
+export const HUB_PATIENCE_MS = 400;
+
+export type HubReadTuning = { freshMs?: number; patienceMs?: number };
+export type HubRead<T> = {
+  value: T;
+  /** When `value` was fetched from the hub (ms since epoch). */
+  at: number;
+  /** Set when `value` is the held copy served INSTEAD of a live answer: why. */
+  late?: string;
+};
+
+/** On Vercel, keeps the function alive until `p` settles after the response
+ *  has gone out (what @vercel/functions' waitUntil does). Elsewhere a no-op:
+ *  a long-lived server finishes the request on its own. */
+function keepAlive(p: Promise<unknown>): void {
+  const quiet = p.catch(() => {});
+  try {
+    const ctx = (
+      globalThis as unknown as Record<
+        symbol,
+        { get?: () => { waitUntil?: (p: Promise<unknown>) => void } | undefined } | undefined
+      >
+    )[Symbol.for("@vercel/request-context")]?.get?.();
+    ctx?.waitUntil?.(quiet);
+  } catch {
+    // no request context here — nothing to hold open
+  }
+}
+
+export function hubReader<T>(opts: {
+  /** What is being read, for the reason text ("hub catalog"). */
+  label: string;
+  /** A held copy older than this is never served. */
+  maxAgeMs: number;
+  /** Bound on distinct URLs held (a handful of hosts; bounded regardless). */
+  maxKeys: number;
+  freshMs?: number;
+  patienceMs?: number;
+}) {
+  const held = new Map<string, { value: T; at: number }>();
+  const inflight = new Map<string, Promise<T>>();
+
+  const why = (err: unknown): string =>
+    err instanceof Error
+      ? err.name === "TimeoutError" || err.name === "AbortError"
+        ? `${opts.label}: timed out after ${HUB_TIMEOUT_MS}ms`
+        : err.message
+      : String(err);
+
+  return async function read(
+    key: string,
+    load: () => Promise<T>,
+    tuning?: HubReadTuning,
+  ): Promise<HubRead<T>> {
+    const freshMs = tuning?.freshMs ?? opts.freshMs ?? HUB_FRESH_MS;
+    const patienceMs = tuning?.patienceMs ?? opts.patienceMs ?? HUB_PATIENCE_MS;
+    const have = held.get(key);
+    const age = have ? Date.now() - have.at : Infinity;
+    if (have && age < freshMs) return { value: have.value, at: have.at };
+
+    // One request to the hub per URL at a time: page views that arrive
+    // together share it.
+    let pending = inflight.get(key);
+    if (!pending) {
+      pending = (async () => {
+        try {
+          const value = await load();
+          held.delete(key); // re-insert = most recent last
+          held.set(key, { value, at: Date.now() });
+          if (held.size > opts.maxKeys) held.delete(held.keys().next().value!);
+          return value;
+        } finally {
+          inflight.delete(key);
+        }
+      })();
+      inflight.set(key, pending);
+    }
+
+    if (!have || age > opts.maxAgeMs) {
+      return { value: await pending, at: Date.now() };
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slow = new Promise<"slow">((resolve) => {
+      timer = setTimeout(() => resolve("slow"), patienceMs);
+    });
+    try {
+      const first = await Promise.race([pending.then((value) => ({ value })), slow]);
+      if (first !== "slow") return { value: first.value, at: Date.now() };
+      keepAlive(pending);
+      return {
+        value: have.value,
+        at: have.at,
+        late: `${opts.label}: no answer within ${patienceMs}ms`,
+      };
+    } catch (err) {
+      return { value: have.value, at: have.at, late: why(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
 export type LogoZone = { x: number; y: number; w: number; h: number };
 
 // Label placements measured on box photos the hub serves without one (the
@@ -409,60 +536,60 @@ export function catalogUrl(opts?: {
   return `${HUB_URL}/api/public/catalog${qs ? `?${qs}` : ""}`;
 }
 
-// Last catalog that fetched OK, per catalog URL (= per host / previewed
-// variant), in this server instance's memory. NOT a cache layer — it's only
-// read when the live fetch fails — so c97a4bf's one-cache-layer rule
-// stands: every render still asks the hub first.
-const lastGoodCatalog = new Map<string, { catalog: HubCatalog; at: number }>();
+// The catalog per catalog URL (= per host / previewed variant) in this
+// server instance's memory — see hubReader above. A copy up to a day old
+// may be served when the hub is slow or down.
 const LAST_GOOD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const LAST_GOOD_MAX_KEYS = 32; // a handful of hosts; bounded regardless
+const readCatalog = hubReader<HubCatalog>({
+  label: "hub catalog",
+  maxAgeMs: LAST_GOOD_MAX_AGE_MS,
+  maxKeys: LAST_GOOD_MAX_KEYS,
+});
 
-/** Server-side catalog fetch. Deliberately UNCACHED here: the hub's edge
- *  cache is the one and only cache layer. Stacking Next's data cache on top
- *  made config edits (folder renames, variant flips) crawl — under sparse
- *  traffic each stale-while-revalidate layer serves one-visit-old data, so
- *  every page view advanced only one layer. One layer = edits land in the
- *  hub cache window (~1–2 min), and a hub blip still degrades to the edge's
- *  stale copy rather than an error.
+/** Server-side catalog fetch — what every page and the staff embed read.
+ *  Never cached by Next: the hub's edge cache stays the one cache layer
+ *  (stacking Next's data cache on top made config edits — folder renames,
+ *  variant flips — crawl, each stale-while-revalidate layer serving
+ *  one-visit-old data under sparse traffic). What this instance holds in
+ *  memory is used as hubReader describes:
  *
- *  Capped at HUB_TIMEOUT_MS. When the hub is slow or down, the last copy
- *  this instance fetched for the same host is returned instead, marked
- *  `stale` (≤ 24h old); with no such copy it throws, as before.
+ *   - fetched under HUB_FRESH_MS ago: returned without asking the hub;
+ *   - hub answers within HUB_PATIENCE_MS (or there is no copy): the live
+ *     answer, capped at HUB_TIMEOUT_MS;
+ *   - hub slow, erroring or down: the copy this instance has for the same
+ *     host, marked `stale` (≤ 24h old); with no such copy it throws.
+ *
+ *  Checkout does not read through here: it asks the hub itself.
  *
  *  bodyStyles is the hub's list minus the styles this builder does not
  *  offer (styleOffered), in the hub's order — the stale copy included. */
-export async function getCatalog(opts?: {
-  host?: string | null;
-  previewVariant?: string | null;
-}): Promise<HubCatalog> {
+export async function getCatalog(
+  opts?: {
+    host?: string | null;
+    previewVariant?: string | null;
+  },
+  tuning?: HubReadTuning,
+): Promise<HubCatalog> {
   const url = catalogUrl(opts);
-  try {
-    const res = await fetch(url, { cache: "no-store", signal: hubTimeout() });
-    if (!res.ok) throw new Error(`hub catalog: HTTP ${res.status}`);
-    const catalog = (await res.json()) as HubCatalog;
-    if (!Array.isArray(catalog?.bodyStyles)) {
-      throw new Error("hub catalog: malformed response");
-    }
-    catalog.bodyStyles = withBoxZones(offeredStyles(catalog.bodyStyles));
-    lastGoodCatalog.delete(url); // re-insert = most recent last
-    lastGoodCatalog.set(url, { catalog, at: Date.now() });
-    if (lastGoodCatalog.size > LAST_GOOD_MAX_KEYS) {
-      lastGoodCatalog.delete(lastGoodCatalog.keys().next().value!);
-    }
-    return catalog;
-  } catch (err) {
-    const good = lastGoodCatalog.get(url);
-    if (!good || Date.now() - good.at > LAST_GOOD_MAX_AGE_MS) throw err;
-    const reason =
-      err instanceof Error
-        ? err.name === "TimeoutError" || err.name === "AbortError"
-          ? `hub catalog: timed out after ${HUB_TIMEOUT_MS}ms`
-          : err.message
-        : String(err);
-    const fetchedAt = new Date(good.at).toISOString();
-    console.warn(`[hub] ${reason}; serving the last-known-good catalog from ${fetchedAt}`);
-    return { ...good.catalog, stale: { reason, fetchedAt } };
-  }
+  const got = await readCatalog(
+    url,
+    async () => {
+      const res = await fetch(url, { cache: "no-store", signal: hubTimeout() });
+      if (!res.ok) throw new Error(`hub catalog: HTTP ${res.status}`);
+      const catalog = (await res.json()) as HubCatalog;
+      if (!Array.isArray(catalog?.bodyStyles)) {
+        throw new Error("hub catalog: malformed response");
+      }
+      catalog.bodyStyles = withBoxZones(offeredStyles(catalog.bodyStyles));
+      return catalog;
+    },
+    tuning,
+  );
+  if (!got.late) return got.value;
+  const fetchedAt = new Date(got.at).toISOString();
+  console.warn(`[hub] ${got.late}; serving the last-known-good catalog from ${fetchedAt}`);
+  return { ...got.value, stale: { reason: got.late, fetchedAt } };
 }
 
 /** Server- or client-side price quote, time-boxed like every hub read.
@@ -527,8 +654,18 @@ export type HubReviews = {
   asOf: string;
 };
 
-/** Server-side reviews fetch; same base URL + short cache as the catalog.
- *  Null on ANY failure — review UI is a bonus, the page renders without it.
+// Reviews change a few times a day at most and are a bonus on the page: a
+// copy is reused for five minutes, and a slow hub is not waited on.
+const readReviews = hubReader<HubReviews>({
+  label: "hub reviews",
+  maxAgeMs: 24 * 60 * 60 * 1000,
+  maxKeys: 16,
+  freshMs: 5 * 60 * 1000,
+});
+
+/** Server-side reviews fetch, read like the catalog (hubReader above).
+ *  Null on ANY failure with no copy to fall back on — review UI is a bonus,
+ *  the page renders without it.
  *  `offset` pages through the newest-first corpus (hub caps limit at 100);
  *  aggregate/scope always describe the WHOLE corpus, not the page. */
 export async function getReviews(opts?: {
@@ -539,24 +676,25 @@ export async function getReviews(opts?: {
     const q = new URLSearchParams();
     if (opts?.limit) q.set("limit", String(opts.limit));
     if (opts?.offset) q.set("offset", String(opts.offset));
-    const qs = q.size ? `?${q}` : "";
-    // 4s cap: reviews are optional, so a hung hub must time out into the null
-    // fallback instead of blocking the homepage render.
-    const res = await fetch(`${HUB_URL}/api/public/reviews${qs}`, {
-      next: { revalidate: 60 },
-      signal: AbortSignal.timeout(4000),
+    const url = `${HUB_URL}/api/public/reviews${q.size ? `?${q}` : ""}`;
+    const got = await readReviews(url, async () => {
+      // Time-boxed like every hub read: reviews are optional, so a hung hub
+      // must time out into the null fallback instead of blocking the page.
+      const res = await fetch(url, { cache: "no-store", signal: hubTimeout() });
+      if (!res.ok) throw new Error(`hub reviews: HTTP ${res.status}`);
+      const j = (await res.json()) as HubReviews;
+      if (
+        !j ||
+        typeof j.aggregate?.rating !== "number" ||
+        typeof j.aggregate?.count !== "number" ||
+        typeof j.scope?.label !== "string" ||
+        !Array.isArray(j.reviews)
+      ) {
+        throw new Error("hub reviews: malformed response");
+      }
+      return j;
     });
-    if (!res.ok) return null;
-    const j = (await res.json()) as HubReviews;
-    if (
-      !j ||
-      typeof j.aggregate?.rating !== "number" ||
-      typeof j.aggregate?.count !== "number" ||
-      typeof j.scope?.label !== "string" ||
-      !Array.isArray(j.reviews)
-    )
-      return null;
-    return j;
+    return got.value;
   } catch {
     return null;
   }

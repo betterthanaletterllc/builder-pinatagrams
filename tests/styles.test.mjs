@@ -133,9 +133,10 @@ test("getCatalog — what every page and the staff embed read — has neither", 
 test("nor does the copy served when the hub is down", async () => {
   const host = "styles-test-b.example";
   await withHub(() => ok(hubCatalog()), () => getCatalog({ host }));
+  // freshMs 0: ask the hub again at once (a copy this young is otherwise reused)
   const stale = await withHub(
     () => ({ ok: false, status: 503, json: async () => ({}) }),
-    () => getCatalog({ host }),
+    () => getCatalog({ host }, { freshMs: 0 }),
   );
   assert.ok(stale.stale, "the last good copy was not served");
   assert.deepEqual(stale.bodyStyles.map((s) => s.id), OFFERED_IDS);

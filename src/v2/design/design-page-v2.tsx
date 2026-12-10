@@ -44,6 +44,9 @@ export default async function DesignPageV2({
 }) {
   const { host, previewVariant } = await requestContext(param(searchParams, "variant"));
 
+  // Asked for together, not one after the other: the page waits for the
+  // slower of the two answers, never their sum. (b2cPrice never rejects.)
+  const pricePending = b2cPrice();
   let catalog: HubCatalog;
   try {
     catalog = await getCatalog({ host, previewVariant });
@@ -51,7 +54,7 @@ export default async function DesignPageV2({
     // Without the catalog there's no box, price or stock to build against.
     return <HubDown />;
   }
-  const price = await b2cPrice();
+  const price = await pricePending;
 
   const variant = resolveVariantProfile(catalog.variant);
   const fillings = resolveFillings(catalog.fillings);
