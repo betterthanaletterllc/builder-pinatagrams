@@ -16,6 +16,7 @@ import {
   stickerBox,
   VIDEO_MAX_BYTES,
   videoFileProblem,
+  videoStoredAs,
 } from "../src/lib/video.ts";
 
 const HOST = "https://yrfds6n4iwscziqm.public.blob.vercel-storage.com";
@@ -155,4 +156,15 @@ test("a picked file is refused with words when it can't be used", () => {
   assert.match(videoFileProblem({ ...mp4, size: VIDEO_MAX_BYTES + 1 }, 30), /too big/);
   assert.match(videoFileProblem({ ...mp4, size: 0 }, 30), /empty/);
   assert.match(videoFileProblem(mp4, 190), /too long/);
+});
+
+test("iPhone videos are stored as MP4 so Android plays them", () => {
+  const mp4 = { ext: "mp4", contentType: "video/mp4" };
+  assert.deepEqual(videoStoredAs({ type: "video/quicktime", name: "IMG_0042.MOV" }), mp4);
+  assert.deepEqual(videoStoredAs({ type: "video/quicktime", name: "" }), mp4, "no name: by type");
+  assert.deepEqual(videoStoredAs({ type: "", name: "clip.mov" }), mp4, "no type: by ending");
+  assert.deepEqual(videoStoredAs({ type: "video/x-m4v", name: "clip.m4v" }), mp4);
+  assert.deepEqual(videoStoredAs({ type: "video/mp4", name: "clip.mp4" }), mp4);
+  assert.deepEqual(videoStoredAs({ type: "video/webm", name: "clip.webm" }), { ext: "webm", contentType: "video/webm" });
+  assert.deepEqual(videoStoredAs({ type: "video/webm" }), { ext: "webm", contentType: "video/webm" });
 });

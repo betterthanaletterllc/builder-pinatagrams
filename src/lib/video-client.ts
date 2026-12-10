@@ -5,6 +5,7 @@ import {
   LABEL_IN,
   stickerBox,
   VIDEO_PREFIX,
+  videoStoredAs,
   type StickerPos,
   type VideoMessage,
 } from "./video";
@@ -43,16 +44,79 @@ export function readVideoSeconds(file: File): Promise<number | null> {
   });
 }
 
-function extOf(file: File): string {
-  const byName = /\.(mp4|mov|webm|m4v)$/i.exec(file.name)?.[1]?.toLowerCase();
-  if (byName) return byName;
-  return file.type === "video/quicktime" ? "mov" : file.type === "video/webm" ? "webm" : "mp4";
+/* --- a still frame for the player -------------------------------------------- */
+
+const posters = new Map<string, Promise<string | null>>();
+
+/** One frame of a video as a small JPEG (a data: address), or null when the
+ *  browser can't give one. Never throws. */
+function captureFrame(src: string, after?: () => void): Promise<string | null> {
+  return new Promise((resolve) => {
+    const v = document.createElement("video");
+    let done = false;
+    const finish = (out: string | null) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      v.removeAttribute("src");
+      v.load();
+      after?.();
+      resolve(out);
+    };
+    const timer = window.setTimeout(() => finish(null), 8000);
+    // our Blob store allows any origin, so the frame can be read back
+    v.crossOrigin = "anonymous";
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    v.onloadedmetadata = () => {
+      // a little way in: the very first frame is often black or a blur
+      const d = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      v.currentTime = d > 0 ? Math.min(0.5, d / 4) : 0.1;
+    };
+    v.onseeked = () => {
+      try {
+        if (!v.videoWidth || !v.videoHeight) return finish(null);
+        const scale = Math.min(1, 640 / Math.max(v.videoWidth, v.videoHeight));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(v.videoWidth * scale));
+        canvas.height = Math.max(1, Math.round(v.videoHeight * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return finish(null);
+        ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+        finish(canvas.toDataURL("image/jpeg", 0.72));
+      } catch {
+        finish(null);
+      }
+    };
+    v.onerror = () => finish(null);
+    v.src = src;
+  });
 }
 
-function typeOf(file: File): string {
-  if (file.type) return file.type;
-  const ext = extOf(file);
-  return ext === "mov" ? "video/quicktime" : ext === "webm" ? "video/webm" : ext === "m4v" ? "video/x-m4v" : "video/mp4";
+function keepPoster(videoUrl: string, frame: Promise<string | null>): Promise<string | null> {
+  posters.set(videoUrl, frame);
+  // a miss isn't kept: the next screen that shows the video tries again
+  void frame.then((out) => {
+    if (!out && posters.get(videoUrl) === frame) posters.delete(videoUrl);
+  });
+  return frame;
+}
+
+/** A still frame of an uploaded video, for its player (which would otherwise
+ *  be a black box until someone presses play). Null when there isn't one. */
+export function videoPoster(videoUrl: string): Promise<string | null> {
+  return posters.get(videoUrl) ?? keepPoster(videoUrl, captureFrame(videoUrl));
+}
+
+/** Take the still frame from the file just picked, so the player has it the
+ *  moment the upload ends and the phone doesn't fetch its own video back. */
+export function rememberVideoPoster(videoUrl: string, file: File): void {
+  const local = URL.createObjectURL(file);
+  void keepPoster(
+    videoUrl,
+    captureFrame(local, () => URL.revokeObjectURL(local)),
+  );
 }
 
 function newId(): string {
@@ -67,10 +131,11 @@ export async function uploadVideo(
   opts: { onProgress?: (fraction: number) => void; signal?: AbortSignal },
 ): Promise<string> {
   const { upload } = await import("@vercel/blob/client");
-  const put = await upload(`${VIDEO_PREFIX}${newId()}/message.${extOf(file)}`, file, {
+  const stored = videoStoredAs(file);
+  const put = await upload(`${VIDEO_PREFIX}${newId()}/message.${stored.ext}`, file, {
     access: "public",
     handleUploadUrl: "/api/video/upload",
-    contentType: typeOf(file),
+    contentType: stored.contentType,
     // big phone videos go up in parts, so a blip retries one part, not all
     multipart: file.size > 8 * 1024 * 1024,
     abortSignal: opts.signal,

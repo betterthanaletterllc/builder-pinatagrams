@@ -197,6 +197,20 @@ export function frontArtReady(v: VideoMessage, baseArt: string | null | undefine
   );
 }
 
+/**
+ * The file ending and type a video is stored under. The page behind the QR
+ * code tells the phone the video's type from its ending, and Chrome (every
+ * Android phone) refuses to even try one called QuickTime — though it plays
+ * the file fine. iPhone camera videos (.mov) and .m4v are the same family as
+ * MP4, so they are stored as MP4: iPhones, Android and computers all play
+ * them under that name. WebM stays WebM.
+ */
+export function videoStoredAs(file: { type: string; name?: string }): { ext: "mp4" | "webm"; contentType: "video/mp4" | "video/webm" } {
+  const byName = /\.(mp4|mov|webm|m4v)$/i.exec(file.name ?? "")?.[1]?.toLowerCase();
+  const webm = byName ? byName === "webm" : file.type === "video/webm";
+  return webm ? { ext: "webm", contentType: "video/webm" } : { ext: "mp4", contentType: "video/mp4" };
+}
+
 /** Words for a file the browser is about to refuse, or null when it's fine.
  *  `seconds` is the video's length when the browser could read it. */
 export function videoFileProblem(file: { type: string; size: number; name?: string }, seconds?: number | null): string | null {
