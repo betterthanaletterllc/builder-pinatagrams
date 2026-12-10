@@ -10,6 +10,7 @@ export default function SiteFooterV2() {
           <a href="https://www.pinatagrams.com">pinatagrams.com</a>
         </p>
         <nav className={c.legal} aria-label="Legal">
+          <a href="/faq">FAQ</a>
           <a href="https://www.pinatagrams.com/policies/terms-of-service">
             Terms of Service
           </a>

@@ -1003,6 +1003,64 @@ h1 {
   line-height: 1.55;
 }
 
+.legal-page ul {
+  margin: 8px 0;
+  padding-left: 22px;
+  line-height: 1.55;
+}
+
+/* /faq: each question opens its answer */
+.faq-page section {
+  margin-top: 26px;
+}
+
+.faq-page details {
+  border-bottom: 1px solid rgba(0, 0, 0, 0.12);
+}
+
+.faq-page summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 0;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  list-style: none;
+}
+
+.faq-page summary::-webkit-details-marker {
+  display: none;
+}
+
+.faq-page summary::after {
+  content: "+";
+  flex: none;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+.faq-page details[open] summary::after {
+  content: "\2212";
+}
+
+.faq-page summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.faq-answer {
+  padding: 0 0 14px;
+}
+
+.faq-back {
+  margin-top: 28px;
+}
+
 /* footer: legal links live on pinatagrams.com — one source of truth */
 .site-footer {
   margin-top: 40px;

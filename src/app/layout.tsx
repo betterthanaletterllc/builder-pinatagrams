@@ -128,6 +128,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
                 <a href="https://www.pinatagrams.com">pinatagrams.com</a>
               </span>
               <nav className="footer-links" aria-label="Legal">
+                <a href="/faq">FAQ</a>
                 <a href="https://www.pinatagrams.com/policies/terms-of-service">
                   Terms of Service
                 </a>
