@@ -50,18 +50,21 @@ export default async function HomeV2({
     : searchParams.variant;
   const { host, previewVariant } = await requestContext(variantParam);
 
+  // All three hub reads start together: the page waits for the slowest
+  // answer, never their sum. (Neither of these two ever rejects.)
+  const extras = Promise.all([
+    b2cPrice(),
+    // Extra headroom so the strip still finds 4 five-star-or-verified cards
+    // after filtering; null on any hiccup → the review UI is simply absent.
+    getReviews({ limit: 60 }),
+  ]);
   let catalog;
   try {
     catalog = await getCatalog({ host, previewVariant });
   } catch {
     return <HubDown />;
   }
-  const [basePrice, reviews] = await Promise.all([
-    b2cPrice(),
-    // Extra headroom so the strip still finds 4 five-star-or-verified cards
-    // after filtering; null on any hiccup → the review UI is simply absent.
-    getReviews({ limit: 60 }),
-  ]);
+  const [basePrice, reviews] = await extras;
 
   const variant = resolveVariantProfile(catalog.variant);
   // An all-in storefront's one delivered price lays over the price book.
