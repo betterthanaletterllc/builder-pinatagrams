@@ -23,6 +23,7 @@ export default function EditorShell({
   initialDesign,
   initialAssets,
   startText,
+  startFiles,
 }: {
   bodyStyleId: string;
   side?: "front" | "inside";
@@ -42,6 +43,8 @@ export default function EditorShell({
   initialAssets?: Partial<DesignAssets> | null;
   // A fresh label that starts with these words (no layout picker).
   startText?: string | null;
+  // A fresh label that starts with these photos already on it.
+  startFiles?: File[] | null;
 }) {
   return (
     <Editor
@@ -56,6 +59,7 @@ export default function EditorShell({
       initialDesign={initialDesign}
       initialAssets={initialAssets}
       startText={startText}
+      startFiles={startFiles}
     />
   );
 }

@@ -64,7 +64,7 @@ import {
 } from "../lib/address";
 import { trackV2 } from "../lib/analytics";
 import { arrivalText, dateProblemText, soonest } from "../lib/dates";
-import { bodyGroup, fillingAfterDesignChange } from "../lib/defaults";
+import { fillingAfterDesignChange } from "../lib/defaults";
 import {
   draftFromLine,
   draftFromPreset,
@@ -101,9 +101,9 @@ import ActionBar, { type Cta } from "./action-bar";
 import DryRunResult from "./dry-run";
 import EditorView from "./editor-view";
 import FlowHeader from "./flow-header";
+import PickerView, { pickerOrder } from "./picker-view";
 import { focusAddressField } from "./recipient";
 import {
-  BodySheet,
   CarrierSwitchSheet,
   DateNeededSheet,
   LibrarySheet,
@@ -121,7 +121,6 @@ import f from "./flow.module.css";
 import st from "./steps.module.css";
 
 type SheetState =
-  | { kind: "body" }
   | { kind: "zoom" }
   /** search: opened from step 1's search field (cursor in the search box) */
   | { kind: "library"; occasion: OccasionId | null; search?: boolean }
@@ -133,10 +132,17 @@ type SheetState =
   | { kind: "dateNeeded" }
   | null;
 
+/** A full-screen view over Step 1: the photo editor, or the piñata picker
+ *  ("Choose your piñata" — where a new piñata starts, before the count). */
+type FlowView = "editor" | "picker";
+
 type Nav = {
   via: StepVia;
   history: "push" | "replace" | "none";
-  view?: "editor" | null;
+  view?: FlowView | null;
+  /** Step 1 reached from the picker: its history entry sits right after
+   *  the picker's, so "Change piñata" is one step Back. */
+  fromPicker?: boolean;
   /** false when the browser already animated it (iOS swipe-back) */
   animate?: boolean;
 };
@@ -151,6 +157,32 @@ type Problem = {
 const MESSAGE_ID = "pg-message";
 const MESSAGE_REQUIRED = "Write a message — it's printed on the inside flap of the box.";
 
+// The photos a new label accepts ("Your photo" opens the camera roll with
+// these; the editor's own "Add photos" takes the same).
+const PHOTO_ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif";
+
+// Set while a piñata is on the picker and none has been chosen yet, so
+// coming back to /design (the home page's button, a typed address) opens
+// the picker again rather than Step 1 with a piñata nobody picked.
+const PICKER_PENDING = "pg.v2.pickerPending";
+const pickerPending = {
+  get: () => {
+    try {
+      return window.sessionStorage.getItem(PICKER_PENDING) === "1";
+    } catch {
+      return false;
+    }
+  },
+  set: (on: boolean) => {
+    try {
+      if (on) window.sessionStorage.setItem(PICKER_PENDING, "1");
+      else window.sessionStorage.removeItem(PICKER_PENDING);
+    } catch {
+      // private mode: the picker just isn't remembered across a reload
+    }
+  },
+};
+
 // The mini Stage: shrinks after a short scroll into the designs, grows back
 // right at the top (the two apart so it can't flicker).
 const COMPACT_ENTER_Y = 60;
@@ -164,7 +196,8 @@ const EMPTY_PREFS: OrderPrefs = {
 };
 
 /**
- * The v2 journey: Design → Card → Inside → Deliver & pay. This component
+ * The v2 journey: Choose your piñata (the entry screen, not counted) →
+ * Design → Message → Treats → Delivery. This component
  * owns the state machine — the piñata in progress (a draft in session
  * storage, debounced), the order-level choices (carrier, recipient, email),
  * the cart (lib/flow, shared with v1's /cart and /api/checkout), history-
@@ -189,7 +222,7 @@ export default function DesignFlowV2(data: FlowData) {
   const [prefs, setPrefs] = useState<OrderPrefs>(EMPTY_PREFS);
   const [cart, setCart] = useState<CartLine[]>([]);
   const [step, setStep] = useState<StepId>(data.requestedStep);
-  const [view, setView] = useState<"editor" | null>(null);
+  const [view, setView] = useState<FlowView | null>(data.entryPicker ? "picker" : null);
   const [hydrated, setHydrated] = useState(false);
   const [sheet, setSheet] = useState<SheetState>(null);
   const [unitPrice, setUnitPrice] = useState<HubPrice | null>(data.initialPrice);
@@ -197,6 +230,12 @@ export default function DesignFlowV2(data: FlowData) {
   // Words to start a new label with ("Put 'Emma' on your own label" from a
   // search that found nothing).
   const [editorText, setEditorText] = useState<string | null>(null);
+  // Photos chosen straight from Step 1's "Your photo" tile: the editor opens
+  // with them already on the label.
+  const [editorFiles, setEditorFiles] = useState<File[] | null>(null);
+  const photoStartRef = useRef<HTMLInputElement>(null);
+  // How the picker was reached, for its "viewed" event.
+  const pickerFrom = useRef<"entry" | "change">("entry");
   // Phones: the pinned Stage shrinks to a mini preview once the shopper is
   // browsing the designs under it (see the compact effect below).
   const [compactStage, setCompactStage] = useState(false);
@@ -377,10 +416,11 @@ export default function DesignFlowV2(data: FlowData) {
       if (nextView) url.searchParams.set("view", nextView);
       else url.searchParams.delete("view");
       const depth = Number(window.history.state?.pgDepth ?? 0);
+      const mark = opts.fromPicker ? { pgFromPicker: true } : {};
       if (opts.history === "push") {
-        window.history.pushState({ pgv2: true, pgDepth: depth + 1 }, "", url);
+        window.history.pushState({ pgv2: true, pgDepth: depth + 1, ...mark }, "", url);
       } else {
-        window.history.replaceState({ pgv2: true, pgDepth: depth }, "", url);
+        window.history.replaceState({ pgv2: true, pgDepth: depth, ...mark }, "", url);
       }
     }
     if (next !== prev) {
@@ -405,6 +445,8 @@ export default function DesignFlowV2(data: FlowData) {
     const here = new URL(window.location.href);
     // ?make=photo (home's "Put their face on it"): straight into Make your own.
     const wantsMake = here.searchParams.get("make") === "photo";
+    const urlView = here.searchParams.get("view");
+    const askedForStep = !!here.searchParams.get("step");
     const lines = loadCart();
     const sig = presetSignature(here);
     const r = resolveRestore({
@@ -419,14 +461,31 @@ export default function DesignFlowV2(data: FlowData) {
       inStock: (id) => stylesById.has(id),
       fillings,
     });
+    // A NEW piñata starts on the picker — unless the link already names
+    // its piñata (?style=), a step, or the photo editor (the server's
+    // entryPicker rule, so the first paint is already right). A refresh on
+    // the picker stays on it; a piñata already in progress opens on its step.
+    const wantsPicker =
+      !!r.draft &&
+      r.step === "design" &&
+      !r.draft.editLineId &&
+      !wantsMake &&
+      (urlView === "picker" ||
+        ((r.fresh || pickerPending.get()) &&
+          !askedForStep &&
+          data.preset.styleSource !== "deeplink"));
+    if (!wantsPicker) pickerPending.set(false);
+    if (wantsPicker) r.url.searchParams.set("view", "picker");
     setCart(lines);
     setPrefs(loadOrderPrefs());
     setDraft(r.draft);
     setStep(r.step);
+    setView(wantsPicker ? "picker" : null);
     // the refs mirror state a render later — the commit tick below reads
     // them first (the server render's placeholder draft must not linger)
     draftRef.current = r.draft;
     stepRef.current = r.step;
+    viewRef.current = wantsPicker ? "picker" : null;
     setHydrated(true);
     // A background upload can't survive a reload: re-render the print file
     // from the saved document and upload it again (status shows on Step 1).
@@ -447,7 +506,12 @@ export default function DesignFlowV2(data: FlowData) {
       if (r.consume) markPresetConsumed(sig);
       r.url.searchParams.delete("make");
       window.history.replaceState(
-        { pgv2: true, pgDepth: Number(window.history.state?.pgDepth ?? 0) },
+        {
+          pgv2: true,
+          pgDepth: Number(window.history.state?.pgDepth ?? 0),
+          // a refresh on Step 1 keeps "the picker is one step Back"
+          ...(window.history.state?.pgFromPicker && !wantsPicker ? { pgFromPicker: true } : {}),
+        },
         "",
         r.url,
       );
@@ -480,10 +544,12 @@ export default function DesignFlowV2(data: FlowData) {
     const onPop = (e: PopStateEvent) => {
       const url = new URL(window.location.href);
       const target = parseStep(url.searchParams.get("step")) ?? "design";
-      const wantsEditor = url.searchParams.get("view") === "editor";
+      const urlView = url.searchParams.get("view");
+      const wantsView: FlowView | null =
+        urlView === "editor" || urlView === "picker" ? urlView : null;
       // Same step, same view: only a full-screen sheet's own history entry
       // came off (ui/sheet) — the sheet closes itself; stay put, no scroll.
-      if (target === stepRef.current && wantsEditor === (viewRef.current === "editor")) return;
+      if (target === stepRef.current && wantsView === viewRef.current) return;
       // Safari 18+ has already animated an edge swipe: a View Transition on
       // top would play the step change a second time.
       const animate = !(e as PopStateEvent & { hasUAVisualTransition?: boolean })
@@ -495,7 +561,7 @@ export default function DesignFlowV2(data: FlowData) {
         d = resumeLastLine();
         if (!d) {
           setDraft(freshPiece(null));
-          navigate("design", { via: "back", history: "replace", animate });
+          navigate("design", { via: "back", history: "replace", view: "picker", animate });
           return;
         }
       }
@@ -510,7 +576,7 @@ export default function DesignFlowV2(data: FlowData) {
       navigate(clamped, {
         via: "back",
         history: clamped === target ? "none" : "replace",
-        view: wantsEditor && clamped === "design" && d ? "editor" : null,
+        view: clamped === "design" && d ? wantsView : null,
         animate,
       });
     };
@@ -600,7 +666,7 @@ export default function DesignFlowV2(data: FlowData) {
     if (!lines.length && !draftRef.current && !loadPendingOrder()) {
       // nothing left to review: a new piñata
       setDraft(freshPiece(null));
-      navigate("design", { via: "restore", history: "replace" });
+      navigate("design", { via: "restore", history: "replace", view: "picker" });
     }
   };
   const reopenRef = useRef(reopenWaitingOrder);
@@ -690,7 +756,7 @@ export default function DesignFlowV2(data: FlowData) {
     const t = window.setTimeout(() => {
       if (reopeningRef.current || (stepRef.current === "deliver" && loadPendingOrder())) return;
       setDraft(freshPiece(null));
-      navigate("design", { via: "continue", history: "replace" });
+      navigate("design", { via: "continue", history: "replace", view: "picker" });
     }, 0);
     return () => window.clearTimeout(t);
   }, [hydrated, busy, reopening, draft, cart.length, freshPiece, navigate]);
@@ -810,10 +876,45 @@ export default function DesignFlowV2(data: FlowData) {
     });
   };
 
-  // The sheet decides when to close (a tap closes it; arrow keys don't).
-  const pickStyle = (b: HubBodyStyle) => {
-    patch({ styleId: b.id });
-    trackV2("body_style_selected", { style: b.id, source: "sheet" });
+  /* --- the piñata picker ------------------------------------------------------- */
+
+  // One "viewed" per visit to the picker, however it was reached.
+  useEffect(() => {
+    if (!hydrated || view !== "picker") return;
+    pickerPending.set(true);
+    trackV2("body_picker_viewed", { from: pickerFrom.current });
+    pickerFrom.current = "entry";
+  }, [hydrated, view]);
+
+  /** Step 1's "Change piñata" (and its Back): the same picker. When Step 1
+   *  was reached from it, that is one step Back in history; otherwise (a
+   *  link that named the piñata, a piñata restored mid-way) the picker
+   *  takes this entry's place. */
+  const openPicker = () => {
+    pickerFrom.current = "change";
+    if (window.history.state?.pgFromPicker && Number(window.history.state?.pgDepth ?? 0) > 0) {
+      window.history.back(); // the popstate handler opens the view
+      return;
+    }
+    navigate("design", { via: "chip", history: "replace", view: "picker" });
+  };
+
+  /** Leaving the picker: a tap on a piñata (it becomes the one), or Next
+   *  (the marked one stays). The design, message and everything else on the
+   *  piñata in progress are kept. */
+  const pickerDone = (b: HubBodyStyle | null) => {
+    const d = draftRef.current;
+    if (!d) return;
+    const changed = !!b && b.id !== d.styleId;
+    pickerPending.set(false);
+    if (b && changed) patch({ styleId: b.id });
+    trackV2("body_style_selected", {
+      style: b?.id ?? d.styleId,
+      source: "picker",
+      how: b ? "tile" : "next",
+      changed,
+    });
+    navigate("design", { via: "continue", history: "push", fromPicker: true });
   };
 
   const pickFilling = (fl: HubFilling) => {
@@ -893,13 +994,36 @@ export default function DesignFlowV2(data: FlowData) {
 
   /* --- the editor (custom designs) -------------------------------------------- */
 
-  const openEditor = (retry = false, text: string | null = null) => {
+  const openEditor = (retry = false, text: string | null = null, files: File[] | null = null) => {
     setEditorRetry(retry);
+    setEditorFiles(files?.length ? files : null);
     // a label isn't a letter: a search phrase, at most a short line
     setEditorText(text?.trim() ? text.trim().replace(/\s+/g, " ").slice(0, 60) : null);
     navigate("design", { via: "chip", history: "push", view: "editor" });
-    trackV2("custom_editor_opened");
+    trackV2("custom_editor_opened", files?.length ? { photos_first: files.length } : undefined);
   };
+  const openEditorRef = useRef(openEditor);
+  openEditorRef.current = openEditor;
+
+  /** Step 1's "Your photo" tile. A new label goes straight to the camera
+   *  roll — the tile says photo, so the first thing they see is their
+   *  photos, and the editor opens with the picks already on the label
+   *  (layouts come after). Their own design opens in the editor as it is. */
+  const startOwn = () => {
+    const input = photoStartRef.current;
+    if (draftRef.current?.graphic.type === "custom" || !input) return openEditor(false);
+    input.click();
+  };
+  // Closing the camera roll without a photo still opens the editor: it is
+  // also where a label of words alone is made. ("cancel" is a native event
+  // React doesn't deliver for file inputs.)
+  useEffect(() => {
+    const input = photoStartRef.current;
+    if (!input) return;
+    const onCancel = () => openEditorRef.current(false);
+    input.addEventListener("cancel", onCancel);
+    return () => input.removeEventListener("cancel", onCancel);
+  }, []);
 
   const closeEditor = () => {
     const url = new URL(window.location.href);
@@ -1224,7 +1348,7 @@ export default function DesignFlowV2(data: FlowData) {
     const d = draftRef.current;
     if (!d) {
       setDraft(freshPiece(null));
-      navigate("design", { via: "continue", history: "push" });
+      navigate("design", { via: "continue", history: "push", view: "picker" });
       return;
     }
     // This piñata needs what a line needs (the next one inherits the
@@ -1237,7 +1361,7 @@ export default function DesignFlowV2(data: FlowData) {
     resetStep4();
     setPrefs((p) => ({ ...p, recipient: "same" }));
     showToast("Added to your order — on to the next one.");
-    navigate("design", { via: "continue", history: "push" });
+    navigate("design", { via: "continue", history: "push", view: "picker" });
   };
 
   const editLine = (id: string) => {
@@ -1328,7 +1452,10 @@ export default function DesignFlowV2(data: FlowData) {
   };
 
   let cta: Cta | null = null;
-  if (!view && !loading) {
+  if (view === "picker" && draft && !loading) {
+    // keeps the piñata that's marked
+    cta = { label: "Next", onClick: () => pickerDone(null) };
+  } else if (!view && !loading) {
     if (step === "design" && draft) {
       const ready = graphicReady(draft.graphic);
       cta = {
@@ -1438,9 +1565,19 @@ export default function DesignFlowV2(data: FlowData) {
   const backLabel =
     view === "editor"
       ? "Close the editor"
-      : idx === 0 || (!draft && !backIntoOrder)
+      : !draft && !backIntoOrder
         ? "Back to the home page"
-        : `Back to ${STEPS[stepAt(idx - 1)].name}`;
+        : idx === 0
+          ? "Back to the piñatas"
+          : `Back to ${STEPS[stepAt(idx - 1)].name}`;
+  // The phone header's line. (All-in stores title the last step with its
+  // date question — the same rule as StepDeliver's own h1.)
+  const headerTitle =
+    view === "picker"
+      ? "Choose your piñata"
+      : step === "deliver" && allIn && draft
+        ? "When should it arrive?"
+        : STEPS[step].title;
 
   const back = () => {
     if (view === "editor") return closeEditor();
@@ -1452,10 +1589,12 @@ export default function DesignFlowV2(data: FlowData) {
       navigate(stepAt(idx - 1), { via: "back", history: "replace" });
       return;
     }
-    if (idx === 0 || !draft) {
+    if (view === "picker" || !draft) {
       router.push("/");
       return;
     }
+    // Step 1 with nothing behind it in this visit: the picker comes first.
+    if (idx === 0) return openPicker();
     navigate(stepAt(idx - 1), { via: "back", history: "replace" });
   };
 
@@ -1483,10 +1622,10 @@ export default function DesignFlowV2(data: FlowData) {
   // offered on; wraps around at the ends.
   const swipeStyle = (dir: 1 | -1) => {
     if (!draft) return;
-    const ordered = [
-      ...data.styles.filter((b) => bodyGroup(b.id) === "everyday"),
-      ...data.styles.filter((b) => bodyGroup(b.id) === "occasions"),
-    ].filter((b) => b.id === draft.styleId || wearable(b.id));
+    // the picker's own order, so the arrows walk the grid they just saw
+    const ordered = pickerOrder(data.styles).filter(
+      (b) => b.id === draft.styleId || wearable(b.id),
+    );
     if (ordered.length < 2) return;
     const at = ordered.findIndex((b) => b.id === draft.styleId);
     const next = ordered[(at + dir + ordered.length) % ordered.length];
@@ -1550,7 +1689,7 @@ export default function DesignFlowV2(data: FlowData) {
           trackV2("graphic_library_opened", { scope: "search" });
         }}
         onLibraryIntent={() => void loadLibrary()}
-        onMakeOwn={() => openEditor(false)}
+        onMakeOwn={startOwn}
         banner={<PendingBanner className={st.block} />}
       />
     );
@@ -1690,10 +1829,61 @@ export default function DesignFlowV2(data: FlowData) {
   // something) made the bag say 2 here and 1 on the home page.
   const cartExtra = draft && !draft.editLineId && step === "deliver" ? 1 : 0;
 
+  // The one bar: under the steps and under the picker. No thumbnail on the
+  // picker or on Step 1 — the box itself is pinned right above there, and
+  // the room goes to the price beside "Next: message".
+  const actionBar = (
+    <ActionBar
+      thumb={
+        step !== "deliver" && step !== "design" && view !== "picker" && draft && style ? (
+          <BoxThumb
+            boxImageUrl={style.boxImageUrl}
+            logoZone={style.logoZone}
+            graphic={draft.graphic}
+            size={40}
+          />
+        ) : undefined
+      }
+      main={
+        step === "deliver" ? (
+          <>
+            Total <PriceTag cents={barPrice.cents} from={barPrice.from} />
+          </>
+        ) : (
+          <PriceTag cents={barPrice.cents} from={barPrice.from} note="delivered" />
+        )
+      }
+      sub={
+        step === "deliver" ? (
+          "Plus tax at payment"
+        ) : draft?.date && carrier && !dateProblemText(draft.date, cfg, carrier) ? (
+          <>
+            <Truck size={16} /> Arrives {arrivalText(draft.date, carrier, cfg)}
+          </>
+        ) : carrier === "usps" ? (
+          <>
+            <Truck size={16} /> Earliest {formatWindow(uspsWindow(soonest(cfg, "usps"), cfg))}
+          </>
+        ) : (
+          // Short: it shares a phone-width bar with the price and
+          // the button.
+          <>
+            <Truck size={16} /> Soonest {fedexSoonest}
+          </>
+        )
+      }
+      onPrice={step !== "deliver" && draft ? () => setSheet({ kind: "price" }) : undefined}
+      cta={cta}
+      notice={barNotice}
+    />
+  );
+
   return (
     <main className={f.flow} data-pg-journey>
       <FlowHeader
         step={step}
+        title={headerTitle}
+        picker={view === "picker"}
         maxReachable={maxReachable}
         backLabel={backLabel}
         onBack={back}
@@ -1713,9 +1903,20 @@ export default function DesignFlowV2(data: FlowData) {
           graphic={draft?.graphic ?? null}
           retry={editorRetry}
           startText={editorText}
+          startFiles={editorFiles}
           onClose={closeEditor}
           onSave={onEditorSave}
           onAssets={onEditorAssets}
+        />
+      ) : view === "picker" && draft ? (
+        <PickerView
+          ref={h1Ref}
+          styles={data.styles}
+          current={draft.styleId}
+          wearable={wearable}
+          onPick={pickerDone}
+          banner={<PendingBanner className={st.block} />}
+          bar={actionBar}
         />
       ) : (
         <div className={f.layout}>
@@ -1736,7 +1937,7 @@ export default function DesignFlowV2(data: FlowData) {
                 fillingImage={fillings.find((x) => x.label === stageFilling)?.imageUrl ?? null}
                 box={data.box}
                 loading={loading}
-                onBody={draft ? () => setSheet({ kind: "body" }) : undefined}
+                onBody={draft ? openPicker : undefined}
                 onSwipe={draft ? swipeStyle : undefined}
                 onZoom={draft ? () => setSheet({ kind: "zoom" }) : undefined}
               />
@@ -1755,63 +1956,13 @@ export default function DesignFlowV2(data: FlowData) {
                 content
               )}
             </div>
-            <ActionBar
-              thumb={
-                step !== "deliver" && draft && style ? (
-                  <BoxThumb
-                    boxImageUrl={style.boxImageUrl}
-                    logoZone={style.logoZone}
-                    graphic={draft.graphic}
-                    size={40}
-                  />
-                ) : undefined
-              }
-              main={
-                step === "deliver" ? (
-                  <>
-                    Total <PriceTag cents={barPrice.cents} from={barPrice.from} />
-                  </>
-                ) : (
-                  <PriceTag cents={barPrice.cents} from={barPrice.from} note="delivered" />
-                )
-              }
-              sub={
-                step === "deliver" ? (
-                  "Plus tax at payment"
-                ) : draft?.date && carrier && !dateProblemText(draft.date, cfg, carrier) ? (
-                  <>
-                    <Truck size={16} /> Arrives {arrivalText(draft.date, carrier, cfg)}
-                  </>
-                ) : carrier === "usps" ? (
-                  <>
-                    <Truck size={16} /> Earliest {formatWindow(uspsWindow(soonest(cfg, "usps"), cfg))}
-                  </>
-                ) : (
-                  // Short: it shares a phone-width bar with the price and
-                  // the button.
-                  <>
-                    <Truck size={16} /> Soonest {fedexSoonest}
-                  </>
-                )
-              }
-              onPrice={step !== "deliver" && draft ? () => setSheet({ kind: "price" }) : undefined}
-              cta={cta}
-              notice={barNotice}
-            />
+            {actionBar}
           </div>
         </div>
       )}
 
       {draft && style && (
         <>
-          <BodySheet
-            open={sheet?.kind === "body"}
-            onClose={() => setSheet(null)}
-            styles={data.styles}
-            current={style.id}
-            wearable={wearable}
-            onPick={pickStyle}
-          />
           <ZoomSheet
             open={sheet?.kind === "zoom"}
             onClose={() => setSheet(null)}
@@ -1911,6 +2062,22 @@ export default function DesignFlowV2(data: FlowData) {
         count={cart.length}
         onConfirm={confirmCarrier}
         onClose={() => setSheet(null)}
+      />
+
+      {/* "Your photo": the camera roll opens from the tile's own tap */}
+      <input
+        ref={photoStartRef}
+        type="file"
+        accept={PHOTO_ACCEPT}
+        multiple
+        hidden
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          openEditor(false, null, files);
+        }}
       />
 
       {toastRegion}

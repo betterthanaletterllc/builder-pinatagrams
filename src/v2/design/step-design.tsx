@@ -11,9 +11,11 @@ import {
 } from "@/lib/hub";
 import type { OccasionId } from "../lib/occasions";
 import { tierLabel } from "../lib/pricing";
+import { STEPS } from "../lib/steps";
 import type { OccasionStrip } from "../lib/types";
 import { previewArt } from "../ui/box-thumb";
 import { Button, Chip } from "../ui/controls";
+import u from "../ui/ui.module.css";
 import { StepHeader } from "../ui/feedback";
 import { Check, Pencil, Photo, Search } from "../ui/icons";
 import { useLongPress } from "../ui/long-press";
@@ -98,14 +100,15 @@ function DesignTile({
 }
 
 /**
- * Step 1 · Design — "Pick your design". A search field opens the whole
- * library ready to type; occasion chips filter a grid of best sellers
- * (radio tiles: tapping swaps the art on the Stage at once, no confirm
- * screen; press-and-hold shows a design up close). Tiered stores lead with
- * the Classic (no extra cost, so no badge) and label every other tile with
- * its upcharge at the moment of choice. "Make your own" is a tile too —
- * first on all-in stores, else second. Under the grid: the whole occasion
- * in the library, and the whole library.
+ * Step 1 · Design — "Pick your design". One row of chips: Search (opens the
+ * whole library ready to type), then the occasions, which filter a grid of
+ * best sellers (radio tiles: tapping swaps the art on the Stage at once, no
+ * confirm screen; press-and-hold shows a design up close). Tiered stores
+ * lead with the Classic (no extra cost, so no badge) and label every other
+ * tile with its upcharge at the moment of choice. "Your photo" is a tile
+ * too — first on all-in stores, else second. Under the grid, ONE way into
+ * the library: the occasion's whole set (the library has every other aisle
+ * and its own search from there).
  */
 const StepDesign = forwardRef<
   HTMLHeadingElement,
@@ -192,26 +195,26 @@ const StepDesign = forwardRef<
   return (
     <div>
       {p.banner}
-      <StepHeader ref={h1Ref} index={0} title="Pick your design" />
+      <StepHeader ref={h1Ref} index={0} title={STEPS.design.title} />
 
-      {p.libraryCount > 0 && (
-        <button
-          type="button"
-          className={s.searchField}
-          onClick={p.onSearch}
-          onPointerEnter={p.onLibraryIntent}
-          onPointerDown={p.onLibraryIntent}
-          onFocus={p.onLibraryIntent}
-          aria-haspopup="dialog"
-        >
-          <Search size={18} />
-          <span>Search {p.libraryCount.toLocaleString("en-US")} designs</span>
-        </button>
-      )}
-
-      {p.strips.length > 1 && (
-        <div className={s.occasions} role="group" aria-label="What are you celebrating?">
-          {p.strips.map((o) => (
+      {(p.libraryCount > 0 || p.strips.length > 1) && (
+        <div className={s.occasions} role="group" aria-label="Find a design">
+          {p.libraryCount > 0 && (
+            <button
+              type="button"
+              className={`${u.chip} ${s.searchChip}`}
+              onClick={p.onSearch}
+              onPointerEnter={p.onLibraryIntent}
+              onPointerDown={p.onLibraryIntent}
+              onFocus={p.onLibraryIntent}
+              aria-haspopup="dialog"
+              aria-label={`Search ${p.libraryCount.toLocaleString("en-US")} designs`}
+            >
+              <Search size={16} />
+              <span aria-hidden="true">Search</span>
+            </button>
+          )}
+          {p.strips.length > 1 && p.strips.map((o) => (
             <Chip
               key={o.id}
               pressed={o.id === active?.id}
@@ -252,32 +255,21 @@ const StepDesign = forwardRef<
           return [tile];
         })}
       </fieldset>
-      <p className={s.holdTip}>Tip: press and hold a design to see it up close.</p>
 
       {p.libraryCount > 0 && (
         <div className={s.browse}>
-          {active && (
-            <Button
-              variant="secondary"
-              block
-              onClick={() => p.onSeeAll(active.id)}
-              onPointerEnter={p.onLibraryIntent}
-              onFocus={p.onLibraryIntent}
-              aria-haspopup="dialog"
-            >
-              See all {active.label} designs
-            </Button>
-          )}
           <Button
             variant="secondary"
             block
             className={s.browseAll}
-            onClick={() => p.onSeeAll(null)}
+            onClick={() => p.onSeeAll(active?.id ?? null)}
             onPointerEnter={p.onLibraryIntent}
             onFocus={p.onLibraryIntent}
             aria-haspopup="dialog"
           >
-            Browse all {p.libraryCount.toLocaleString("en-US")} designs
+            {active
+              ? `See all ${active.label} designs`
+              : `See all ${p.libraryCount.toLocaleString("en-US")} designs`}
           </Button>
         </div>
       )}
