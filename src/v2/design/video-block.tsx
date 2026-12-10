@@ -12,7 +12,7 @@ import {
   type VideoPlacement,
 } from "@/lib/video";
 import VideoSticker from "@/app/design/video-sticker";
-import { makeVideoCode, readVideoSeconds, uploadVideo } from "@/lib/video-client";
+import { makeVideoCode, readVideoSeconds, rememberVideoPoster, uploadVideo, videoPoster } from "@/lib/video-client";
 import { Button, OptionCard } from "../ui/controls";
 import { Callout } from "../ui/feedback";
 import VideoPlace from "./video-place";
@@ -74,6 +74,20 @@ export default function VideoBlock({
   const groupName = useId();
   useEffect(() => () => abort.current?.abort(), []);
 
+  // A still frame for the player: without one it is a black box until played.
+  const videoUrl = video?.videoUrl ?? null;
+  const [poster, setPoster] = useState<{ url: string; src: string } | null>(null);
+  useEffect(() => {
+    if (!videoUrl) return;
+    let live = true;
+    void videoPoster(videoUrl).then((src) => {
+      if (live && src) setPoster({ url: videoUrl, src });
+    });
+    return () => {
+      live = false;
+    };
+  }, [videoUrl]);
+
   const pick = () => {
     setError(null);
     fileRef.current?.click();
@@ -99,6 +113,7 @@ export default function VideoBlock({
         signal: ctrl.signal,
         onProgress: (fraction) => setBusy({ stage: "uploading", fraction }),
       });
+      rememberVideoPoster(videoUrl, file);
       setBusy({ stage: "coding" });
       const code = await makeVideoCode(videoUrl, fromName, ctrl.signal);
       // A replaced video keeps the spot and side the sender already chose.
@@ -171,7 +186,9 @@ export default function VideoBlock({
         <div className={s.videoHave}>
           <video
             className={`${s.videoPlayer} ph-no-capture`}
-            src={video.videoUrl}
+            // "#t": browsers that will show a frame unasked show this one
+            src={`${video.videoUrl}#t=0.001`}
+            poster={poster?.url === video.videoUrl ? poster.src : undefined}
             controls
             playsInline
             preload="metadata"
