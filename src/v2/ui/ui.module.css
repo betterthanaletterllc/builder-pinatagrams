@@ -565,7 +565,7 @@ select.input {
   color: var(--pg-text-2);
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 900px) {
   .stepHeader {
     position: static;
     width: auto;
@@ -578,6 +578,12 @@ select.input {
 
   .eyebrow {
     display: block;
+  }
+
+  /* In the /design side panel the headline follows the PANEL's width (it
+     is 400–640px wide whatever the window is), so it stays on one line. */
+  .stepTitle {
+    font-size: clamp(30px, calc(var(--pg-panel-w, 540px) * 0.068 + 2px), 44px);
   }
 }
 

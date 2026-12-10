@@ -128,7 +128,7 @@
 /* The /design journey on a phone: a compact footer under the sticky bar, so
    at the very end of the page the last options still show beneath Step 1's
    pinned Stage instead of sliding under it. */
-@media (max-width: 1023px) {
+@media (max-width: 899px) {
   :global(body:has([data-pg-journey])) .footer {
     margin-top: 0;
     padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
