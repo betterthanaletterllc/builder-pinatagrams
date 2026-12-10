@@ -38,8 +38,9 @@ export default function DateCalendar({
   onChange: (ymd: string) => void;
   cfg: DeliveryConfig;
   carrier?: Carrier;
-  /** FedEx without the guarantee: faintly shade the 2 business days either
-   *  side of the picked date (it may land a day or two off). */
+  /** FedEx without the guarantee: faintly shade the business days either
+   *  side of the picked date (cfg.fedexNearbyDays each way, set in the hub:
+   *  it may land a little off). */
   showNearby?: boolean;
 }) {
   const [view, setView] = useState(() => {
