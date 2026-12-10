@@ -113,7 +113,7 @@
 
 /* Phones pin the Stage over Step 1 (flow.module.css .stagePin): a tile or
    chip reached by keyboard scrolls clear of it, not under it. */
-@media (max-width: 1023px) {
+@media (max-width: 899px) {
   .tile,
   .tile input,
   .occasions > * {
@@ -942,13 +942,20 @@
   }
 }
 
-@media (min-width: 1024px) {
+@media (min-width: 900px) {
   .occasions {
     flex-wrap: wrap;
     margin: 0;
     padding: 0;
     overflow: visible;
     gap: 0 8px;
+  }
+
+  /* Side-by-side choices (FedEx | USPS) go by the side PANEL's width here,
+     not the window's: two across where each still has room for its words,
+     stacked where the panel is narrow. */
+  .twoUp {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   }
 }
 

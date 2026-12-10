@@ -831,7 +831,7 @@ export default function DesignFlowV2(data: FlowData) {
       return;
     }
     // Same breakpoint that pins the Stage (flow.module.css .stagePin).
-    const mq = window.matchMedia("(max-width: 1023px) and (min-height: 501px)");
+    const mq = window.matchMedia("(max-width: 899px) and (min-height: 501px)");
     let raf = 0;
     const check = () => {
       raf = 0;

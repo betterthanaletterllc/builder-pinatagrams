@@ -1,5 +1,5 @@
 /* v2 /design layout: FlowHeader, Stage, options panel, sticky ActionBar.
- * Mobile (< 1024px): header → Stage (scrolls away) → content → ONE sticky
+ * Mobile (< 900px): header → Stage (scrolls away) → content → ONE sticky
  * bar (position: sticky, so no magic footer clearances). Desktop: a
  * configurator — Stage left (sticky, tall), options right with their own
  * sticky footer. The global v1 `main` rule is neutralised on .flow. */
@@ -292,7 +292,7 @@
 /* Browsing the designs (scrolled into the grid): the pinned Stage becomes a
    mini preview — just the box, with the style arrows — so the grid gets
    the screen. The designs move up under it. */
-@media (max-width: 1023px) {
+@media (max-width: 899px) {
   .stagePin[data-compact] .stage[data-step="design"] {
     height: 136px;
   }
@@ -308,7 +308,7 @@
 }
 
 /* A phone on its side has no room to pin the Stage over the designs. */
-@media (max-width: 1023px) and (max-height: 500px) {
+@media (max-width: 899px) and (max-height: 500px) {
   .stagePin[data-step="design"] {
     position: static;
   }
@@ -432,7 +432,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 3cqw;
 }
 
 .stageView[data-with="filling"] .stageBox {
@@ -440,8 +439,12 @@
   width: min(54cqw, 100cqh);
 }
 
+/* The space either side of the "+" is the Stage's own 3% — set here, on a
+   child: on the Stage itself, cqw would measure the window instead, and the
+   treats photo ran off the Stage's edge. */
 .stagePlus {
   flex: none;
+  margin: 0 3cqw;
   font: 600 22px/1 var(--pg-font);
   color: var(--pg-muted);
 }
@@ -920,6 +923,11 @@ button.barPrice {
   -webkit-tap-highlight-color: transparent;
 }
 
+/* the tile's picture (steps .bodyArt): sized by picker-view on a desktop */
+.pickerArt {
+  min-height: 0;
+}
+
 .pickerTile:focus-visible {
   outline: 2px solid var(--pg-peri-dark);
   outline-offset: 2px;
@@ -936,9 +944,29 @@ button.barPrice {
   }
 }
 
+/* Sized by picker-view (beyond a phone) so every piñata shows at once: its
+   columns, the tile's width and the picture's height. */
+.pickerGrid[data-fit] {
+  grid-template-columns: repeat(var(--pg-cols), minmax(0, var(--pg-tile-w)));
+  justify-content: center;
+}
+
+.pickerGrid[data-fit] .pickerArt {
+  height: var(--pg-art-h);
+  aspect-ratio: auto;
+}
+
 /* --- desktop configurator -------------------------------------------------------- */
 
-@media (min-width: 480px) {
+/* The bar's button says "Next: your message" where the BAR has room and
+   "Next: message" where it hasn't — a phone, or a desktop's narrow side
+   panel — so the price beside it is never cut off. Asked of the bar's own
+   width: the window's says nothing about how wide the panel is. */
+.bar {
+  container: pg-bar / inline-size;
+}
+
+@container pg-bar (min-width: 440px) {
   .ctaLong {
     display: inline;
   }
@@ -948,19 +976,28 @@ button.barPrice {
   }
 }
 
-/* A narrow desktop's side panel is phone-width again: the short button
-   label, so the price beside it is never cut off. */
-@media (min-width: 1024px) and (max-width: 1279px) {
-  .ctaLong {
-    display: none;
+/* Desktop is ONE frame that scales with the window, with no steps on the
+   way: the box is as big as the window's HEIGHT allows, the Stage column is
+   that box plus a little air, the options panel takes what is left of the
+   width (between a phone's width and a comfortable reading width), and only
+   once both are full does the frame stop growing and centre itself. Every
+   size below hangs off these few numbers. */
+@media (min-width: 900px) {
+  .flow {
+    --pg-gutter: clamp(16px, calc(1.25vw + 4px), 32px);
+    /* the Stage column's inner height: the screen under the header */
+    --pg-stage-h: calc(100svh - var(--pg-header-h) - 2 * var(--pg-gutter));
+    /* Step 1's piñata rows under the box (two rows of round pictures) */
+    --pg-rows-h: 130px;
+    /* the square box that fits above them */
+    --pg-box: clamp(320px, calc(var(--pg-stage-h) - var(--pg-rows-h)), 980px);
+    /* never narrower than the piñata rows need to stay a good size */
+    --pg-stage-w: max(calc(var(--pg-box) + 2 * var(--pg-gutter)), 580px);
+    --pg-panel-w: clamp(400px, calc(100vw - var(--pg-stage-w)), 640px);
+    --pg-panel-pad: clamp(20px, calc(var(--pg-panel-w) * 0.07 - 6px), 40px);
+    --pg-frame-w: calc(var(--pg-box) * 1.15 + 2 * var(--pg-gutter) + var(--pg-panel-w));
   }
 
-  .ctaShort {
-    display: inline;
-  }
-}
-
-@media (min-width: 1024px) {
   .hMobile,
   .progress {
     display: none;
@@ -971,16 +1008,16 @@ button.barPrice {
     align-items: center;
     justify-content: space-between;
     gap: 24px;
-    max-width: 1280px;
+    max-width: var(--pg-frame-w);
     height: var(--pg-header-h);
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 0 var(--pg-gutter);
   }
 
   .layout {
     display: grid;
-    grid-template-columns: minmax(0, 7fr) minmax(380px, 5fr);
-    max-width: 1280px;
+    grid-template-columns: minmax(0, 1fr) var(--pg-panel-w);
+    max-width: var(--pg-frame-w);
     margin: 0 auto;
   }
 
@@ -992,7 +1029,7 @@ button.barPrice {
     flex-direction: column;
     gap: 12px;
     height: calc(100svh - var(--pg-header-h));
-    padding: 24px;
+    padding: var(--pg-gutter);
   }
 
   .stagePin,
@@ -1013,8 +1050,12 @@ button.barPrice {
     min-height: 0;
   }
 
+  /* air around the photo, in step with the Stage's own size; never wider
+     than --pg-box's own ceiling, which keeps the 1080px photo at or under
+     its real size on the largest monitors */
   .stageBox {
-    padding: 24px;
+    max-width: 980px;
+    padding: clamp(10px, 3cqmin, 28px);
   }
 
   /* room to show the whole open box at a readable size: fit, centred */
@@ -1026,9 +1067,38 @@ button.barPrice {
     transform: none;
   }
 
+  /* Every piñata at once, in two even rows — nothing hidden off the edge
+     to scroll for. One grid holds the "Piñata" button (two cells wide) and
+     every round picture; they share the row's width (pinata-strip sets how
+     many cells go in a row), up to a comfortable size. */
   .pinataRow {
     flex: none;
+    display: grid;
+    grid-template-columns: repeat(var(--pg-per-row, 11), minmax(0, 52px));
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
     margin-top: 12px;
+    /* room for the selected ring */
+    padding: 3px;
+  }
+
+  .pinataBtn {
+    grid-column: span 2;
+    justify-content: center;
+    min-width: 0;
+    padding: 0 4px 0 10px;
+  }
+
+  /* the scroller steps aside: its pictures are the grid's own cells */
+  .pinataScroll {
+    display: contents;
+  }
+
+  .pinataDot {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1 / 1;
   }
 
   .panel {
@@ -1037,11 +1107,11 @@ button.barPrice {
   }
 
   .panelBody {
-    padding: 32px 32px 32px;
+    padding: var(--pg-panel-pad);
   }
 
   .bar {
-    padding: 16px 32px;
+    padding: 16px var(--pg-panel-pad);
     background: var(--pg-page);
     box-shadow: none;
     border-top: 1px solid var(--pg-line);
@@ -1055,25 +1125,33 @@ button.barPrice {
     padding: 24px 24px 48px;
   }
 
+  /* "Choose your piñata": as wide as the window (to a point), its heading
+     on one line, and the grid sized by picker-view so every piñata shows
+     without scrolling wherever the window allows it. */
   .pickerBody {
-    padding: 32px 24px 40px;
+    max-width: 1680px;
+    padding: clamp(14px, 2.6svh, 32px) var(--pg-gutter) 16px;
   }
 
   .pickerHead {
-    margin-bottom: 20px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 16px;
+    margin-bottom: clamp(10px, 1.8svh, 20px);
   }
 
   .pickerTitle {
     position: static;
     width: auto;
     height: auto;
-    margin: 0 0 6px;
+    margin: 0;
     overflow: visible;
     clip-path: none;
     white-space: normal;
     font-family: var(--pg-display);
     font-weight: 400;
-    font-size: clamp(28px, 4vw, 40px);
+    font-size: clamp(28px, calc(2.2vw + 4px), 44px);
     line-height: 1.08;
     letter-spacing: 0.01em;
   }
@@ -1082,8 +1160,16 @@ button.barPrice {
     font-size: 15px;
   }
 
+  /* until picker-view has measured (and wherever the window is too small
+     to show them all at a size worth looking at): as many columns as fit,
+     and the page scrolls */
   .pickerGrid {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 12px;
+  }
+
+  /* the bar's price and button line up with the grid above them */
+  .pickerView .bar {
+    padding-inline: max(var(--pg-gutter), calc((100% - 1680px) / 2 + var(--pg-gutter)));
   }
 }

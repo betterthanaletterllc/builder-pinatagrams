@@ -71,7 +71,7 @@ export function Skeleton({
 
 /** A step's h1. On phones the flow's header carries the title ("Step 1 of
  *  4 · Pick your design"), so this one is there for screen readers and
- *  focus only; from 1024px it is the visible headline. */
+ *  focus only; from 900px it is the visible headline. */
 export const StepHeader = forwardRef<
   HTMLHeadingElement,
   { index: number; title: string; sub?: ReactNode }

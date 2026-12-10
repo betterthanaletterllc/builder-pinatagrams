@@ -1,16 +1,17 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef } from "react";
+import { type CSSProperties, useEffect, useRef } from "react";
 import type { HubBodyStyle } from "@/lib/hub";
 import { ChevronRight } from "../ui/icons";
 import f from "./flow.module.css";
 
 /**
  * Step 1's piñata row, right under the box: a "Piñata" button (opens the
- * full picker) and every piñata as a small round picture in one sideways
- * scroll — a tap puts that piñata in the box at once. The row keeps the
- * current one in view when the arrows or a swipe change it.
+ * full picker) and every piñata as a small round picture — a tap puts that
+ * piñata in the box at once. On a phone it is one sideways scroll that keeps
+ * the current one in view when the arrows or a swipe change it; on a desktop
+ * (flow.module.css) they all show, in two even rows.
  */
 export default function PinataStrip({
   styles,
@@ -39,8 +40,12 @@ export default function PinataStrip({
   }, [current]);
 
   const name = styles.find((b) => b.id === current)?.name;
+  // Desktop's grid: the button takes two cells, each piñata one — in one
+  // row while that is few enough to stay a good size, else two even rows.
+  const cells = styles.length + 2;
+  const perRow = cells <= 11 ? cells : Math.ceil(cells / 2);
   return (
-    <div className={f.pinataRow}>
+    <div className={f.pinataRow} style={{ "--pg-per-row": perRow } as CSSProperties}>
       <button type="button" className={f.pinataBtn} onClick={onOpen}>
         Piñata
         {name && <span className={f.srOnly}>: {name}. See all piñatas</span>}
@@ -62,7 +67,7 @@ export default function PinataStrip({
               alt=""
               width={96}
               height={96}
-              sizes="44px"
+              sizes="48px"
             />
           </button>
         ))}
