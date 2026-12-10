@@ -30,10 +30,10 @@ export function messageCardFor(g: GraphicChoice | null): string | null {
 /**
  * The Stage: the real box photo with the chosen art composited on it
  * (BoxPreview, shared with v1), on every step. The Card step opens the box
- * to show the message printed inside the lid. Step 1 adds a band ABOVE the
- * photo with the body chip ("Googly · Change piñata" — back to the piñata
- * picker) and arrows beside the box to try the other piñatas on this label;
- * a tap on the box itself shows the label up close.
+ * to show the message printed inside the lid. Step 1 adds arrows beside
+ * the box to try the other piñatas on this label (a swipe does the same);
+ * a tap on the box itself shows the label up close. Nothing else sits in
+ * the box's frame — the piñata row (pinata-strip) is right under it.
  */
 export default function Stage({
   step,
@@ -42,7 +42,6 @@ export default function Stage({
   message,
   filling,
   box,
-  onBody,
   onSwipe,
   onZoom,
   loading,
@@ -55,8 +54,6 @@ export default function Stage({
   message: string;
   filling: string | null;
   box: BoxInterior | null;
-  /** Step 1's chip: back to the piñata picker. */
-  onBody?: () => void;
   /** Step 1: a sideways swipe on the box changes the body style
    *  (1 = next, -1 = previous). */
   onSwipe?: (dir: 1 | -1) => void;
@@ -71,7 +68,6 @@ export default function Stage({
   // Session replay: the gift message printed on the flap is masked, and a
   // shopper's own design (their photos) is never recorded.
   const privateArt = graphic?.type === "custom";
-  const showBody = !loading && step === "design" && !!style && !!onBody;
   const canZoom = !loading && step === "design" && !!graphic && !!onZoom;
   const showFilling = !loading && step === "deliver" && !!style && !!fillingImage && !!filling;
   // Swipe: a mostly-sideways drag of 40px+ on the box. Vertical drags stay
@@ -116,30 +112,7 @@ export default function Stage({
     <div
       className={`${f.stage}${privateArt ? " ph-no-capture" : ""}`}
       data-step={step}
-      data-bar={showBody || undefined}
     >
-      {showBody && (
-        <div className={f.stageBar}>
-          {style && (
-            <button type="button" className={f.bodyChip} onClick={onBody}>
-              <span className={f.srOnly}>Piñata style: </span>
-              <span className={f.bodyChipArt} aria-hidden="true">
-                <Image
-                  src={style.cutoutUrl ?? `/pinatas/${style.id}.png`}
-                  alt=""
-                  width={64}
-                  height={64}
-                  sizes="32px"
-                />
-              </span>
-              <strong>{style.name}</strong>
-              <span aria-hidden="true">·</span>
-              <span className={f.bodyChipChange}>Change piñata</span>
-            </button>
-          )}
-        </div>
-      )}
-
       <div
         className={f.stageView}
         data-with={showFilling ? "filling" : undefined}

@@ -102,6 +102,7 @@ import DryRunResult from "./dry-run";
 import EditorView from "./editor-view";
 import FlowHeader from "./flow-header";
 import PickerView, { pickerOrder } from "./picker-view";
+import PinataStrip from "./pinata-strip";
 import { focusAddressField } from "./recipient";
 import {
   CarrierSwitchSheet,
@@ -1620,12 +1621,19 @@ export default function DesignFlowV2(data: FlowData) {
   // Step 1's swipe: the next/previous style in the body sheet's order
   // (everyday first, then occasions), skipping any this design isn't
   // offered on; wraps around at the ends.
+  // Step 1's piñata row, and the order the arrows walk: the picker's own
+  // grid order, without any piñata this design isn't sold on.
+  const stripStyles = draft
+    ? pickerOrder(data.styles).filter((b) => b.id === draft.styleId || wearable(b.id))
+    : [];
+  const pickFromStrip = (b: HubBodyStyle) => {
+    patch({ styleId: b.id });
+    trackV2("body_style_selected", { style: b.id, source: "strip" });
+  };
+
   const swipeStyle = (dir: 1 | -1) => {
     if (!draft) return;
-    // the picker's own order, so the arrows walk the grid they just saw
-    const ordered = pickerOrder(data.styles).filter(
-      (b) => b.id === draft.styleId || wearable(b.id),
-    );
+    const ordered = stripStyles;
     if (ordered.length < 2) return;
     const at = ordered.findIndex((b) => b.id === draft.styleId);
     const next = ordered[(at + dir + ordered.length) % ordered.length];
@@ -1937,10 +1945,17 @@ export default function DesignFlowV2(data: FlowData) {
                 fillingImage={fillings.find((x) => x.label === stageFilling)?.imageUrl ?? null}
                 box={data.box}
                 loading={loading}
-                onBody={draft ? openPicker : undefined}
                 onSwipe={draft ? swipeStyle : undefined}
                 onZoom={draft ? () => setSheet({ kind: "zoom" }) : undefined}
               />
+              {step === "design" && draft && !loading && (
+                <PinataStrip
+                  styles={stripStyles}
+                  current={draft.styleId}
+                  onPick={pickFromStrip}
+                  onOpen={openPicker}
+                />
+              )}
             </div>
           </div>
 
