@@ -42,6 +42,7 @@ import EditorView from "@/v2/design/editor-view";
 import f from "@/v2/design/flow.module.css";
 import { BodySheet, LibrarySheet, loadLibrary, ZoomSheet } from "@/v2/design/sheets";
 import Stage, { messageCardFor } from "@/v2/design/stage";
+import PinataStrip from "@/v2/design/pinata-strip";
 import StepDesign, { sameGraphic } from "@/v2/design/step-design";
 import { bodyGroup } from "@/v2/lib/defaults";
 import {
@@ -252,11 +253,12 @@ export default function EmbedSample({
 
   // The next/previous style in the body sheet's order (everyday first, then
   // occasions), skipping any this design isn't offered on; wraps around.
+  const orderedStyles = [
+    ...styles.filter((b) => bodyGroup(b.id) === "everyday"),
+    ...styles.filter((b) => bodyGroup(b.id) === "occasions"),
+  ].filter((b) => b.id === styleId || wearable(b.id));
   const swipeStyle = (dir: 1 | -1) => {
-    const ordered = [
-      ...styles.filter((b) => bodyGroup(b.id) === "everyday"),
-      ...styles.filter((b) => bodyGroup(b.id) === "occasions"),
-    ].filter((b) => b.id === styleId || wearable(b.id));
+    const ordered = orderedStyles;
     if (ordered.length < 2) return;
     const at = ordered.findIndex((b) => b.id === styleId);
     const next = ordered[(at + dir + ordered.length) % ordered.length];
@@ -337,9 +339,14 @@ export default function EmbedSample({
                 message=""
                 filling={null}
                 box={box}
-                onBody={() => setSheet({ kind: "body" })}
                 onSwipe={swipeStyle}
                 onZoom={() => setSheet({ kind: "zoom" })}
+              />
+              <PinataStrip
+                styles={orderedStyles}
+                current={style.id}
+                onPick={(b) => setStyleId(b.id)}
+                onOpen={() => setSheet({ kind: "body" })}
               />
             </div>
           </div>

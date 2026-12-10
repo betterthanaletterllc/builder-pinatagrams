@@ -110,7 +110,6 @@
 .hHome:focus-visible,
 .stepBtn:focus-visible,
 .logoLink:focus-visible,
-.bodyChip:focus-visible,
 .barPrice:focus-visible {
   outline: 2px solid var(--pg-peri-dark);
   outline-offset: 2px;
@@ -298,7 +297,7 @@
     height: 136px;
   }
 
-  .stagePin[data-compact] .stageBar {
+  .stagePin[data-compact] .pinataRow {
     display: none;
   }
 
@@ -341,11 +340,12 @@
   view-transition-name: pg-stage;
 }
 
-/* Step 1: the photo plus the band above it (body chip + zoom). Pinned on
-   phones, so it never grows past what leaves ~220px of designs visible
-   under it (a small iPhone inside the Instagram browser is ~560px tall). */
+/* Step 1: the photo, with the piñata row (~58px) under it. Pinned on
+   phones, so together they never grow past what leaves ~220px of designs
+   visible under them (a small iPhone inside the Instagram browser is
+   ~560px tall). */
 .stage[data-step="design"] {
-  height: max(170px, min(calc(32svh + 56px), calc(100svh - 360px)));
+  height: max(120px, min(32svh, calc(100svh - 418px)));
   min-height: 0;
 }
 
@@ -564,67 +564,93 @@
   transform: translateY(-50%) scale(0.94);
 }
 
-/* Step 1's band above the photo: nothing ever sits on the piñata or box. */
-.stageBar {
-  flex: none;
+/* Step 1's piñata row, right under the box: the "Piñata" button (the full
+   picker) and every piñata as a round picture in one sideways scroll. */
+.pinataRow {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  padding: 6px 6px 2px;
+  margin-top: 8px;
 }
 
-.bodyChip {
+.pinataBtn {
+  flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-width: 0;
+  gap: 2px;
   min-height: 44px;
-  padding: 0 14px 0 6px;
-  border: 1px solid var(--pg-line-strong);
+  padding: 0 10px 0 16px;
+  border: 1px solid var(--pg-navy);
   border-radius: var(--pg-r-pill);
   background: var(--pg-white);
   color: var(--pg-navy);
-  font: 500 14px/1.2 var(--pg-font);
+  font: 600 15px/1 var(--pg-font);
   cursor: pointer;
 }
 
 @media (hover: hover) {
-  .bodyChip:hover {
-    border-color: var(--pg-navy);
+  .pinataBtn:hover {
+    background: var(--pg-tint);
   }
 }
 
-.bodyChipArt {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  overflow: hidden;
-  border-radius: 50%;
-  background: var(--pg-cream);
+.pinataScroll {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  /* room for the selected ring, which would otherwise be clipped */
+  padding: 3px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  /* the row runs on under the right edge */
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
 }
 
-.bodyChipArt img {
+.pinataScroll::-webkit-scrollbar {
+  display: none;
+}
+
+.pinataDot {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 50%;
+  background: var(--pg-cream);
+  box-shadow: 0 0 0 1px var(--pg-line);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pinataDot img {
   display: block;
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
-.bodyChip strong {
-  overflow: hidden;
-  font-weight: 600;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+.pinataDot[aria-pressed="true"] {
+  box-shadow:
+    0 0 0 2px var(--pg-white),
+    0 0 0 4px var(--pg-peri);
 }
 
-.bodyChipChange {
-  flex: none;
-  color: var(--pg-peri-dark);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  white-space: nowrap;
+@media (hover: hover) {
+  .pinataDot:not([aria-pressed="true"]):hover {
+    box-shadow: 0 0 0 2px var(--pg-line-strong);
+  }
+}
+
+.pinataBtn:focus-visible,
+.pinataDot:focus-visible {
+  outline: 2px solid var(--pg-peri-dark);
+  outline-offset: 2px;
 }
 
 .stageEmpty {
@@ -922,6 +948,18 @@ button.barPrice {
   }
 }
 
+/* A narrow desktop's side panel is phone-width again: the short button
+   label, so the price beside it is never cut off. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .ctaLong {
+    display: none;
+  }
+
+  .ctaShort {
+    display: inline;
+  }
+}
+
 @media (min-width: 1024px) {
   .hMobile,
   .progress {
@@ -988,8 +1026,9 @@ button.barPrice {
     transform: none;
   }
 
-  .stageBar {
-    padding: 12px 12px 4px;
+  .pinataRow {
+    flex: none;
+    margin-top: 12px;
   }
 
   .panel {

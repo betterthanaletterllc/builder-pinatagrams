@@ -27,16 +27,18 @@ function inSeason(styleId: string, now: Date): boolean {
 }
 
 /**
- * The picker's order: the piñata made for the season first (the reindeer in
- * December), then the best sellers, the other everyday ones, and the rest
- * of the occasion ones — each group in the hub's own order. It never
- * follows the selection, so the grid is the same grid every time it opens.
+ * The picker's order: the best seller first (Googly, the default), then the
+ * piñata made for the season (the reindeer in December), the other best
+ * sellers, the other everyday ones, and the rest of the occasion ones —
+ * each group in the hub's own order. It never follows the selection, so
+ * the grid is the same grid every time it opens.
  */
 export function pickerOrder(styles: HubBodyStyle[], now = new Date()): HubBodyStyle[] {
   const rank = (b: HubBodyStyle) => {
-    if (inSeason(b.id, now)) return 0;
     const best = BEST_SELLER_BODIES.indexOf(b.id);
-    if (best >= 0) return 1 + best;
+    if (best === 0) return 0;
+    if (inSeason(b.id, now)) return 1;
+    if (best > 0) return 1 + best;
     return bodyGroup(b.id) === "everyday" ? 10 : 20;
   };
   // Array.prototype.sort is stable: ties keep the hub's order
