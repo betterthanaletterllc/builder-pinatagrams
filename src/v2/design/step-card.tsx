@@ -1,6 +1,6 @@
 "use client";
 
-import { forwardRef, useEffect, useId, useState } from "react";
+import { forwardRef, useEffect, useId, useState, type ReactNode } from "react";
 import {
   composeMessage,
   FROM_MAX,
@@ -46,9 +46,11 @@ const StepCard = forwardRef<
      *  starters in an overlay (every occasion, theirs first) — instead of
      *  the chips under the form. */
     startersOverlay?: boolean;
+    /** The optional video message, under the From line (video-block). */
+    video?: ReactNode;
   }
 >(function StepCard(
-  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false },
+  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false, video },
   h1Ref,
 ) {
   const [startersOpen, setStartersOpen] = useState(false);
@@ -160,6 +162,8 @@ const StepCard = forwardRef<
           </Callout>
         </div>
       )}
+
+      {video}
 
       {startersOverlay ? (
         <Sheet

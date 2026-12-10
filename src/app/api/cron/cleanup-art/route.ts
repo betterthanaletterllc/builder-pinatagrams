@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 import { del, list } from "@vercel/blob";
+import { videoConfig } from "@/lib/qr-platform";
+import { sweepVideos, VIDEO_RETENTION_DAYS } from "@/lib/video-sweep";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -53,5 +55,13 @@ export async function GET(req: Request) {
   console.log(
     `cleanup-art: scanned ${scanned} blobs under ${PREFIX}, deleted ${deleted} older than ${RETENTION_DAYS}d`,
   );
-  return NextResponse.json({ scanned, deleted, retentionDays: RETENTION_DAYS });
+  // Video messages: only where they're switched on (the sweep needs the QR
+  // platform's key to repoint codes before their videos go).
+  const videos = videoConfig().enabled ? await sweepVideos() : null;
+  if (videos) {
+    console.log(
+      `cleanup-art: videos — ${videos.ended} codes ended, ${videos.deleted} files deleted (older than ${VIDEO_RETENTION_DAYS}d)`,
+    );
+  }
+  return NextResponse.json({ scanned, deleted, retentionDays: RETENTION_DAYS, videos });
 }

@@ -55,6 +55,13 @@ import {
 } from "@/lib/hub";
 import { clearLibraryState } from "@/lib/library-data";
 import { priceForVariant } from "@/lib/variant";
+import { frontArtKey, frontArtReady } from "@/lib/video";
+import {
+  frontSaveState,
+  frontSavesVersion,
+  saveVideoFront,
+  subscribeFrontSaves,
+} from "@/lib/video-client";
 import PendingBanner from "../chrome/pending-banner";
 import {
   ADDRESS_ORDER,
@@ -92,7 +99,7 @@ import { deliveredCents, priceRows, type PriceCtx } from "../lib/pricing";
 import { graphicReady, resolveRestore, STYLE_GONE_NOTE } from "../lib/restore";
 import { parseStep, stepAt, STEPS } from "../lib/steps";
 import type { FlowData, GraphicSource, StepId, StepVia } from "../lib/types";
-import BoxThumb from "../ui/box-thumb";
+import BoxThumb, { previewArt } from "../ui/box-thumb";
 import { confettiBurst, prefersReducedMotion } from "../ui/confetti";
 import { Callout, PriceTag, useAnnouncer, useToast } from "../ui/feedback";
 import { Alert, Check, Pencil, Spinner, Truck } from "../ui/icons";
@@ -118,6 +125,7 @@ import StepCard from "./step-card";
 import StepDeliver, { CARRIER_IDS, DATE_IDS } from "./step-deliver";
 import StepDesign, { sameGraphic } from "./step-design";
 import StepInside from "./step-inside";
+import VideoBlock from "./video-block";
 import f from "./flow.module.css";
 import st from "./steps.module.css";
 
@@ -238,6 +246,8 @@ export default function DesignFlowV2(data: FlowData) {
   // Custom-design print uploads live in lib/design-upload (they outlive the
   // editor); re-render when any of them changes state.
   useSyncExternalStore(subscribeDesignSaves, designSavesVersion, () => 0);
+  // …and so do the label-with-video-code print files (lib/video-client).
+  useSyncExternalStore(subscribeFrontSaves, frontSavesVersion, () => 0);
   const [addonNotice, setAddonNotice] = useState<string | null>(null);
   const [cardNotice, setCardNotice] = useState<string | null>(null);
   const [messageError, setMessageError] = useState<string | null>(null);
@@ -329,6 +339,23 @@ export default function DesignFlowV2(data: FlowData) {
           ? "failed"
           : "saving"
       : null;
+  // A video message (only where it's switched on). Its code on the FRONT is
+  // printed into the label: the builder makes that print file from this
+  // piñata's own front graphic, again whenever the graphic or the code's
+  // spot changes. Inside, Paper prints the code; nothing to make here.
+  const video = data.video.enabled ? (draft?.video ?? null) : null;
+  const labelArt = draft && graphicReady(draft.graphic) ? (draft.graphic.art ?? null) : null;
+  const frontKey = video?.placement === "front" && labelArt ? frontArtKey(labelArt, video) : null;
+  const frontJob = frontKey ? frontSaveState(frontKey) : null;
+  const videoReady = !video || video.placement === "inside" || frontArtReady(video, labelArt);
+  const labelStatus: "saving" | "saved" | "failed" | null =
+    video?.placement !== "front"
+      ? null
+      : videoReady
+        ? "saved"
+        : frontJob?.status === "failed"
+          ? "failed"
+          : "saving";
   // A design that's still saving holds you on Step 1; an empty card holds
   // you on Step 2 (every piñata carries a message).
   const maxReachable = draft ? (graphicReady(draft.graphic) ? (hasMessage(draft) ? 3 : 1) : 0) : 3;
@@ -774,6 +801,24 @@ export default function DesignFlowV2(data: FlowData) {
     if (needsUpload && d?.graphic.type === "custom") void saveDesignArt(d.graphic.design);
   }, [needsUpload]);
 
+  // The label with the video code on it: made as soon as there is a code on
+  // the front and a finished front graphic, and stamped onto the draft when
+  // it lands (if the code is still where that file put it).
+  useEffect(() => {
+    if (frontKey && labelArt && video && !videoReady) saveVideoFront(labelArt, video);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frontKey, videoReady]);
+  const landedFront = frontJob?.status === "saved" ? frontJob.front : null;
+  useEffect(() => {
+    const d = draftRef.current;
+    if (!landedFront || !d?.video || d.video.placement !== "front") return;
+    const art = graphicReady(d.graphic) ? (d.graphic.art ?? null) : null;
+    if (!art || frontArtKey(art, d.video) !== landedFront.artKey) return;
+    if (d.video.artKey === landedFront.artKey && d.video.art === landedFront.art) return;
+    patch({ video: { ...d.video, ...landedFront } });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landedFront]);
+
   /* --- the mini Stage (phones, step 1) ----------------------------------------
    * The pinned Stage took ~380px of an 812px phone, leaving the designs a
    * mail slot. Once the shopper scrolls into the grid it shrinks to a mini
@@ -1093,6 +1138,7 @@ export default function DesignFlowV2(data: FlowData) {
             logoZone: style.logoZone,
             message,
             guaranteed: draft.guaranteed,
+            video: !!video,
           }
         : null;
     return computeOrder({
@@ -1139,6 +1185,15 @@ export default function DesignFlowV2(data: FlowData) {
         kind: "design",
         message: "Your design hasn't finished saving.",
         focus: () => navigate("design", { via: "chip", history: "push" }),
+      });
+    } else if (draft && !videoReady) {
+      out.push({
+        kind: "design",
+        message:
+          labelStatus === "failed"
+            ? "The label with your video code didn't save — open your message and try again."
+            : "The label with your video code hasn't finished saving — give it a few seconds.",
+        focus: () => navigate("card", { via: "chip", history: "push" }),
       });
     }
     for (const v of order.views) {
@@ -1192,6 +1247,8 @@ export default function DesignFlowV2(data: FlowData) {
       carrier: c,
       // the paid guarantee: only where offered, only FedEx
       ...(d.guaranteed && variant.guaranteeCents && c === "fedex" ? { guaranteed: true } : {}),
+      // a video message, only where they're switched on
+      ...(d.video && data.video.enabled ? { video: d.video } : {}),
       address: to,
       qty: existing?.qty ?? 1,
     };
@@ -1680,6 +1737,21 @@ export default function DesignFlowV2(data: FlowData) {
         onNotice={setCardNotice}
         error={messageError}
         startersOverlay={allIn}
+        video={
+          data.video.enabled ? (
+            <VideoBlock
+              video={video}
+              onVideo={(v) => patch({ video: v })}
+              fromName={draft.msgFrom}
+              insideOffered={data.video.inside}
+              labelArt={previewArt(draft.graphic, 1200)}
+              labelStatus={labelStatus}
+              onRetryLabel={() => {
+                if (labelArt && video) saveVideoFront(labelArt, video);
+              }}
+            />
+          ) : undefined
+        }
         onParts={(p, o) => {
           if (p.body.trim() || p.to.trim()) setMessageError(null);
           patch({
@@ -1915,6 +1987,7 @@ export default function DesignFlowV2(data: FlowData) {
                 loading={loading}
                 onSwipe={draft ? swipeStyle : undefined}
                 onZoom={draft ? () => setSheet({ kind: "zoom" }) : undefined}
+                video={draft ? video : data.video.enabled ? (last?.video ?? null) : null}
               />
               {step === "design" && draft && !loading && (
                 <PinataStrip

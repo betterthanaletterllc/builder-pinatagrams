@@ -5,6 +5,7 @@ import {
   type DeliveryAddress,
   type GraphicChoice,
 } from "@/lib/flow";
+import { cleanVideo, type VideoMessage } from "@/lib/video";
 import { composeMessage, parseMessage } from "./message";
 import { isOccasionId, type OccasionId } from "./occasions";
 import type { GraphicSource, Preset } from "./types";
@@ -37,6 +38,8 @@ export type DraftV2 = {
   dateSoonest: boolean; // picked via "Soonest" → follows carrier changes
   /** Paid guaranteed delivery date (storefronts that offer it). */
   guaranteed?: boolean;
+  /** A video message behind a QR code (lib/video). Absent/null = none. */
+  video?: VideoMessage | null;
   editLineId: string | null;
   /** The piñata added last, reopened by going Back from the order step
    *  (after Checkout too): it saves over its own line like an edit, but the
@@ -145,6 +148,7 @@ export function draftFromLine(l: CartLine, occasion: OccasionId | null): DraftV2
     date: l.deliveryDate ?? "",
     dateSoonest: false,
     guaranteed: l.guaranteed === true,
+    video: l.video ?? null,
     editLineId: l.id,
   };
 }
@@ -176,6 +180,7 @@ function read(key: string): DraftV2 | null {
       msgFrom: String(d.msgFrom ?? ""),
       date: typeof d.date === "string" ? d.date : "",
       editLineId: typeof d.editLineId === "string" ? d.editLineId : null,
+      video: cleanVideo(d.video, { allowLocal: process.env.NODE_ENV !== "production" }),
       resumed: d.resumed === true || undefined,
     };
   } catch {

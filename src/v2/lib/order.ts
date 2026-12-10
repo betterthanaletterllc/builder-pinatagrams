@@ -34,6 +34,8 @@ export type OrderPiece = {
   message: string;
   /** The paid guaranteed date. */
   guaranteed?: boolean;
+  /** It carries a video message (a QR code on the box). */
+  video?: boolean;
 };
 
 export type LineView = {
@@ -77,6 +79,7 @@ export function pieceFromLine(l: CartLine): OrderPiece {
     logoZone: l.logoZone,
     message: l.message,
     guaranteed: l.guaranteed === true,
+    video: !!l.video,
   };
 }
 
@@ -123,7 +126,9 @@ export function computeOrder(input: {
       tag: kind === "current" ? "This piñata" : kind === "editing" ? "Editing" : undefined,
       title: `${designName(p.graphic)} · ${p.styleName}`,
       box: { boxImageUrl: p.boxImageUrl, logoZone: p.logoZone, graphic: p.graphic },
-      details: [p.filling, p.message ? excerpt(p.message) : null].filter(Boolean).join(" · "),
+      details: [p.filling, p.message ? excerpt(p.message) : null, p.video ? "Video message" : null]
+        .filter(Boolean)
+        .join(" · "),
       arrives:
         p.date && !problem
           ? `${arrivalText(p.date, lineCarrier, cfg)}${guaranteeFor({ graphic: p.graphic, filling: p.filling, addons: p.addons, guaranteed: p.guaranteed }, carrier, priceCtx) > 0 ? " · guaranteed" : ""}`

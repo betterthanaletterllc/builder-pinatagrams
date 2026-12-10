@@ -1078,3 +1078,146 @@
     transition: none;
   }
 }
+
+/* --- Step 2: the optional video message --------------------------------------- */
+
+.videoBusy {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  padding: 14px 16px;
+  border: 1px solid var(--pg-line);
+  border-radius: var(--pg-r-card);
+  background: var(--pg-white);
+}
+
+.videoBusy p {
+  margin: 0;
+  font: 600 15px/1.4 var(--pg-font);
+  color: var(--pg-navy);
+}
+
+.videoBusy progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--pg-peri);
+}
+
+.videoHave {
+  display: grid;
+  gap: 12px;
+}
+
+.videoPlayer {
+  display: block;
+  width: 100%;
+  max-height: 220px;
+  border-radius: var(--pg-r-card);
+  background: #000;
+}
+
+.videoActions,
+.videoPlaceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.videoLegend {
+  padding: 0;
+  margin: 0 0 8px;
+  font: 600 15px/1.4 var(--pg-font);
+  color: var(--pg-navy);
+}
+
+.videoStatus {
+  font: 500 14px/1.4 var(--pg-font);
+  color: var(--pg-muted);
+}
+
+/* "Place your code": the label, as wide as the sheet, with the tile on it. */
+.placeLabel {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 8 / 3.9;
+  margin-top: 12px;
+  border: 1px solid var(--pg-line);
+  border-radius: 6px;
+  background: var(--pg-white);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.placeLabel img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.placeCode {
+  position: absolute;
+  cursor: grab;
+  touch-action: none;
+  border-radius: 7%;
+  box-shadow:
+    0 0 0 2px var(--pg-peri),
+    0 2px 8px rgba(24, 13, 56, 0.25);
+}
+
+.placeCode:active {
+  cursor: grabbing;
+}
+
+.placeCode:focus-visible {
+  outline: 3px solid var(--pg-peri-dark);
+  outline-offset: 3px;
+}
+
+.placeSize {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 16px;
+  font: 600 15px/1.4 var(--pg-font);
+  color: var(--pg-navy);
+}
+
+.placeSize input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  accent-color: var(--pg-peri);
+}
+
+.placeInches {
+  min-width: 48px;
+  text-align: right;
+  font-weight: 500;
+  color: var(--pg-muted);
+}
+
+.placeCorners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+/* The same label, small, in the message step: a button that opens the sheet. */
+.placePeek {
+  display: block;
+  margin-top: 0;
+  padding: 0;
+  cursor: pointer;
+  font: inherit;
+}
+
+.placePeek:focus-visible {
+  outline: 3px solid var(--pg-peri-dark);
+  outline-offset: 2px;
+}

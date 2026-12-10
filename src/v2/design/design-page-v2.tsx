@@ -8,6 +8,7 @@ import {
   resolveHubGraphics,
   type HubCatalog,
 } from "@/lib/hub";
+import { videoConfig } from "@/lib/qr-platform";
 import { priceForVariant, resolveVariantProfile } from "@/lib/variant";
 import VariantBoot from "@/app/variant-boot";
 import HubDown from "../chrome/hub-down";
@@ -133,6 +134,7 @@ export default async function DesignPageV2({
     deepLink: !!(linked || explicitOccasion || style.source === "deeplink"),
     requestedStep: stepParam ?? "design",
     entryPicker,
+    video: videoConfig(),
     editLineId,
     initialPrice: priceForVariant(price, variant),
     previewVariant,

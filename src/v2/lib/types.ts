@@ -92,6 +92,9 @@ export type FlowData = {
    *  takes over after hydration. */
   entryPicker: boolean;
   editLineId: string | null;
+  /** Video messages (lib/qr-platform videoConfig): offered at all, and
+   *  whether the code may also go inside on the message card. */
+  video: { enabled: boolean; inside: boolean };
   initialPrice: HubPrice | null;
   previewVariant: string | null;
 };

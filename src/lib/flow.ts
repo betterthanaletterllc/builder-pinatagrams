@@ -1,6 +1,7 @@
 import type { DesignDocument } from "./design-document";
 import type { BuilderPricing, HubFilling, LogoZone } from "./hub";
 import type { Carrier } from "./delivery";
+import { cleanVideo, type VideoMessage } from "./video";
 
 /**
  * The B2C order flow: body style → graphic (pick or design) → message →
@@ -181,6 +182,8 @@ export type CartLine = {
   guaranteed?: boolean;
   address: DeliveryAddress;
   qty: number;
+  // A video message behind a QR code (lib/video). Absent = none.
+  video?: VideoMessage;
 };
 
 /** The whole cart's carrier (single-carrier invariant): first line wins,
@@ -385,6 +388,12 @@ function cleanLine(raw: unknown): CartLine | null {
   } else delete line.addons;
   if (o.carrier !== "usps" && o.carrier !== "fedex") delete line.carrier;
   if (o.guaranteed !== true) delete line.guaranteed;
+  // A video message that doesn't read cleanly is dropped whole (the piñata
+  // then simply has none; checkout never sees half of one). A local build's
+  // stand-in QR platform hands out http://localhost links.
+  const video = cleanVideo(o.video, { allowLocal: process.env.NODE_ENV !== "production" });
+  if (video) line.video = video;
+  else delete line.video;
   return line;
 }
 
