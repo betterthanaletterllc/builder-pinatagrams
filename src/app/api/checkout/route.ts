@@ -36,7 +36,9 @@ import {
 } from "@/lib/delivery";
 import { flowFromHeaders } from "@/lib/flow-version";
 import { isOfferedDesign } from "@/lib/library-data";
+import { getCode, QrPlatformError, videoConfig } from "@/lib/qr-platform";
 import { clientIp, rateLimit } from "@/lib/rate-limit";
+import { cleanVideo, frontArtKey, type VideoPlacement } from "@/lib/video";
 import { ensureOrdersPaidWebhookOnce } from "@/lib/webhooks";
 import {
   NONCE_ATTR,
@@ -645,6 +647,8 @@ export async function POST(req: Request) {
   // The storefront's variant profile: flat variants price every graphic the
   // same; carriers gate USPS. Same resolver as the pages — display = invoice.
   const variant = resolveVariantProfile(catalog.variant);
+  // Video messages: off unless switched on AND the QR platform is set up.
+  const videoCfg = videoConfig();
   const tiered = variant.pricing === "tiered";
   const uspsOffered = variant.carriers.includes("usps");
   // The paid guaranteed date: only where the profile prices it, only FedEx.
@@ -702,6 +706,10 @@ export async function POST(req: Request) {
     guaranteed: boolean;
     message: string;
     address: DeliveryAddress;
+    // A video message: its QR code, and where it prints. Front = already in
+    // frontGraphic above (the builder drew it into the print file); inside =
+    // Paper prints it on the message card from the _videoQr* fields.
+    video: { codeId: string; link: string; placement: VideoPlacement; videoUrl: string; svgUrl: string } | null;
   };
 
   type GraphicProblem = { ok: false; code: string; message: string };
@@ -920,6 +928,30 @@ export async function POST(req: Request) {
     const graphic = resolveGraphic(l, style);
     if (!graphic.ok) flag(graphic.code, graphic.message);
 
+    // A video message. Never dropped quietly: a piñata that says it has one
+    // either goes through with its code or is refused with what to do.
+    const hasVideo = l?.video != null;
+    const video = hasVideo ? cleanVideo(l.video, { allowLocal: process.env.VERCEL_ENV !== "production" }) : null;
+    let videoFront: { art: string; sha: string } | null = null;
+    if (hasVideo) {
+      if (!videoCfg.enabled) {
+        flag("video_not_offered", "video messages aren't available right now — edit the piñata and save it again to send it without the video.");
+      } else if (!video) {
+        flag("video_invalid", "its video message needs adding again — edit the piñata, remove the video and add it once more.");
+      } else if (video.placement === "inside") {
+        if (!videoCfg.inside)
+          flag("video_inside_not_offered", "the video code can only go on the front right now — edit the piñata and move it.");
+      } else if (graphic.ok) {
+        // The label WITH the code on it, made by the builder from this
+        // piñata's own front graphic and uploaded to our Blob store.
+        if (!video.art || !video.artSha256 || video.artKey !== frontArtKey(graphic.frontGraphic, video)) {
+          flag("video_label_not_saved", "the label with your video code hasn't finished saving — give it a few seconds and try again.");
+        } else {
+          videoFront = { art: video.art, sha: video.artSha256 };
+        }
+      }
+    }
+
     if (found.length || !style || !fillingRec || !graphic.ok || "missing" in addr) {
       problems.push(...found);
       continue;
@@ -932,8 +964,8 @@ export async function POST(req: Request) {
       styleId: style.id,
       styleName: style.name,
       design: graphic.design,
-      frontGraphic: graphic.frontGraphic,
-      frontGraphicSha256: graphic.frontGraphicSha256,
+      frontGraphic: videoFront ? videoFront.art : graphic.frontGraphic,
+      frontGraphicSha256: videoFront ? videoFront.sha : graphic.frontGraphicSha256,
       designJson: graphic.designJson,
       filling: fillingRec.label,
       fillingCents: fillingRec.priceCents,
@@ -948,9 +980,56 @@ export async function POST(req: Request) {
       guaranteed: guaranteeOffered && l.guaranteed === true,
       message: capLines(str(l.message, 300)),
       address: addr.address,
+      video: video
+        ? { codeId: video.codeId, link: video.link, placement: video.placement, videoUrl: video.videoUrl, svgUrl: "" }
+        : null,
     });
   }
   if (problems.length) return lineFail(problems);
+
+  // Video codes, checked against the QR platform (the record of what a code
+  // opens): each must exist under our key, be switched on, and open the very
+  // video this piñata carries. A platform outage stops checkout with words —
+  // an order is never taken for a code nobody could confirm.
+  const videoLines = lines.filter((l) => l.video);
+  if (videoLines.length) {
+    const checked = await Promise.all(
+      videoLines.map(async (l) => {
+        try {
+          return { l, code: await getCode(l.video!.codeId), down: false };
+        } catch (e) {
+          const status = e instanceof QrPlatformError ? e.status : 500;
+          if (status !== 404) console.error(`checkout: video code check failed: ${status} ${errText(e)}`);
+          return { l, code: null, down: status !== 404 };
+        }
+      }),
+    );
+    if (checked.some((c) => c.down)) {
+      return NextResponse.json(
+        { error: "We couldn't check your video message just now — try again in a moment." },
+        { status: 503 },
+      );
+    }
+    const broken: LineError[] = [];
+    for (const { l, code } of checked) {
+      const v = l.video!;
+      if (
+        !code ||
+        code.status !== "active" ||
+        code.qrContent !== v.link ||
+        code.destination?.video?.url !== v.videoUrl
+      ) {
+        broken.push({
+          lineId: l.lineId,
+          code: "video_invalid",
+          message: `${l.name}: Its video message needs adding again — edit the piñata, remove the video and add it once more.`,
+        });
+      } else {
+        v.svgUrl = code.svgUrl;
+      }
+    }
+    if (broken.length) return lineFail(broken);
+  }
 
   // Server-side price: single-destination B2C — per-unit product + shipping.
   // Same no-stacked-cache rule as the catalog: this number becomes a charge.
@@ -1074,6 +1153,23 @@ export async function POST(req: Request) {
       ? [{ key: "_requestedWindow", value: `${l.window.start}..${l.window.end}` }]
       : []),
     ...(l.message ? [{ key: "message", value: l.message }] : []),
+    // A video message: one visible line for the customer and staff, then
+    // the rails. Front codes are already IN _frontGraphic; an inside code
+    // is printed by Paper on the message card from _videoQr / _videoQrSvg.
+    ...(l.video
+      ? [
+          {
+            key: "Video message",
+            value: l.video.placement === "front" ? "QR code on the front" : "QR code inside, with the message",
+          },
+          { key: "_videoQr", value: l.video.link },
+          { key: "_videoQrId", value: l.video.codeId },
+          { key: "_videoQrPlacement", value: l.video.placement },
+          ...(l.video.placement === "inside" && l.video.svgUrl
+            ? [{ key: "_videoQrSvg", value: l.video.svgUrl }]
+            : []),
+        ]
+      : []),
   ];
 
   // Dry-run payload only (no Shopify creds to resolve variants): plain

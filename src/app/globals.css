@@ -3017,6 +3017,13 @@ body:has(.bottom-stack) .site-footer {
   object-fit: contain;
 }
 
+/* A video message's QR code tile, over the label or the message card. */
+.box-code {
+  position: absolute;
+  display: block;
+  filter: drop-shadow(0 0 0.5px rgba(24, 13, 56, 0.35));
+}
+
 /* A style with no box photo yet (hub catalog): the piñata over its label,
    in the same square the photo would fill. */
 .box-composite.box-fallback {

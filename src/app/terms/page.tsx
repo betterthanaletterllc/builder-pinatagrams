@@ -43,6 +43,14 @@ export default function TermsPage() {
         trademark, privacy, or publicity rights. Please don&apos;t upload
         anything unlawful, hateful, obscene, or threatening.
       </p>
+      <p>
+        A video message is Uploaded Content too. We store it and print a QR
+        code that plays it; anyone who scans that code, or has its link, can
+        watch the video, so only include what you are happy for the
+        recipient and the people around them to see. Video messages are kept
+        for 13 months from the day you upload them and then removed, after
+        which the code no longer plays the video.
+      </p>
 
       <h2>Our discretion</h2>
       <p>

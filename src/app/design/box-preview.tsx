@@ -2,6 +2,8 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LogoZone } from "@/lib/hub";
+import { stickerBox, type StickerPos } from "@/lib/video";
+import VideoSticker from "./video-sticker";
 
 /**
  * The persistent "your box" preview: the customer's choices accumulate on
@@ -121,6 +123,31 @@ function OpenBoxSvg() {
   );
 }
 
+/**
+ * Where a video code sits on the inside message card, as shares of the
+ * card's width: it starts at `x`, is `w` wide, and the words stop `gap`
+ * short of it. The printed card (Paper) follows the same layout.
+ */
+const INSIDE_CODE = { x: 0.7, w: 0.22, gap: 0.03 };
+
+/** The video code's tile over the front label, where the customer put it. */
+function FrontCode({ zone, code }: { zone: LogoZone; code: { svg: string } & StickerPos }) {
+  const b = stickerBox(code);
+  return (
+    <span
+      className="box-code"
+      style={{
+        left: `${(zone.x + b.left * zone.w) * 100}%`,
+        top: `${(zone.y + b.top * zone.h) * 100}%`,
+        width: `${b.w * zone.w * 100}%`,
+        height: `${b.h * zone.h * 100}%`,
+      }}
+    >
+      <VideoSticker svg={code.svg} />
+    </span>
+  );
+}
+
 export default function BoxPreview({
   styleName,
   boxImageUrl,
@@ -138,6 +165,8 @@ export default function BoxPreview({
   pinataSrc,
   pinataFallback,
   pinataZone: pinataZoneProp,
+  frontCode,
+  insideCode,
 }: {
   styleName: string;
   boxImageUrl: string | null;
@@ -167,6 +196,11 @@ export default function BoxPreview({
   pinataSrc?: string | null;
   pinataFallback?: string | null;
   pinataZone?: LogoZone | null;
+  /** A video message's code printed on the front label: its picture and
+   *  where it sits (fractions of the label). */
+  frontCode?: ({ svg: string } & StickerPos) | null;
+  /** …or printed inside, on the message card (bottom-right corner). */
+  insideCode?: { svg: string } | null;
 }) {
   const [photoFailed, setPhotoFailed] = useState(false);
   // 0 = cutout, 1 = hub image fallback, 2 = give up
@@ -211,6 +245,7 @@ export default function BoxPreview({
   const msgRef = useRef<HTMLDivElement>(null);
   const textRef = useRef<HTMLSpanElement>(null);
   const onCard = !!messageCard && !photoFailed;
+  const hasInsideCode = !!insideCode;
   useLayoutEffect(() => {
     const el = msgRef.current;
     if (!el) return;
@@ -227,12 +262,18 @@ export default function BoxPreview({
         const py = Math.max(messagePadding?.y ?? 0, 14);
         const padX = (el.offsetWidth * px) / 100;
         const padY = (el.offsetHeight / 0.78) * (py / 100);
-        el.style.padding = `${padY}px ${padX}px`;
+        // A video code on the card takes the right side; the words wrap in
+        // what is left of it.
+        const padR = hasInsideCode ? el.offsetWidth * (1 - INSIDE_CODE.x + INSIDE_CODE.gap) : padX;
+        el.style.padding = `${padY}px ${padR}px ${padY}px ${padX}px`;
         // Words that still don't fit are cut at the text box, never drawn
         // over the card's border art (overflow alone clips at the padding).
-        el.style.clipPath = `inset(${padY}px ${padX}px)`;
+        el.style.clipPath = `inset(${padY}px ${padR}px ${padY}px ${padX}px)`;
       } else {
         el.style.padding = "";
+        el.style.paddingRight = hasInsideCode
+          ? `${el.offsetWidth * (1 - INSIDE_CODE.x + INSIDE_CODE.gap)}px`
+          : "";
         el.style.clipPath = "";
       }
       // Shrink until it fits. Once the words are small, tighter line spacing
@@ -285,7 +326,7 @@ export default function BoxPreview({
       cancelAnimationFrame(raf);
       window.clearTimeout(late);
     };
-  }, [message, mode, onCard, zone.w, zone.h, messagePadding?.x, messagePadding?.y]);
+  }, [message, mode, onCard, hasInsideCode, zone.w, zone.h, messagePadding?.x, messagePadding?.y]);
 
   return (
     <div className="box-preview">
@@ -316,6 +357,9 @@ export default function BoxPreview({
                     height: `${logoZone.h * 100}%`,
                   }}
                 />
+              )}
+              {frontCode && artUrl && logoZone && (
+                <FrontCode zone={logoZone} code={frontCode} />
               )}
               {!artUrl && logoZone && (
                 <div
@@ -439,6 +483,21 @@ export default function BoxPreview({
                 {message || "Your message appears here, printed on the inside flap."}
               </span>
             </div>
+            {insideCode && (
+              // The video code on the message card: on the right, beside
+              // the words, clear of the card's logo strip (INSIDE_CODE).
+              <span
+                className="box-code"
+                style={{
+                  left: `${(zone.x + zone.w * INSIDE_CODE.x) * 100}%`,
+                  top: `${(zone.y + zone.h * 0.07) * 100}%`,
+                  width: `${zone.w * INSIDE_CODE.w * 100}%`,
+                  height: `${zone.h * (onCard ? 0.66 : 0.86) * 100}%`,
+                }}
+              >
+                <VideoSticker svg={insideCode.svg} />
+              </span>
+            )}
           </div>
         </div>
       </div>

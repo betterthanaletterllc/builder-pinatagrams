@@ -5,6 +5,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode
 import BoxPreview from "@/app/design/box-preview";
 import type { GraphicChoice } from "@/lib/flow";
 import type { HubBodyStyle } from "@/lib/hub";
+import type { VideoMessage } from "@/lib/video";
 import type { BoxInterior, StepId } from "../lib/types";
 import { previewArt } from "../ui/box-thumb";
 import { Skeleton } from "../ui/feedback";
@@ -47,6 +48,7 @@ export default function Stage({
   loading,
   empty,
   fillingImage,
+  video,
 }: {
   step: StepId;
   style: HubBodyStyle | null;
@@ -63,6 +65,8 @@ export default function Stage({
   empty?: ReactNode;
   /** "When and where": the chosen filling's photo beside the piñata. */
   fillingImage?: string | null;
+  /** A video message: its code shows where it prints (front or inside). */
+  video?: VideoMessage | null;
 }) {
   const mode = step === "card" ? "open" : "closed";
   // Session replay: the gift message printed on the flap is masked, and a
@@ -168,6 +172,8 @@ export default function Stage({
               pinataSrc={style.cutoutUrl ?? `/pinatas/${style.id}.png`}
               pinataFallback={style.imageUrl}
               pinataZone={style.pinataZone ?? null}
+              frontCode={video?.placement === "front" ? video : null}
+              insideCode={video?.placement === "inside" ? video : null}
             />
           </div>
         ) : (
