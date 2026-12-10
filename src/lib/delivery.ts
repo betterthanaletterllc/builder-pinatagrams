@@ -24,10 +24,14 @@ export type DeliveryConfig = {
   fulfillmentWeekdaysOff: number[]; // 0=Sun..6=Sat
   fedexWeekdaysOff: number[]; // days FedEx doesn't DELIVER (Sun) — see note below
   uspsTransitDays: number; // mailing days to the target arrival (First Class ≈ 5)
-  uspsWindowDays: number; // ± mailing days shaded around that target (≈ 2)
-  // ± FedEx business days shaded around a date picked WITHOUT the paid
-  // guarantee (hub /delivery). Display only; 0 = no shading.
-  fedexNearbyDays: number;
+  // The USPS promise window around that target, each side set on its own
+  // (hub /delivery): mailing days before it and after it (≈ 2 each).
+  uspsWindowBeforeDays: number;
+  uspsWindowAfterDays: number;
+  // FedEx business days shaded before / after a date picked WITHOUT the
+  // paid guarantee (hub /delivery). Display only; 0 = none on that side.
+  fedexNearbyBeforeDays: number;
+  fedexNearbyAfterDays: number;
   maxDaysOut: number;
 };
 // NOTE: which weekdays count toward FedEx *transit* is deliberately NOT here.
@@ -40,8 +44,9 @@ export type DeliveryConfig = {
 /**
  * How the order travels. FedEx 2-Day = the guaranteed exact-day service
  * (the original builder model). USPS First Class = the lower-cost option:
- * the customer still picks a target day, but the promise is a WINDOW of
- * cfg.uspsWindowDays mailing days either side of it. Both the target-day
+ * the customer still picks a target day, but the promise is a WINDOW from
+ * cfg.uspsWindowBeforeDays mailing days before it to cfg.uspsWindowAfterDays
+ * after it. Both the target-day
  * estimate (cfg.uspsTransitDays) and the window width are hub-configurable
  * because USPS transit drifts — some routes run faster, some slower.
  */
@@ -77,17 +82,21 @@ export const DEFAULT_DELIVERY: DeliveryConfig = {
   fulfillmentWeekdaysOff: [0],
   fedexWeekdaysOff: [0],
   uspsTransitDays: 5,
-  uspsWindowDays: 2,
-  fedexNearbyDays: 2,
+  uspsWindowBeforeDays: 2,
+  uspsWindowAfterDays: 2,
+  fedexNearbyBeforeDays: 2,
+  fedexNearbyAfterDays: 2,
   maxDaysOut: 120,
 };
 
-/** The most days either side the calendar will shade, whatever the hub says. */
+/** The most days on one side the calendar will shade, whatever the hub says. */
 export const FEDEX_NEARBY_MAX = 5;
+/** Likewise for one side of the USPS window (the hub's own limit). */
+export const USPS_WINDOW_MAX = 10;
 
 /** Merge the hub's (possibly partial/absent) delivery block over defaults. */
 export function resolveDeliveryConfig(raw: unknown): DeliveryConfig {
-  const r = (raw ?? {}) as Partial<Record<keyof DeliveryConfig, unknown>>;
+  const r = (raw ?? {}) as Record<string, unknown>;
   const dates = (v: unknown, fb: string[]) =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : fb;
   const days = (v: unknown, fb: number[]) =>
@@ -96,6 +105,11 @@ export function resolveDeliveryConfig(raw: unknown): DeliveryConfig {
     typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.floor(v) : fb;
   const nonNegInt = (v: unknown, fb: number) =>
     typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : fb;
+  // Each side falls back to the single ± value the hub sent before the two
+  // sides were split (uspsWindowDays / fedexNearbyDays), then to the default.
+  const uspsBoth = nonNegInt(r.uspsWindowDays, DEFAULT_DELIVERY.uspsWindowBeforeDays);
+  const fedexBoth = nonNegInt(r.fedexNearbyDays, DEFAULT_DELIVERY.fedexNearbyBeforeDays);
+  const side = (v: unknown, fb: number, max: number) => Math.min(max, nonNegInt(v, fb));
   return {
     fulfillmentHolidays: dates(r.fulfillmentHolidays, DEFAULT_DELIVERY.fulfillmentHolidays),
     fedexHolidays: dates(r.fedexHolidays, DEFAULT_DELIVERY.fedexHolidays),
@@ -103,11 +117,10 @@ export function resolveDeliveryConfig(raw: unknown): DeliveryConfig {
     fulfillmentWeekdaysOff: days(r.fulfillmentWeekdaysOff, DEFAULT_DELIVERY.fulfillmentWeekdaysOff),
     fedexWeekdaysOff: days(r.fedexWeekdaysOff, DEFAULT_DELIVERY.fedexWeekdaysOff),
     uspsTransitDays: posInt(r.uspsTransitDays, DEFAULT_DELIVERY.uspsTransitDays),
-    uspsWindowDays: nonNegInt(r.uspsWindowDays, DEFAULT_DELIVERY.uspsWindowDays),
-    fedexNearbyDays: Math.min(
-      FEDEX_NEARBY_MAX,
-      nonNegInt(r.fedexNearbyDays, DEFAULT_DELIVERY.fedexNearbyDays),
-    ),
+    uspsWindowBeforeDays: side(r.uspsWindowBeforeDays, uspsBoth, USPS_WINDOW_MAX),
+    uspsWindowAfterDays: side(r.uspsWindowAfterDays, uspsBoth, USPS_WINDOW_MAX),
+    fedexNearbyBeforeDays: side(r.fedexNearbyBeforeDays, fedexBoth, FEDEX_NEARBY_MAX),
+    fedexNearbyAfterDays: side(r.fedexNearbyAfterDays, fedexBoth, FEDEX_NEARBY_MAX),
     maxDaysOut: posInt(r.maxDaysOut, DEFAULT_DELIVERY.maxDaysOut),
   };
 }
@@ -299,10 +312,12 @@ export function deliveryProblemAtCheckout(
 }
 
 /* ---------------------------------------------------------------------------
- * USPS arrival window — the customer's target date ± cfg.uspsWindowDays
- * mailing days (Nathan's model, 2026-07-22). Sundays and postal holidays
- * don't count as mailing days, so a Monday target reaches back into the prior
- * week. Widen uspsWindowDays in the hub when transit gets less predictable.
+ * USPS arrival window — from cfg.uspsWindowBeforeDays mailing days before
+ * the customer's target date to cfg.uspsWindowAfterDays after it (Nathan's
+ * model, 2026-07-22; the two sides set separately since 2026-12-10). Sundays
+ * and postal holidays don't count as mailing days, so a Monday target reaches
+ * back into the prior week. Widen them in the hub when transit gets less
+ * predictable.
  * ------------------------------------------------------------------------- */
 
 /** True when USPS actually delivers on this day (not Sunday, not a postal
@@ -334,10 +349,9 @@ export function uspsWindow(
   ymd: string,
   cfg: DeliveryConfig,
 ): { start: string; end: string } {
-  const n = cfg.uspsWindowDays;
   return {
-    start: stepMailingDays(ymd, n, -1, cfg),
-    end: stepMailingDays(ymd, n, 1, cfg),
+    start: stepMailingDays(ymd, cfg.uspsWindowBeforeDays, -1, cfg),
+    end: stepMailingDays(ymd, cfg.uspsWindowAfterDays, 1, cfg),
   };
 }
 
@@ -348,18 +362,19 @@ function fedexBusinessDay(ymd: string, cfg: DeliveryConfig): boolean {
 }
 
 /**
- * The business days around an UNGUARANTEED FedEx date — cfg.fedexNearbyDays
- * either side, set in the hub (weekends and carrier holidays skipped) —
- * shaded faintly on the calendar: it's aimed at the picked day but may land
- * a little off. The picked day itself is not included.
+ * The business days around an UNGUARANTEED FedEx date —
+ * cfg.fedexNearbyBeforeDays before it and cfg.fedexNearbyAfterDays after,
+ * set in the hub (weekends and carrier holidays skipped) — shaded faintly on
+ * the calendar: it's aimed at the picked day but may land a little off. The
+ * picked day itself is not included.
  */
-export function fedexNearbyDays(
-  ymd: string,
-  cfg: DeliveryConfig,
-  n = cfg.fedexNearbyDays,
-): string[] {
+export function fedexNearbyDays(ymd: string, cfg: DeliveryConfig): string[] {
   const out: string[] = [];
-  for (const dir of [-1, 1] as const) {
+  const sides = [
+    [-1, cfg.fedexNearbyBeforeDays],
+    [1, cfg.fedexNearbyAfterDays],
+  ] as const;
+  for (const [dir, n] of sides) {
     let d = ymd;
     for (let left = n, guard = 0; left > 0 && guard < 30; guard++) {
       d = addDays(d, dir);
@@ -380,9 +395,10 @@ export function formatWindow(w: { start: string; end: string }): string {
 }
 
 /** Customer-facing transit spread, e.g. "3–5": the quoted fast end is the
- *  target minus the window (the target sits at the slow end on purpose). */
+ *  target minus the days BEFORE it the window covers (the target sits at the
+ *  slow end on purpose). */
 export function uspsSpreadLabel(cfg: DeliveryConfig): string {
   const slow = cfg.uspsTransitDays;
-  const fast = Math.max(1, slow - cfg.uspsWindowDays);
+  const fast = Math.max(1, slow - cfg.uspsWindowBeforeDays);
   return fast === slow ? `${slow}` : `${fast}–${slow}`;
 }

@@ -39,8 +39,8 @@ export default function DateCalendar({
   cfg: DeliveryConfig;
   carrier?: Carrier;
   /** FedEx without the guarantee: faintly shade the business days either
-   *  side of the picked date (cfg.fedexNearbyDays each way, set in the hub:
-   *  it may land a little off). */
+   *  side of the picked date (cfg.fedexNearbyBeforeDays / AfterDays, set in
+   *  the hub: it may land a little off). */
   showNearby?: boolean;
 }) {
   const [view, setView] = useState(() => {
@@ -72,7 +72,7 @@ export default function DateCalendar({
 
   // USPS: the promised arrival window shades onto the calendar — the picked
   // day at full strength, the window's mailing days either side lighter
-  // (cfg.uspsWindowDays each way, hub-tunable). Days
+  // (cfg.uspsWindowBeforeDays / AfterDays, hub-tunable). Days
   // USPS can't deliver (Sundays, postal holidays) inside the span stay
   // unshaded: the piñata can't arrive then.
   const win = carrier === "usps" && value ? uspsWindow(value, cfg) : null;
