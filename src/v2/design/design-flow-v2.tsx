@@ -158,10 +158,6 @@ type Problem = {
 const MESSAGE_ID = "pg-message";
 const MESSAGE_REQUIRED = "Write a message — it's printed on the inside flap of the box.";
 
-// The photos a new label accepts ("Your photo" opens the camera roll with
-// these; the editor's own "Add photos" takes the same).
-const PHOTO_ACCEPT = "image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif";
-
 // Set while a piñata is on the picker and none has been chosen yet, so
 // coming back to /design (the home page's button, a typed address) opens
 // the picker again rather than Step 1 with a piñata nobody picked.
@@ -231,10 +227,6 @@ export default function DesignFlowV2(data: FlowData) {
   // Words to start a new label with ("Put 'Emma' on your own label" from a
   // search that found nothing).
   const [editorText, setEditorText] = useState<string | null>(null);
-  // Photos chosen straight from Step 1's "Your photo" tile: the editor opens
-  // with them already on the label.
-  const [editorFiles, setEditorFiles] = useState<File[] | null>(null);
-  const photoStartRef = useRef<HTMLInputElement>(null);
   // How the picker was reached, for its "viewed" event.
   const pickerFrom = useRef<"entry" | "change">("entry");
   // Phones: the pinned Stage shrinks to a mini preview once the shopper is
@@ -995,36 +987,13 @@ export default function DesignFlowV2(data: FlowData) {
 
   /* --- the editor (custom designs) -------------------------------------------- */
 
-  const openEditor = (retry = false, text: string | null = null, files: File[] | null = null) => {
+  const openEditor = (retry = false, text: string | null = null) => {
     setEditorRetry(retry);
-    setEditorFiles(files?.length ? files : null);
     // a label isn't a letter: a search phrase, at most a short line
     setEditorText(text?.trim() ? text.trim().replace(/\s+/g, " ").slice(0, 60) : null);
     navigate("design", { via: "chip", history: "push", view: "editor" });
-    trackV2("custom_editor_opened", files?.length ? { photos_first: files.length } : undefined);
+    trackV2("custom_editor_opened");
   };
-  const openEditorRef = useRef(openEditor);
-  openEditorRef.current = openEditor;
-
-  /** Step 1's "Your photo" tile. A new label goes straight to the camera
-   *  roll — the tile says photo, so the first thing they see is their
-   *  photos, and the editor opens with the picks already on the label
-   *  (layouts come after). Their own design opens in the editor as it is. */
-  const startOwn = () => {
-    const input = photoStartRef.current;
-    if (draftRef.current?.graphic.type === "custom" || !input) return openEditor(false);
-    input.click();
-  };
-  // Closing the camera roll without a photo still opens the editor: it is
-  // also where a label of words alone is made. ("cancel" is a native event
-  // React doesn't deliver for file inputs.)
-  useEffect(() => {
-    const input = photoStartRef.current;
-    if (!input) return;
-    const onCancel = () => openEditorRef.current(false);
-    input.addEventListener("cancel", onCancel);
-    return () => input.removeEventListener("cancel", onCancel);
-  }, []);
 
   const closeEditor = () => {
     const url = new URL(window.location.href);
@@ -1697,7 +1666,7 @@ export default function DesignFlowV2(data: FlowData) {
           trackV2("graphic_library_opened", { scope: "search" });
         }}
         onLibraryIntent={() => void loadLibrary()}
-        onMakeOwn={startOwn}
+        onMakeOwn={() => openEditor(false)}
         banner={<PendingBanner className={st.block} />}
       />
     );
@@ -1911,7 +1880,6 @@ export default function DesignFlowV2(data: FlowData) {
           graphic={draft?.graphic ?? null}
           retry={editorRetry}
           startText={editorText}
-          startFiles={editorFiles}
           onClose={closeEditor}
           onSave={onEditorSave}
           onAssets={onEditorAssets}
@@ -2077,22 +2045,6 @@ export default function DesignFlowV2(data: FlowData) {
         count={cart.length}
         onConfirm={confirmCarrier}
         onClose={() => setSheet(null)}
-      />
-
-      {/* "Your photo": the camera roll opens from the tile's own tap */}
-      <input
-        ref={photoStartRef}
-        type="file"
-        accept={PHOTO_ACCEPT}
-        multiple
-        hidden
-        tabIndex={-1}
-        aria-hidden="true"
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          e.target.value = "";
-          openEditor(false, null, files);
-        }}
       />
 
       {toastRegion}

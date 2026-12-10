@@ -38,25 +38,12 @@ const EditorView = forwardRef<
     retry: boolean;
     /** Words to start a NEW label with (a search that found nothing). */
     startText?: string | null;
-    /** Photos to start a NEW label with (Step 1's "Your photo" tile). */
-    startFiles?: File[] | null;
     onClose: () => void;
     onSave: (design: DesignDocument, preview: string, assets: DesignAssets) => void;
     onAssets: (assets: DesignAssets, docJson: string) => void;
   }
 >(function EditorView(
-  {
-    style,
-    graphic,
-    side = "front",
-    messagePadding,
-    retry,
-    startText,
-    startFiles,
-    onClose,
-    onSave,
-    onAssets,
-  },
+  { style, graphic, side = "front", messagePadding, retry, startText, onClose, onSave, onAssets },
   h1Ref,
 ) {
   const existing =
@@ -94,7 +81,6 @@ const EditorView = forwardRef<
         logoZone={style.logoZone}
         initialDesign={existing ? existing.design : null}
         startText={existing ? null : (startText ?? null)}
-        startFiles={existing ? null : (startFiles ?? null)}
         initialAssets={
           existing
             ? {
