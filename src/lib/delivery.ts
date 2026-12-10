@@ -25,6 +25,9 @@ export type DeliveryConfig = {
   fedexWeekdaysOff: number[]; // days FedEx doesn't DELIVER (Sun) — see note below
   uspsTransitDays: number; // mailing days to the target arrival (First Class ≈ 5)
   uspsWindowDays: number; // ± mailing days shaded around that target (≈ 2)
+  // ± FedEx business days shaded around a date picked WITHOUT the paid
+  // guarantee (hub /delivery). Display only; 0 = no shading.
+  fedexNearbyDays: number;
   maxDaysOut: number;
 };
 // NOTE: which weekdays count toward FedEx *transit* is deliberately NOT here.
@@ -75,8 +78,12 @@ export const DEFAULT_DELIVERY: DeliveryConfig = {
   fedexWeekdaysOff: [0],
   uspsTransitDays: 5,
   uspsWindowDays: 2,
+  fedexNearbyDays: 2,
   maxDaysOut: 120,
 };
+
+/** The most days either side the calendar will shade, whatever the hub says. */
+export const FEDEX_NEARBY_MAX = 5;
 
 /** Merge the hub's (possibly partial/absent) delivery block over defaults. */
 export function resolveDeliveryConfig(raw: unknown): DeliveryConfig {
@@ -97,6 +104,10 @@ export function resolveDeliveryConfig(raw: unknown): DeliveryConfig {
     fedexWeekdaysOff: days(r.fedexWeekdaysOff, DEFAULT_DELIVERY.fedexWeekdaysOff),
     uspsTransitDays: posInt(r.uspsTransitDays, DEFAULT_DELIVERY.uspsTransitDays),
     uspsWindowDays: nonNegInt(r.uspsWindowDays, DEFAULT_DELIVERY.uspsWindowDays),
+    fedexNearbyDays: Math.min(
+      FEDEX_NEARBY_MAX,
+      nonNegInt(r.fedexNearbyDays, DEFAULT_DELIVERY.fedexNearbyDays),
+    ),
     maxDaysOut: posInt(r.maxDaysOut, DEFAULT_DELIVERY.maxDaysOut),
   };
 }
@@ -337,12 +348,16 @@ function fedexBusinessDay(ymd: string, cfg: DeliveryConfig): boolean {
 }
 
 /**
- * The business days around an UNGUARANTEED FedEx date — `n` either side
- * (weekends and carrier holidays skipped) — shaded faintly on the calendar:
- * it's aimed at the picked day but may land a day or two off. The picked day
- * itself is not included.
+ * The business days around an UNGUARANTEED FedEx date — cfg.fedexNearbyDays
+ * either side, set in the hub (weekends and carrier holidays skipped) —
+ * shaded faintly on the calendar: it's aimed at the picked day but may land
+ * a little off. The picked day itself is not included.
  */
-export function fedexNearbyDays(ymd: string, cfg: DeliveryConfig, n = 2): string[] {
+export function fedexNearbyDays(
+  ymd: string,
+  cfg: DeliveryConfig,
+  n = cfg.fedexNearbyDays,
+): string[] {
   const out: string[] = [];
   for (const dir of [-1, 1] as const) {
     let d = ymd;
