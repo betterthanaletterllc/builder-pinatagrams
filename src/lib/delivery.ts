@@ -319,6 +319,26 @@ function stepMailingDays(
   return d;
 }
 
+/** USPS business day: Mon–Fri and not a postal holiday. */
+function uspsBusinessDay(ymd: string, cfg: DeliveryConfig): boolean {
+  const dow = fromYmd(ymd).getDay();
+  return dow !== 0 && dow !== 6 && !cfg.uspsHolidays.includes(ymd);
+}
+
+/** The first USPS business day after `ymd` (a Fri/Sat jumps to Monday). */
+function nextUspsBusinessDay(ymd: string, cfg: DeliveryConfig): string {
+  let d = addDays(ymd, 1);
+  for (let guard = 0; !uspsBusinessDay(d, cfg) && guard < 30; guard++) {
+    d = addDays(d, 1);
+  }
+  return d;
+}
+
+/**
+ * The window's late end gets one extra BUSINESS day of slack past the
+ * ± uspsWindowDays mailing days (Nathan, 2026-12-11): if that lands on a
+ * weekend or holiday it rolls to the next business day.
+ */
 export function uspsWindow(
   ymd: string,
   cfg: DeliveryConfig,
@@ -326,7 +346,7 @@ export function uspsWindow(
   const n = cfg.uspsWindowDays;
   return {
     start: stepMailingDays(ymd, n, -1, cfg),
-    end: stepMailingDays(ymd, n, 1, cfg),
+    end: nextUspsBusinessDay(stepMailingDays(ymd, n, 1, cfg), cfg),
   };
 }
 
