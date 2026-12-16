@@ -1173,3 +1173,12 @@ button.barPrice {
     padding-inline: max(var(--pg-gutter), calc((100% - 1680px) / 2 + var(--pg-gutter)));
   }
 }
+
+/* The card owns its preview once a video is attached. */
+.layout[data-video] {
+  display: flex;
+  flex-direction: column;
+  max-width: 580px;
+  margin-inline: auto;
+}
+.layout[data-video] .panel { border: 0; }

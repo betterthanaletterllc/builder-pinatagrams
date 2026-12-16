@@ -47,10 +47,11 @@ const StepCard = forwardRef<
      *  the chips under the form. */
     startersOverlay?: boolean;
     /** The optional video message, under the From line (video-block). */
-    video?: ReactNode;
+    video?: (fields: ReactNode) => ReactNode;
+    hasVideo?: boolean;
   }
 >(function StepCard(
-  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false, video },
+  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false, video, hasVideo },
   h1Ref,
 ) {
   const [startersOpen, setStartersOpen] = useState(false);
@@ -106,10 +107,8 @@ const StepCard = forwardRef<
     onParts(next, { starter: true });
   };
 
-  return (
-    <div>
-      <StepHeader ref={h1Ref} index={1} title={STEPS.card.title} />
-
+  const fields = (
+    <>
       <div className={s.fields}>
         <div>
           {startersOverlay && (
@@ -134,9 +133,7 @@ const StepCard = forwardRef<
             rows={5}
             error={error}
             // (spread after the field's own ids, so the error id goes in too)
-            aria-describedby={[error ? "pg-message-error" : null, counterId]
-              .filter(Boolean)
-              .join(" ")}
+            aria-describedby={[error ? "pg-message-error" : null, counterId].filter(Boolean).join(" ")}
             placeholder={startersOverlay ? "Write your message here" : "Say something they'll keep."}
             onChange={(e) => change("body", e.target.value)}
           />
@@ -162,16 +159,16 @@ const StepCard = forwardRef<
           </Callout>
         </div>
       )}
+    </>
+  );
 
-      {video}
+  return (
+    <div>
+      <StepHeader ref={h1Ref} index={1} title={hasVideo ? "Video message" : STEPS.card.title} />
+      {video ? video(fields) : fields}
 
       {startersOverlay ? (
-        <Sheet
-          open={startersOpen}
-          onClose={() => setStartersOpen(false)}
-          title="Need a start?"
-          threeQuarter
-        >
+        <Sheet open={startersOpen} onClose={() => setStartersOpen(false)} title="Need a start?" threeQuarter>
           <p className={s.small} style={{ marginTop: 0 }}>
             Tap one to add it to your card. You can edit it after.
           </p>
@@ -197,23 +194,23 @@ const StepCard = forwardRef<
           ))}
         </Sheet>
       ) : (
-      <div className={s.block} role="group" aria-labelledby={`${counterId}-starters`}>
-        <p id={`${counterId}-starters`} className={s.eyebrow}>
-          Need a start?
-        </p>
-        <div className={s.starters}>
-          {starters.map((line) => (
-            <button
-              key={line}
-              type="button"
-              className={`${u.chip} ${s.starter}`}
-              onClick={() => applyStarter(line)}
-            >
-              {line}
-            </button>
-          ))}
+        <div className={s.block} role="group" aria-labelledby={`${counterId}-starters`}>
+          <p id={`${counterId}-starters`} className={s.eyebrow}>
+            Need a start?
+          </p>
+          <div className={s.starters}>
+            {starters.map((line) => (
+              <button
+                key={line}
+                type="button"
+                className={`${u.chip} ${s.starter}`}
+                onClick={() => applyStarter(line)}
+              >
+                {line}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
       )}
     </div>
   );
