@@ -125,6 +125,21 @@
   min-height: 44px;
 }
 
+@media (min-width: 900px) {
+  .footInner {
+    align-items: baseline;
+  }
+
+  .legal {
+    flex: 1 1 28rem;
+    justify-content: flex-end;
+  }
+
+  .footer {
+    padding-bottom: calc(40px + env(safe-area-inset-bottom));
+  }
+}
+
 /* The /design journey on a phone: a compact footer under the sticky bar, so
    at the very end of the page the last options still show beneath Step 1's
    pinned Stage instead of sliding under it. */
