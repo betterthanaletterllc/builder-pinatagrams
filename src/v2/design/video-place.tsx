@@ -4,6 +4,7 @@ import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import VideoSticker from "@/app/design/video-sticker";
 import {
   clampSticker,
+  defaultSticker,
   LABEL_IN,
   STICKER_MAX,
   STICKER_MIN,
@@ -11,46 +12,22 @@ import {
   type StickerPos,
 } from "@/lib/video";
 import { Button } from "../ui/controls";
-import Sheet from "../ui/sheet";
+
 import s from "./steps.module.css";
 
-const CORNERS: { id: string; label: string; x: number; y: number }[] = [
-  { id: "tl", label: "Top left", x: 0, y: 0 },
-  { id: "tr", label: "Top right", x: 1, y: 0 },
-  { id: "bl", label: "Bottom left", x: 0, y: 1 },
-  { id: "br", label: "Bottom right", x: 1, y: 1 },
-];
-
-/**
- * "Place your code": the front label, big, with the video code's tile on
- * it. Drag the tile, or tap a corner; the slider sets its size. Nothing is
- * saved until Done — the print file is made once, for the final spot. The
- * tile can't leave the label or shrink below what a phone can scan
- * (lib/video clampSticker — the same limits the print file uses).
- */
+/** Inline editor. Keep pointer movements local until Done. */
 export default function VideoPlace({
-  open,
-  onClose,
   labelArt,
   svg,
   value,
   onDone,
 }: {
-  open: boolean;
-  onClose: () => void;
-  /** The label's picture (the design's front graphic). */
-  labelArt: string | null;
+  labelArt: string;
   svg: string;
   value: StickerPos;
   onDone: (p: StickerPos) => void;
 }) {
   const [pos, setPos] = useState<StickerPos>(() => clampSticker(value));
-  // Reopened: start from where the code is now, not from an abandoned drag.
-  const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) setPos(clampSticker(value));
-  }
   const labelRef = useRef<HTMLDivElement>(null);
   const grab = useRef<{ dx: number; dy: number; id: number } | null>(null);
 
@@ -93,27 +70,16 @@ export default function VideoPlace({
   const box = stickerBox(pos);
   const inches = (pos.size * LABEL_IN.w).toFixed(1);
   return (
-    <Sheet
-      open={open}
-      onClose={onClose}
-      title="Place your code"
-      threeQuarter
-      footer={
-        <Button
-          block
-          onClick={() => {
-            onDone(clampSticker(pos));
-            onClose();
-          }}
-        >
-          Done
-        </Button>
-      }
-    >
-      <p className={s.small} style={{ marginTop: 0 }}>
-        Drag the code to where you want it on the label. It prints exactly there.
-      </p>
-      <div ref={labelRef} className={`${s.placeLabel} ph-no-capture`}>
+    <div>
+      <div
+        ref={labelRef}
+        className={`${s.placeLabel} ph-no-capture`}
+        onPointerDown={(e) => {
+          if (e.target !== e.currentTarget || e.button !== 0) return;
+          const point = at(e);
+          setPos((cur) => clampSticker({ ...cur, ...point }));
+        }}
+      >
         {labelArt && (
           /* eslint-disable-next-line @next/next/no-img-element */
           <img src={labelArt} alt="Your label" draggable={false} />
@@ -157,18 +123,13 @@ export default function VideoPlace({
         <span className={s.placeInches}>{inches} in</span>
       </label>
 
-      <div className={s.placeCorners} role="group" aria-label="Move the code to a corner">
-        {CORNERS.map((c) => (
-          <Button
-            key={c.id}
-            variant="secondary"
-            size="sm"
-            onClick={() => setPos((cur) => clampSticker({ ...cur, x: c.x, y: c.y }))}
-          >
-            {c.label}
-          </Button>
-        ))}
+      <p className={s.small}>Drag the code or tap the label to move it.</p>
+      <div className={s.videoTools}>
+        <Button variant="secondary" onClick={() => setPos(defaultSticker())}>
+          Reset
+        </Button>
+        <Button onClick={() => onDone(clampSticker(pos))}>Done</Button>
       </div>
-    </Sheet>
+    </div>
   );
 }

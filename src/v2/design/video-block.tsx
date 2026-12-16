@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, type ReactNode, useRef, useState } from "react";
 import { trackV2 } from "../lib/analytics";
 import {
   defaultSticker,
@@ -11,9 +11,21 @@ import {
   type VideoMessage,
   type VideoPlacement,
 } from "@/lib/video";
+import BoxPreview from "@/app/design/box-preview";
+import type { GraphicChoice } from "@/lib/flow";
+import type { HubBodyStyle } from "@/lib/hub";
+import type { BoxInterior } from "../lib/types";
+import { messageCardFor } from "./stage";
+import { Check, Pencil, ZoomIn } from "../ui/icons";
 import VideoSticker from "@/app/design/video-sticker";
-import { makeVideoCode, readVideoSeconds, rememberVideoPoster, uploadVideo, videoPoster } from "@/lib/video-client";
-import { Button, OptionCard } from "../ui/controls";
+import {
+  makeVideoCode,
+  readVideoSeconds,
+  rememberVideoPoster,
+  uploadVideo,
+  videoPoster,
+} from "@/lib/video-client";
+import { Button } from "../ui/controls";
 import { Callout } from "../ui/feedback";
 import VideoPlace from "./video-place";
 import s from "./steps.module.css";
@@ -47,6 +59,12 @@ type Busy = { stage: "checking" } | { stage: "uploading"; fraction: number } | {
  */
 export default function VideoBlock({
   video,
+  fields,
+  style,
+  graphic,
+  box,
+  message,
+  onChoosing,
   onVideo,
   fromName,
   insideOffered,
@@ -54,6 +72,12 @@ export default function VideoBlock({
   labelStatus,
   onRetryLabel,
 }: {
+  fields: ReactNode;
+  style: HubBodyStyle | null | undefined;
+  graphic: GraphicChoice;
+  box: BoxInterior | null;
+  message: string;
+  onChoosing: (active: boolean) => void;
   video: VideoMessage | null;
   onVideo: (v: VideoMessage | null) => void;
   /** The card's From line: shown on the page the code opens. */
@@ -71,7 +95,19 @@ export default function VideoBlock({
   const [busy, setBusy] = useState<Busy | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [placing, setPlacing] = useState(false);
-  const groupName = useId();
+  const [selection, setSelection] = useState<(StickerPos & { placement: VideoPlacement }) | null>(null);
+  const [wide, setWide] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [duration, setDuration] = useState<number | null>(null);
+  const player = useRef<HTMLVideoElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const choosing = !!busy || !!selection;
+  useEffect(() => {
+    onChoosing(choosing);
+    return () => onChoosing(false);
+  }, [choosing, onChoosing]);
+  const reveal = () => requestAnimationFrame(() => panel.current?.scrollIntoView({ block: "start" }));
   useEffect(() => () => abort.current?.abort(), []);
 
   // A still frame for the player: without one it is a black box until played.
@@ -95,8 +131,15 @@ export default function VideoBlock({
 
   const onFile = async (file: File) => {
     setError(null);
+    setPlaying(false);
     setBusy({ stage: "checking" });
+    const ctrl = new AbortController();
+    abort.current = ctrl;
     const seconds = await readVideoSeconds(file);
+    if (ctrl.signal.aborted) {
+      setBusy(null);
+      return;
+    }
     const problem = videoFileProblem(file, seconds);
     if (problem) {
       setBusy(null);
@@ -104,8 +147,6 @@ export default function VideoBlock({
       trackV2("video_rejected", { reason: problem.slice(0, 60) });
       return;
     }
-    const ctrl = new AbortController();
-    abort.current = ctrl;
     const t0 = Date.now();
     try {
       setBusy({ stage: "uploading", fraction: 0 });
@@ -116,14 +157,18 @@ export default function VideoBlock({
       rememberVideoPoster(videoUrl, file);
       setBusy({ stage: "coding" });
       const code = await makeVideoCode(videoUrl, fromName, ctrl.signal);
-      // A replaced video keeps the spot and side the sender already chose.
-      const pos: StickerPos = video ? { x: video.x, y: video.y, size: video.size } : defaultSticker();
-      onVideo({
-        videoUrl,
-        ...code,
-        placement: video?.placement === "inside" && insideOffered ? "inside" : "front",
-        ...pos,
-      });
+      if (ctrl.signal.aborted) return;
+      const previous = selection ?? video;
+      const pos = previous ? { x: previous.x, y: previous.y, size: previous.size } : defaultSticker();
+      const placement = insideOffered && previous?.placement !== "front" ? "inside" : "front";
+      // Keep the uploaded media in the draft. Preview edits stay local until confirmation.
+      onVideo({ videoUrl, ...code, placement, ...pos });
+      setSelection({ placement, ...pos });
+      setDuration(seconds);
+      setWide(false);
+      setWriting(false);
+      setPlacing(false);
+      reveal();
       trackV2(video ? "video_replaced" : "video_added", {
         mb: Math.round(file.size / 1e5) / 10,
         seconds: seconds ? Math.round(seconds) : null,
@@ -144,155 +189,286 @@ export default function VideoBlock({
     }
   };
 
+  const preview = video && selection ? { ...video, ...selection } : video;
+  const inside = preview?.placement === "inside";
   const place = (placement: VideoPlacement) => {
-    if (!video || video.placement === placement) return;
-    onVideo({ ...video, placement });
-    trackV2("video_placement", { placement });
+    setSelection((cur) => cur && { ...cur, placement });
+    setPlacing(false);
+    setWriting(false);
   };
+  const zone = inside ? box?.messageZone : style?.logoZone;
+  // Fit the actual Hub print zone, including nonstandard box styles.
+  const z = zone && zone.w > 0 && zone.h > 0 ? zone : { x: 0.25, y: 0.795, w: 0.5, h: 0.145 };
+  const scale = Math.min(0.89 / z.w, 0.65 / (z.h * (inside ? 1.39 : 1)));
+  const fallback = !inside && (!style?.boxImageUrl || !style.logoZone);
+  const elapsed = duration && Number.isFinite(duration) ? Math.round(duration) : 0;
 
   return (
-    <div className={s.block}>
-      <p className={s.eyebrow}>Video message · optional</p>
-      <input
-        ref={fileRef}
-        type="file"
-        accept={VIDEO_ACCEPT}
-        hidden
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          e.target.value = "";
-          if (f) void onFile(f);
-        }}
-      />
+    <>
+      {!video && fields}
+      <div id="pg-video-placement" ref={panel} className={s.videoRoot}>
+        {!video && <p className={s.eyebrow}>Video message · optional</p>}
+        <input
+          ref={fileRef}
+          type="file"
+          accept={VIDEO_ACCEPT}
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (f) void onFile(f);
+          }}
+        />
 
-      {busy ? (
-        <div className={s.videoBusy} role="status" aria-live="polite">
-          <p>
-            {busy.stage === "checking"
-              ? "Checking your video…"
-              : busy.stage === "uploading"
-                ? `Uploading your video… ${Math.round(busy.fraction * 100)}%`
-                : "Making your code…"}
-          </p>
-          <progress
-            max={1}
-            value={busy.stage === "uploading" ? busy.fraction : busy.stage === "coding" ? 1 : undefined}
-          />
-          <Button variant="secondary" size="sm" onClick={() => abort.current?.abort()}>
-            Cancel
-          </Button>
-        </div>
-      ) : video ? (
-        <div className={s.videoHave}>
-          <video
-            className={`${s.videoPlayer} ph-no-capture`}
-            // "#t": browsers that will show a frame unasked show this one
-            src={`${video.videoUrl}#t=0.001`}
-            poster={poster?.url === video.videoUrl ? poster.src : undefined}
-            controls
-            playsInline
-            preload="metadata"
-          />
-          <div className={s.videoActions}>
-            <Button variant="secondary" size="sm" onClick={pick}>
-              Replace
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                onVideo(null);
-                trackV2("video_removed");
-              }}
-            >
-              Remove
+        {busy ? (
+          <div className={s.videoBusy} role="status" aria-live="polite">
+            <p>
+              {busy.stage === "checking"
+                ? "Checking your video…"
+                : busy.stage === "uploading"
+                  ? `Uploading your video… ${Math.round(busy.fraction * 100)}%`
+                  : "Making your code…"}
+            </p>
+            <progress
+              max={1}
+              value={busy.stage === "uploading" ? busy.fraction : busy.stage === "coding" ? 1 : undefined}
+            />
+            <Button variant="secondary" size="sm" onClick={() => abort.current?.abort()}>
+              Cancel
             </Button>
           </div>
-
-          {insideOffered ? (
-            <fieldset className={s.options}>
-              <legend className={s.videoLegend}>Where should the QR code print?</legend>
-              <OptionCard
-                name={groupName}
-                value="front"
-                checked={video.placement === "front"}
-                onChange={() => place("front")}
-                title="On the front of the box"
-              />
-              <OptionCard
-                name={groupName}
-                value="inside"
-                checked={video.placement === "inside"}
-                onChange={() => place("inside")}
-                title="Inside, with your message"
-              />
-            </fieldset>
-          ) : (
-            <p className={s.small}>They scan a code on the front of the box to watch it.</p>
-          )}
-
-          {video.placement === "front" && labelArt && (
-            // The label as it prints, code and all (the box above is shown
-            // open on this step, so the front is out of sight). Tap to move.
-            <button
-              type="button"
-              className={`${s.placeLabel} ${s.placePeek} ph-no-capture`}
-              aria-label="Your label with the code on it. Move or resize the code."
-              onClick={() => setPlacing(true)}
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={labelArt} alt="" draggable={false} />
-              <FrontTile video={video} />
-            </button>
-          )}
-          {video.placement === "front" && (
-            <div className={s.videoPlaceRow}>
-              <Button variant="secondary" size="sm" disabled={!labelArt} onClick={() => setPlacing(true)}>
-                Move or resize the code
-              </Button>
-              {labelStatus === "saving" && <span className={s.videoStatus}>Saving your label…</span>}
-              {labelStatus === "saved" && <span className={s.videoStatus}>Label saved</span>}
-            </div>
-          )}
-          {video.placement === "front" && labelStatus === "failed" && (
-            <Callout tone="error" role="alert">
-              The label with your code didn&apos;t save.{" "}
-              <button type="button" className={s.linkBtn} onClick={onRetryLabel}>
-                Try again
+        ) : video && preview ? (
+          <div className={s.videoHave}>
+            <div className={s.receipt}>
+              <button
+                type="button"
+                className={s.poster}
+                aria-label={playing ? "Close video" : "Play video"}
+                onClick={() => {
+                  if (playing) player.current?.pause();
+                  else void player.current?.play().catch(() => {});
+                  setPlaying(!playing);
+                }}
+              >
+                {poster?.url === video.videoUrl && (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img alt="" className="ph-no-capture" src={poster.src} />
+                )}
+                <span aria-hidden="true">{playing ? "×" : "▶"}</span>
               </button>
-            </Callout>
-          )}
-          <VideoPlace
-            open={placing}
-            onClose={() => setPlacing(false)}
-            labelArt={labelArt}
-            svg={video.svg}
-            value={video}
-            onDone={(p) => {
-              onVideo({ ...video, ...p });
-              trackV2("video_code_moved", { size_in: Math.round(p.size * 80) / 10 });
-            }}
-          />
-        </div>
-      ) : (
-        <>
-          <Button variant="secondary" block onClick={pick}>
-            Add a video message
-          </Button>
-          <p className={s.small}>
-            Record one or pick one from your phone, up to 2 minutes. It prints as a QR code they
-            scan to watch.
-          </p>
-        </>
-      )}
+              <div className={s.receiptText}>
+                <strong role="status">✓ Video added</strong>
+                {elapsed > 0 && (
+                  <small>
+                    {Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}
+                  </small>
+                )}
+              </div>
+              <Button variant="secondary" size="sm" disabled={placing} onClick={pick}>
+                Replace
+              </Button>
+              <button
+                className={s.removeVideo}
+                type="button"
+                aria-label="Remove video"
+                title="Remove video"
+                onClick={() => {
+                  setSelection(null);
+                  setPlaying(false);
+                  setPlacing(false);
+                  setWriting(false);
+                  setError(null);
+                  onVideo(null);
+                  trackV2("video_removed");
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div hidden={!playing}>
+              <video
+                ref={player}
+                key={video.videoUrl}
+                className={`${s.videoPlayer} ph-no-capture`}
+                src={video.videoUrl}
+                poster={poster?.url === video.videoUrl ? poster.src : undefined}
+                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+                controls
+                playsInline
+                preload="metadata"
+              />
+            </div>
+            <div className={s.placement}>
+              {selection ? (
+                insideOffered ? (
+                  <fieldset disabled={placing} className={s.sides}>
+                    <legend className={s.videoLegend}>Where should the QR code go?</legend>
+                    {(["front", "inside"] as const).map((side) => (
+                      <button
+                        type="button"
+                        key={side}
+                        aria-pressed={selection.placement === side}
+                        onClick={() => place(side)}
+                      >
+                        {selection.placement === side && <Check size={16} />}
+                        {side === "front" ? "Box front" : "Inside flap"}
+                      </button>
+                    ))}
+                  </fieldset>
+                ) : (
+                  <p className={s.videoLegend}>QR code on the box front</p>
+                )
+              ) : (
+                <p role="status" className={s.confirmed}>
+                  ✓ Video on {inside ? "inside flap" : "box front"}
+                </p>
+              )}
+              {placing && selection && labelArt ? (
+                <VideoPlace
+                  labelArt={labelArt}
+                  svg={video.svg}
+                  value={selection}
+                  onDone={(pos) => {
+                    setSelection({ ...selection, ...pos });
+                    setPlacing(false);
+                    trackV2("video_code_moved", { size_in: Math.round(pos.size * 80) / 10 });
+                  }}
+                />
+              ) : (
+                <>
+                  {fallback && labelArt ? (
+                    <div className={`${s.placeLabel} ph-no-capture`}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={labelArt} alt="Your label" />
+                      <FrontTile video={preview} />
+                    </div>
+                  ) : (
+                    <div className={s.scene} data-ph-mask>
+                      <div
+                        style={
+                          wide
+                            ? {
+                                width: inside ? "53.29%" : "74.07%",
+                                margin: "auto",
+                              }
+                            : {
+                                position: "absolute",
+                                width: scale * 100 + "%",
+                                left: "50%",
+                                top: "57%",
+                                transform: `translate(${-(z.x + z.w / 2) * 100}%, ${-(z.y + z.h / 2) * 100}%)`,
+                              }
+                        }
+                      >
+                        <BoxPreview
+                          variant="bare"
+                          mode={inside ? "open" : "closed"}
+                          styleName={style?.name ?? "Piñata"}
+                          boxImageUrl={style?.boxImageUrl ?? null}
+                          logoZone={style?.logoZone ?? null}
+                          artUrl={labelArt}
+                          message={message}
+                          filling={null}
+                          deliveryDate={null}
+                          interiorUrl={box?.interiorUrl}
+                          messageZone={box?.messageZone}
+                          messageCard={messageCardFor(graphic)}
+                          messagePadding={box?.messageCardPadding}
+                          pinataSrc={style?.cutoutUrl ?? (style ? `/pinatas/${style.id}.png` : null)}
+                          pinataFallback={style?.imageUrl}
+                          pinataZone={style?.pinataZone}
+                          frontCode={inside ? null : preview}
+                          insideCode={inside ? preview : null}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className={s.videoTools}>
+                    {!fallback && (
+                      <button type="button" aria-pressed={wide} onClick={() => setWide(!wide)}>
+                        <ZoomIn size={17} />
+                        {wide ? "Close-up" : "Full view"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={!!selection && !inside && !labelArt}
+                      onClick={() => {
+                        setWide(false);
+                        if (!selection) {
+                          const { placement, x, y, size } = video;
+                          setSelection({ placement, x, y, size });
+                          reveal();
+                        } else if (inside) {
+                          if (!writing)
+                            requestAnimationFrame(() => document.getElementById("pg-message")?.focus());
+                          setWriting(!writing);
+                        } else setPlacing(true);
+                      }}
+                    >
+                      <Pencil size={17} />
+                      {!selection
+                        ? "Change placement"
+                        : inside
+                          ? writing
+                            ? "Done editing"
+                            : "Edit message"
+                          : "Move QR code"}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+            {!selection && !inside && labelStatus === "saving" && (
+              <span role="status" className={s.videoStatus}>
+                Saving your label…
+              </span>
+            )}
+            {!selection && !inside && labelStatus === "failed" && (
+              <Callout tone="error" role="alert">
+                The label with your code didn&apos;t save.{" "}
+                <button type="button" className={s.linkBtn} onClick={onRetryLabel}>
+                  Try again
+                </button>
+              </Callout>
+            )}
+            {(!selection || writing) && fields}
+            {selection && !placing && (
+              <Button
+                block
+                onClick={() => {
+                  onVideo({ ...video, ...selection });
+                  trackV2("video_placement", { placement: selection.placement });
+                  setSelection(null);
+                  setWriting(false);
+                  setWide(false);
+                  reveal();
+                }}
+              >
+                {inside ? "Use inside flap" : "Use box front"}
+              </Button>
+            )}
+          </div>
+        ) : (
+          <>
+            <Button variant="secondary" block onClick={pick}>
+              Add a video message
+            </Button>
+            <p className={s.small}>
+              Record one or pick one from your phone, up to 2 minutes. It prints as a QR code they scan to
+              watch.
+            </p>
+          </>
+        )}
 
-      {error && (
-        <div style={{ marginTop: 12 }}>
-          <Callout tone="error" role="alert">
-            {error}
-          </Callout>
-        </div>
-      )}
-    </div>
+        {error && (
+          <div style={{ marginTop: 12 }}>
+            <Callout tone="error" role="alert">
+              {error}
+            </Callout>
+          </div>
+        )}
+      </div>
+    </>
   );
 }

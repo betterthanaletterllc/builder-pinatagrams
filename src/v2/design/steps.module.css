@@ -1228,3 +1228,75 @@
   outline: 3px solid var(--pg-peri-dark);
   outline-offset: 2px;
 }
+
+.videoRoot {
+  margin-top: 16px;
+  scroll-margin-top: calc(var(--pg-header-h) + 12px);
+}
+.videoHave { grid-template-columns: minmax(0, 1fr); }
+.receipt, .videoTools, .sides {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.receiptText { flex: 1; color: var(--pg-success-text); font: 600 14px/1.4 var(--pg-font); }
+.receiptText small { display: block; color: var(--pg-muted); }
+.poster, .removeVideo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 12px;
+  width: 64px;
+  height: 48px;
+  border: 0;
+  padding: 0;
+  background: var(--pg-navy);
+  color: white;
+  cursor: pointer;
+  overflow: hidden;
+}
+.poster img { width: 100%; height: 100%; position: absolute; object-fit: cover; }
+.poster span { position: relative; background: #180d38d9; border-radius: 50%; width: 30px; line-height: 30px; }
+.removeVideo { width: 40px; height: 40px; font-size: 24px; color: var(--pg-muted); background: white; border: 1px solid var(--pg-line); border-radius: 50%; }
+.placement {
+  background: white;
+  border: 1px solid var(--pg-line);
+  border-radius: 18px;
+  padding: 12px;
+  min-width: 0;
+}
+.sides { border: 0; padding: 0; margin: 0 0 12px; min-width: 0; }
+.sides legend { font: 700 16px/1.35 var(--pg-font); margin-bottom: 12px; }
+.videoTools { margin-top: 14px; }
+.videoTools button, .sides button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-height: 46px;
+  padding: 6px;
+  background: white;
+  color: var(--pg-navy);
+  border: 1px solid var(--pg-lavender);
+  border-radius: 12px;
+  font: 600 14px/1.25 var(--pg-font);
+  cursor: pointer;
+}
+.videoTools button:last-child, .sides button[aria-pressed="true"] {
+  background: var(--pg-tint);
+  border-color: var(--pg-peri);
+}
+.sides button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--pg-peri); }
+.videoTools button:disabled { opacity: .5; cursor: default; }
+.confirmed { color: var(--pg-success-text); font: 600 15px/1.4 var(--pg-font); margin: 0 0 12px; }
+.scene { position: relative; overflow: hidden; aspect-ratio: 1.35; border-radius: 12px; border: 1px solid var(--pg-line); }
+.scene :global(.box-preview) { border: 0; padding: 0; background: transparent; box-shadow: none; }
+.scene :global(.box-layer) { transition: none; }
+.scene :global(.box-composite .flap-card-art) { object-fit: fill; }
+@media (max-width: 410px) {
+  .videoTools button, .sides button { font-size: 12px; gap: 4px; }
+  .receipt { gap: 5px; }
+  .receiptText { font-size: 12px; }
+  .poster { width: 52px; }
+}

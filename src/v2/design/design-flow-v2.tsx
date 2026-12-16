@@ -249,6 +249,7 @@ export default function DesignFlowV2(data: FlowData) {
   // …and so do the label-with-video-code print files (lib/video-client).
   useSyncExternalStore(subscribeFrontSaves, frontSavesVersion, () => 0);
   const [addonNotice, setAddonNotice] = useState<string | null>(null);
+  const [choosingVideo, setChoosingVideo] = useState(false);
   const [cardNotice, setCardNotice] = useState<string | null>(null);
   const [messageError, setMessageError] = useState<string | null>(null);
   const [carrierNotice, setCarrierNotice] = useState<Carrier | null>(null);
@@ -1625,7 +1626,13 @@ export default function DesignFlowV2(data: FlowData) {
     navigate(stepAt(idx - 1), { via: "back", history: "replace" });
   };
 
+  const videoPanel = step === "card" && !!video && !view;
+  const finishVideo = () => {
+    document.getElementById("pg-video-placement")?.scrollIntoView({ block: "start" });
+    showToast("Finish your video message first.");
+  };
   const goToOrder = () => {
+    if (step === "card" && choosingVideo) return finishVideo();
     if (step === "deliver" && !view) {
       document.getElementById("pg-order")?.scrollIntoView({ block: "start" });
       return;
@@ -1737,9 +1744,15 @@ export default function DesignFlowV2(data: FlowData) {
         onNotice={setCardNotice}
         error={messageError}
         startersOverlay={allIn}
-        video={
-          data.video.enabled ? (
+        hasVideo={!!video}
+        video={data.video.enabled ? (fields) => (
             <VideoBlock
+              fields={fields}
+              style={style}
+              box={data.box}
+              graphic={draft.graphic}
+              message={message}
+              onChoosing={setChoosingVideo}
               video={video}
               onVideo={(v) => patch({ video: v })}
               fromName={draft.msgFrom}
@@ -1884,7 +1897,7 @@ export default function DesignFlowV2(data: FlowData) {
   const actionBar = (
     <ActionBar
       thumb={
-        step !== "deliver" && step !== "design" && view !== "picker" && draft && style ? (
+        !videoPanel && step !== "deliver" && step !== "design" && view !== "picker" && draft && style ? (
           <BoxThumb
             boxImageUrl={style.boxImageUrl}
             logoZone={style.logoZone}
@@ -1937,6 +1950,7 @@ export default function DesignFlowV2(data: FlowData) {
         backLabel={backLabel}
         onBack={back}
         onStep={(id) => {
+          if (step === "card" && choosingVideo && STEPS[id].index > 1) return finishVideo();
           if (draft && STEPS[id].index > maxReachable) return explainNotReady();
           navigate(id, { via: "chip", history: "push" });
         }}
@@ -1967,8 +1981,8 @@ export default function DesignFlowV2(data: FlowData) {
           bar={actionBar}
         />
       ) : (
-        <div className={f.layout}>
-          <div className={f.stageCol}>
+        <div className={f.layout} data-video={videoPanel || undefined}>
+          {!videoPanel && <div className={f.stageCol}>
             {/* Phones pin Step 1's Stage under the header (see .stagePin). */}
             <div
               ref={stagePinRef}
@@ -1998,7 +2012,7 @@ export default function DesignFlowV2(data: FlowData) {
                 />
               )}
             </div>
-          </div>
+          </div>}
 
           <div className={f.panel}>
             <div className={f.panelBody} id="pg-order">
@@ -2012,7 +2026,7 @@ export default function DesignFlowV2(data: FlowData) {
                 content
               )}
             </div>
-            {actionBar}
+            {step === "card" && choosingVideo ? null : actionBar}
           </div>
         </div>
       )}
