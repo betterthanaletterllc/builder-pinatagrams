@@ -37,6 +37,11 @@ import type {
   HubGraphicCategory,
   HubGraphicEntry,
 } from "@/lib/hub";
+import StepCard from "@/v2/design/step-card";
+import StepInside from "@/v2/design/step-inside";
+import { composeMessage } from "@/v2/lib/message";
+import { defaultSticker } from "@/lib/video";
+import { Button } from "@/v2/ui/controls";
 import ActionBar from "@/v2/design/action-bar";
 import EditorView from "@/v2/design/editor-view";
 import f from "@/v2/design/flow.module.css";
@@ -126,6 +131,12 @@ export default function EmbedSample({
   startGraphic: GraphicChoice;
   startOccasion: OccasionId | null;
 }) {
+  const [portal, setPortal] = useState(false);
+  const [step, advance] = useState<"design" | "card" | "inside">("design");
+  const [parts, setParts] = useState({ to: "", body: "", from: "" });
+  const [notice, say] = useState<string | null>(null);
+  const [fill, setFill] = useState("Candy");
+  const [qr, setQr] = useState<"front"|"inside"|null>(null);
   const [styleId, setStyleId] = useState(startStyleId);
   const [graphic, setGraphic] = useState<GraphicChoice>(startGraphic);
   const [occasion, setOccasion] = useState<OccasionId | null>(startOccasion);
@@ -170,6 +181,10 @@ export default function EmbedSample({
       // The framing page's answer to "ready" says which origin it is.
       if (readInit(ev.origin, ev.data, parents)) {
         parentOrigin.current = ev.origin;
+        if ((ev.origin === "https://my.betterthanaletter.com" || ev.origin === "http://localhost:3007") && ev.data.mode === "product-v1") {
+          setPortal(true);
+          setQr(ev.data.placement === "front" || ev.data.placement === "inside" ? ev.data.placement : null);
+        }
         setWords(embedParentWords(ev.origin));
       }
       // What it did with a pick: only the answer about the latest one counts.
@@ -181,7 +196,7 @@ export default function EmbedSample({
       }
     };
     window.addEventListener("message", onMessage);
-    for (const origin of parents) window.parent.postMessage(embedMessage("ready"), origin);
+    for (const origin of parents) window.parent.postMessage({...embedMessage("ready"),productMode:"product-v1"}, origin);
     return () => window.removeEventListener("message", onMessage);
   }, [parents]);
 
@@ -206,7 +221,7 @@ export default function EmbedSample({
     const preview = graphic.type === "custom" ? graphic.preview || null : previewArt(graphic, 720);
     seq.current += 1;
     post(
-      embedChoiceMessage({
+      { ...embedChoiceMessage({
         style: { id: style.id, name: style.name },
         graphic: picked,
         messageCard: messageCardFor(graphic),
@@ -214,11 +229,11 @@ export default function EmbedSample({
         // the box it is showing on, so Paper can keep showing it there
         box: embedBoxFor(style),
         seq: seq.current,
-      }),
+      }), ...(portal ? { product: { message: composeMessage(parts), fill: fill === "Candy" ? "filled" : "empty", placement: qr } } : {}) },
     );
     setWanted(false);
     setSent({ key: embedPickKey(style.id, graphic), seq: seq.current, held: "sent" });
-  }, [graphic, post, style]);
+  }, [graphic, post, style, portal, parts, fill, qr]);
 
   // Pressed while saving: it goes the moment the print file is staged.
   useEffect(() => {
@@ -305,7 +320,18 @@ export default function EmbedSample({
     );
   };
 
+  useEffect(() => { if (portal) window.scrollTo(0, 0); }, [portal, step]);
   if (!style) return null;
+  const preview = qr ? { ...defaultSticker(), videoUrl: "", link: "", codeId: "", placement: qr, svg: '<svg data-btal-draft="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges"><path fill="#ffffff" d="M0 0h29v29H0z"/><path stroke="#000000" d="M4 4.5h7m7 0h7M4 5.5h1m5 0h1m2 0h1m1 0h2m1 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m1 0h2m2 0h1m1 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h1m1 0h1m3 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m1 0h2m1 0h2m1 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m1 0h2m2 0h1m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h1m2 0h2M4 12.5h1m1 0h5m3 0h1m1 0h1m1 0h5M8 13.5h2m1 0h2m1 0h1m1 0h1m5 0h1M5 14.5h2m1 0h1m1 0h2m1 0h3m2 0h1m2 0h1m1 0h2M4 15.5h1m1 0h3m3 0h2m3 0h2M4 16.5h3m3 0h1m1 0h2m1 0h1m1 0h1M12 17.5h1m1 0h1m1 0h1m1 0h2m1 0h1m2 0h1M4 18.5h7m3 0h1m1 0h2m1 0h3m2 0h1M4 19.5h1m5 0h1m1 0h3m1 0h1m1 0h1M4 20.5h1m1 0h3m1 0h1m1 0h2m1 0h4m1 0h3m1 0h1M4 21.5h1m1 0h3m1 0h1m1 0h2m2 0h1m2 0h2M4 22.5h1m1 0h3m1 0h1m1 0h1m2 0h2m1 0h1m2 0h1M4 23.5h1m5 0h1m2 0h1m2 0h1m2 0h4m1 0h1M4 24.5h7m1 0h1m1 0h1m1 0h2"/></svg>' } : null;
+  const next = () => {
+    if (step === "design") advance("card");
+    else if (step === "card") {
+      if (!parts.body.trim()) return say("Write a message first.");
+      say(null);
+      advance("inside");
+    } else if (reported && (!isSent || refused)) send();
+  };
+
 
   // No header here, so nothing for the pinned Stage to sit under.
   const frame = { "--pg-header-h": "0px" } as CSSProperties;
@@ -315,6 +341,7 @@ export default function EmbedSample({
   const changedSinceSent = sent !== null && !isSent;
   // Paper answered that it could not take it (its own page says why).
   const refused = isSent && sent.held === "failed";
+  const caption = step === "design" ? "Next: your message" : step === "card" ? "Next: treats" : isSent && !refused ? "Saving…" : "Save product";
 
   return (
     <main className={f.flow} style={frame}>
@@ -331,23 +358,24 @@ export default function EmbedSample({
       ) : (
         <div className={f.layout}>
           <div className={f.stageCol}>
-            <div className={f.stagePin} data-step="design">
+            <div className={f.stagePin} data-step={step}>
               <Stage
-                step="design"
+                step={step}
                 style={style}
                 graphic={graphic}
-                message=""
-                filling={null}
+                message={composeMessage(parts)}
+                video={preview}
+                filling={step === "inside" ? fill : null}
                 box={box}
-                onSwipe={swipeStyle}
-                onZoom={() => setSheet({ kind: "zoom" })}
+                onSwipe={step === "design" ? swipeStyle : undefined}
+                onZoom={step === "design" ? () => setSheet({ kind: "zoom" }) : undefined}
               />
-              <PinataStrip
+              {step === "design" && <PinataStrip
                 styles={orderedStyles}
                 current={style.id}
                 onPick={(b) => setStyleId(b.id)}
                 onOpen={() => setSheet({ kind: "body" })}
-              />
+              />}
             </div>
           </div>
 
@@ -361,7 +389,17 @@ export default function EmbedSample({
                   </Callout>
                 </div>
               )}
-              <StepDesign
+              {step !== "design" && <Button variant="secondary" size="sm" onClick={() => advance(step === "inside" ? "card" : "design")}>← Back</Button>}
+              {step === "card" ? <>
+                <StepCard portalDraft parts={parts} occasion={occasion} startersOverlay notice={notice} onNotice={say} onParts={(v) => { setParts(v); say(null); }} />
+                <Button variant="secondary" onClick={() => post({ ...embedMessage("ready"), type: "product-qr" })}>
+                  {qr ? "Change QR code" : "Add a QR code"}
+                </Button>
+                {qr && <p>Preview only · {qr === "front" ? "Front" : "Back (inside flap)"}</p>}
+              </> : step === "inside" ?
+                <StepInside fillings={["Candy", "Empty"].map(label => ({ id: label.toLowerCase(), label, priceCents: 0, blurb: "", imageUrl: null, addons: "none" as const }))}
+                  addons={[]} filling={fill} selectedAddons={[]} onFilling={item => setFill(item.label)} onAddon={() => {}} notice={null} allIn />
+              : <StepDesign
                 graphic={graphic}
                 style={style}
                 occasion={occasion}
@@ -388,7 +426,7 @@ export default function EmbedSample({
                 }}
                 onLibraryIntent={() => void loadLibrary()}
                 onMakeOwn={() => setEditor({ retry: false, text: null })}
-              />
+              />}
             </div>
             <ActionBar
               thumb={
@@ -401,7 +439,7 @@ export default function EmbedSample({
               }
               main={style.name}
               sub={designName(graphic)}
-              cta={{
+              cta={portal ? { label: caption, onClick: next, busy: step === "inside" && (saving || (isSent && !refused)) } : {
                 // Opened on its own nothing is sent, so the button does not say so.
                 label:
                   isSent && !refused ? (framed ? words.sent : "Picked ✓") : "Use this piñata",
@@ -427,7 +465,7 @@ export default function EmbedSample({
                   <Callout tone="info" role="status">
                     Saving your design at print size… it is sent the moment it is ready.
                   </Callout>
-                ) : refused ? (
+                ) : portal && refused ? <Callout tone="error">Could not save. Check the portal and retry.</Callout> : portal ? null : refused ? (
                   <Callout tone="error" role="alert">
                     {cap(words.app)} could not take this pick — the page around this one says why. Press
                     &ldquo;Use this piñata&rdquo; to send it again.

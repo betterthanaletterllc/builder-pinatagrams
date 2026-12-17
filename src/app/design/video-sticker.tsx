@@ -19,6 +19,7 @@ import { STICKER_ASPECT } from "@/lib/video";
  */
 export default function VideoSticker({ svg, className }: { svg: string; className?: string }) {
   const src = useMemo(() => codeImageSrc(svg), [svg]);
+  const draft = svg.includes('data-btal-draft="true"');
   const W = 100;
   const H = W * STICKER_ASPECT;
   const pad = W * STICKER_PAD;
@@ -29,7 +30,7 @@ export default function VideoSticker({ svg, className }: { svg: string; classNam
       viewBox={`0 0 ${W} ${H}`}
       className={className}
       role="img"
-      aria-label="The QR code for your video message"
+      aria-label={draft ? "QR preview only" : "The QR code for your video message"}
       style={{ display: "block", width: "100%", height: "100%" }}
     >
       <rect width={W} height={H} rx={W * STICKER_RADIUS} fill="#FFFFFF" />
@@ -44,7 +45,7 @@ export default function VideoSticker({ svg, className }: { svg: string; classNam
         dominantBaseline="central"
         fill={STICKER_INK}
       >
-        {STICKER_CAPTION}
+        {draft ? "Preview only" : STICKER_CAPTION}
       </text>
     </svg>
   );

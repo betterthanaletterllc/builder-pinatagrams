@@ -49,9 +49,10 @@ const StepCard = forwardRef<
     /** The optional video message, under the From line (video-block). */
     video?: (fields: ReactNode) => ReactNode;
     hasVideo?: boolean;
+    portalDraft?: boolean;
   }
 >(function StepCard(
-  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false, video, hasVideo },
+  { parts, occasion, onParts, notice, onNotice, error, startersOverlay = false, video, hasVideo, portalDraft = false },
   h1Ref,
 ) {
   const [startersOpen, setStartersOpen] = useState(false);
@@ -78,7 +79,7 @@ const StepCard = forwardRef<
     const next = { ...parts, [field]: value };
     // Deleting is always allowed; growing past the limit is refused whole —
     // a paste that doesn't fit never lands half-cut.
-    if (composeMessage(next).length > MESSAGE_LIMIT && value.length > parts[field].length) {
+    if (!portalDraft && composeMessage(next).length > MESSAGE_LIMIT && value.length > parts[field].length) {
       onNotice(`That won't fit — the card holds ${MESSAGE_LIMIT} characters in all.`);
       return;
     }
@@ -86,7 +87,7 @@ const StepCard = forwardRef<
     // included; the From line is extra). A further line break is simply
     // refused — quietly, no notice. Removing lines is always allowed.
     if (
-      field === "body" &&
+      !portalDraft && field === "body" &&
       lineCount(value) > MESSAGE_MAX_LINES &&
       lineCount(value) > lineCount(parts.body)
     ) {
@@ -137,8 +138,8 @@ const StepCard = forwardRef<
             placeholder={startersOverlay ? "Write your message here" : "Say something they'll keep."}
             onChange={(e) => change("body", e.target.value)}
           />
-          <p id={counterId} className={s.counter} data-low={left <= 20}>
-            {left} character{left === 1 ? "" : "s"} left
+          <p id={counterId} className={s.counter} data-low={!portalDraft && left <= 20}>
+            {portalDraft ? "Check the fit in your saved product." : <>{left} character{left === 1 ? "" : "s"} left</>}
           </p>
         </div>
         <TextField
